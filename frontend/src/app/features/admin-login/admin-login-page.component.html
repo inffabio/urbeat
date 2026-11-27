@@ -1,66 +1,80 @@
-﻿<ion-content class="ion-padding" fullscreen>
-  <div class="login-container">
-    <ion-card>
-      <ion-card-header class="ion-text-center">
-        <ion-card-title class="brand-title">urbeat</ion-card-title>
-        <ion-text color="medium">
-          <p>Acesso Administrativo</p>
-        </ion-text>
-      </ion-card-header>
+﻿<ion-content [fullscreen]="true" class="ion-padding">
+  <div class="login-shell">
+    <div class="login-form-side">
+      <section class="form-wrapper" aria-labelledby="admin-login-title">
+        <img src="assets/images/urbeat-logo.jpg" alt="urbeat" class="login-logo" width="150" />
 
-      <ion-card-content>
-        <form (ngSubmit)="onSubmit()">
+        <h1 id="admin-login-title" class="login-title">Área administrativa</h1>
+        <p class="login-subtitle">Acesso restrito à equipe administrativa.</p>
+
+        <form (ngSubmit)="onSubmit()" class="login-form" novalidate>
           @if (error()) {
-            <ion-text color="danger" class="error-message">
-              {{ error() }}
-            </ion-text>
+            <div class="alert-box error" role="alert">
+              <ion-icon name="information-circle-outline" aria-hidden="true"></ion-icon>
+              <div class="alert-content">
+                <strong>Não foi possível entrar</strong>
+                <span>{{ error() }}</span>
+              </div>
+            </div>
           }
 
-          <ion-item class="ion-margin-bottom">
-            <ion-input
-              label="E-mail"
-              labelPlacement="stacked"
-              type="email"
-              [(ngModel)]="email"
-              name="email"
-              required
-              autocomplete="email"
-            ></ion-input>
-          </ion-item>
+          <div class="input-group">
+            <label for="email" class="input-label">E-mail</label>
+            <div class="input-box">
+              <ion-icon name="mail-outline" class="input-icon" aria-hidden="true"></ion-icon>
+              <input
+                id="email"
+                type="email"
+                name="email"
+                [(ngModel)]="email"
+                placeholder="seu@email.com"
+                autocomplete="email"
+                required
+              />
+            </div>
+          </div>
 
-          <ion-item class="ion-margin-bottom">
-            <ion-input
-              label="Senha"
-              labelPlacement="stacked"
-              type="password"
-              [(ngModel)]="password"
-              name="password"
-              required
-              autocomplete="current-password"
-            ></ion-input>
-          </ion-item>
+          <div class="input-group">
+            <label for="password" class="input-label">Senha</label>
+            <div class="input-box">
+              <ion-icon name="lock-closed-outline" class="input-icon" aria-hidden="true"></ion-icon>
+              <input
+                id="password"
+                name="password"
+                [type]="showPassword() ? 'text' : 'password'"
+                [(ngModel)]="password"
+                placeholder="Sua senha de acesso"
+                autocomplete="current-password"
+                required
+              />
+              <button
+                type="button"
+                class="password-toggle"
+                [attr.aria-label]="showPassword() ? 'Ocultar senha' : 'Mostrar senha'"
+                (click)="togglePassword()"
+              >
+                <ion-icon
+                  [name]="showPassword() ? 'eye-off-outline' : 'eye-outline'"
+                  aria-hidden="true"
+                ></ion-icon>
+              </button>
+            </div>
+          </div>
 
-          <ion-button
-            expand="block"
-            type="submit"
-            [disabled]="loading()"
-            class="ion-margin-top"
-          >
+          <button type="submit" class="btn-submit" [disabled]="loading()">
             @if (loading()) {
-              <ion-spinner name="crescent" slot="start"></ion-spinner>
-              Entrando...
+              <ion-spinner name="crescent" class="submit-spinner"></ion-spinner>
+              <span>Acessando...</span>
             } @else {
-              Entrar no Painel
+              <span>Entrar no painel</span>
             }
-          </ion-button>
+          </button>
         </form>
 
-        <div class="ion-text-center ion-margin-top">
-          <ion-text color="medium" class="back-link">
-            <a routerLink="/">Voltar para a página inicial</a>
-          </ion-text>
-        </div>
-      </ion-card-content>
-    </ion-card>
+        <p class="signup-call">
+          <a routerLink="/">Voltar para a página inicial</a>
+        </p>
+      </section>
+    </div>
   </div>
 </ion-content>
