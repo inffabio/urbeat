@@ -151,11 +151,17 @@ describe('FooterNavComponent', () => {
     expect(source).toContain('padding-bottom: max(8px, env(safe-area-inset-bottom, 0px))');
   });
 
-  it('constrains the footer width to the mobile shell so it never overflows the viewport', () => {
+  it('constrains the footer width to the mobile shell and fills the desktop shell', () => {
     const source = readFileSync(resolve(__dirname, 'footer-nav.component.ts'), 'utf8');
+    const baseSafeZone = source.match(/\.footer-nav-safe-zone\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '';
+    const desktopStart = source.indexOf('@media (min-width: 900px)');
+    const desktopStyles = desktopStart >= 0 ? source.slice(desktopStart) : '';
+    const desktopSafeZone = desktopStyles.match(/\.footer-nav-safe-zone\s*\{([\s\S]*?)\}/)?.[1] ?? '';
 
-    expect(source).toContain('width: min(430px, 100%)');
-    expect(source).toContain('max-width: 100%');
+    expect(baseSafeZone).toContain('width: min(430px, 100%)');
+    expect(baseSafeZone).toContain('max-width: 100%');
+    expect(desktopSafeZone).toContain('width: 100%');
+    expect(desktopSafeZone).not.toMatch(/width:\s*min\(430px/);
   });
 
   it('renders the safe-area wrapper around the footer bar', () => {

@@ -196,14 +196,14 @@
 
       <!-- Warnings -->
       @if (!storeOpen()) {
-        <div class="min-warning">
+        <div class="min-warning" role="status">
           <ion-icon name="information-circle-outline"></ion-icon>
           <span>{{ store()?.closedMessage || 'Loja fechada no momento. Não é possível finalizar o pedido agora.' }}</span>
         </div>
       }
 
       @if (belowMinimum()) {
-        <div class="min-warning">
+        <div class="min-warning" role="status">
           <ion-icon name="information-circle-outline"></ion-icon>
           <span>Pedido mínimo para entrega: <strong>{{ minimumOrderValue() | brl }}</strong>. Faltam <strong>{{ (minimumOrderValue() - subtotal()) | brl }}</strong></span>
         </div>

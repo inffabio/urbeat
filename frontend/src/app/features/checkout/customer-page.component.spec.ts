@@ -752,7 +752,9 @@ describe('CustomerPageComponent', () => {
 
     const button = fixture.debugElement.query(By.css('app-sticky-action-bar button')).nativeElement as HTMLButtonElement;
     expect(button.textContent).toContain('Continuar');
-    expect(button.getAttribute('aria-label')).toBe('Continuar');
+    // The accessible name carries the blocking reason so a disabled CTA explains itself.
+    expect(button.getAttribute('aria-label')).toContain('Continuar');
+    expect(button.getAttribute('aria-label')).toContain('Informe seus dados');
     // Inside a form the shared bar must never trigger a native submit.
     expect(button.getAttribute('type')).toBe('button');
   });
@@ -2212,6 +2214,13 @@ describe('CustomerPageComponent footer clearance', () => {
     const styles = readFileSync(resolve(__dirname, 'customer-page.component.scss'), 'utf8');
 
     expect(styles).toMatch(/\.checkout-form--account\s*\{[\s\S]*padding-bottom:\s*calc\(max\(var\(--store-footer-clearance, 0px\), env\(safe-area-inset-bottom, 0px\)\) \+ 24px\)/);
+  });
+
+  it('fills the routed desktop shell width like every other checkout step', () => {
+    const styles = readFileSync(resolve(__dirname, 'customer-page.component.scss'), 'utf8');
+    const host = styles.match(/:host\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+
+    expect(host).toContain('width: 100%');
   });
 
   it('lays the checkout CTA out in the form flow below the last fields instead of reserving room for a fixed overlay', () => {

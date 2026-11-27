@@ -17,7 +17,7 @@ import {
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { StorePublicDetails } from '../../shared/models/store.model';
 import { CartItem } from '../../shared/models/cart-item.model';
-import { BrlCurrencyPipe } from '../../shared/pipes/brl-currency.pipe';
+import { BrlCurrencyPipe, formatBrl } from '../../shared/pipes/brl-currency.pipe';
 import { BackToMenuLinkComponent } from '../../shared/components/back-to-menu-link/back-to-menu-link.component';
 
 @Component({
@@ -59,14 +59,27 @@ export class CartPageComponent implements OnInit, OnDestroy {
       this.checkoutAction.setState({
         visible: !this.cart.isEmpty(),
         disabled: this.belowMinimum() || !this.storeOpen(),
-        detail: this.auth.isLoggedIn() && profile?.primaryAddressId
-          ? CART_CHECKOUT_DETAIL_PAYMENT
-          : CART_CHECKOUT_DETAIL_ADDRESS,
+        detail: this.continueDetail(profile),
       });
     });
     this.continueRequestSubscription = this.checkoutAction.continueRequested.subscribe(() => {
       this.continueCheckout();
     });
+  }
+
+  /**
+   * The shell bar carries a single line. While checkout is blocked that line is
+   * the reason (announced as the button's accessible name) instead of the next
+   * step, so a disabled button never explains itself only by graying out.
+   */
+  private continueDetail(profile: { primaryAddressId?: string | null } | null): string {
+    if (!this.storeOpen()) return 'Loja fechada';
+    if (this.belowMinimum()) {
+      return `Faltam ${formatBrl(this.minimumOrderValue() - this.subtotal())}`;
+    }
+    return this.auth.isLoggedIn() && profile?.primaryAddressId
+      ? CART_CHECKOUT_DETAIL_PAYMENT
+      : CART_CHECKOUT_DETAIL_ADDRESS;
   }
 
   readonly fulfillment = computed(() => this.checkout.fulfillmentType());

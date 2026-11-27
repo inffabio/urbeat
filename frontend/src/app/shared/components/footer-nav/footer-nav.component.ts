@@ -80,7 +80,10 @@ export interface FooterNavItem {
           width: 100%;
         }
 
+        /* The desktop shell is a single card: the footer spans it edge to edge. */
         .footer-nav-safe-zone {
+          width: 100%;
+          max-width: none;
           border-radius: 0;
         }
       }

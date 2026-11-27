@@ -54,6 +54,10 @@ ion-app:has(.urbeat-onboarding) {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
+  /* The route is a column flex container. A routed page that centers itself
+     with inline auto margins is not stretched by flex, so an explicit width
+     keeps its scrollport from resolving to 0px on desktop. */
+  width: 100%;
   min-height: 0;
 }
 

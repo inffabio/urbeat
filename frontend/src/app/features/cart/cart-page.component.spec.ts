@@ -188,6 +188,42 @@ describe('CartPageComponent', () => {
     expect(action.disabled()).toBe(true);
   });
 
+  it('publishes the missing amount as the reason while the cart is below the delivery minimum', () => {
+    const action = TestBed.inject(CartCheckoutActionService);
+    cart.items.set([{ id: 'i1', productId: 'p1', productName: 'X-burguer', quantity: 1, unitPrice: 5 }]);
+
+    const fixture = TestBed.createComponent(CartPageComponent);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+
+    expect(action.detail()).toContain('Faltam');
+    expect(action.detail()).toContain('10,00');
+    expect(action.detail()).not.toBe('Registrar endereço e pagamento');
+  });
+
+  it('publishes the closed store as the reason while the store cannot take orders', () => {
+    const action = TestBed.inject(CartCheckoutActionService);
+    storeServiceMock.getStoreById.mockReturnValue(
+      of({ id: 's1', name: 'Loja', slug: 'loja', logoUrl: '', isOpenNow: false, supportsDelivery: true, supportsPickup: true }),
+    );
+    cart.items.set([{ id: 'i1', productId: 'p1', productName: 'X-burguer', quantity: 1, unitPrice: 20 }]);
+
+    const fixture = TestBed.createComponent(CartPageComponent);
+    fixture.detectChanges();
+    TestBed.flushEffects();
+
+    expect(action.disabled()).toBe(true);
+    expect(action.detail()).toBe('Loja fechada');
+  });
+
+  it('exposes the blocking reasons through a polite live region in the cart', () => {
+    const template = readFileSync(resolve(__dirname, 'cart-page.component.html'), 'utf8');
+    const warnings = template.match(/class="min-warning"/g) ?? [];
+
+    expect(warnings.length).toBe(2);
+    expect(template.match(/class="min-warning"[^>]*role="status"/g)?.length).toBe(2);
+  });
+
   it('routes a continue request from the shell action into checkout navigation', () => {
     const action = TestBed.inject(CartCheckoutActionService);
     routerMock.url = '/carrinho';
@@ -255,10 +291,27 @@ describe('CartPageComponent', () => {
     expect(contentBlock).not.toMatch(/(?<!min-)height:\s*(100vh|100dvh|\d+px)/);
   });
 
-  it('keeps the desktop cart max width at 620px', () => {
+  it('stretches the desktop cart to the shell width instead of collapsing in the column flex route', () => {
     const styles = readFileSync(resolve(__dirname, 'cart-page.component.scss'), 'utf8');
+    const desktopStart = styles.indexOf('@media (min-width: 900px)');
+    const desktopStyles = desktopStart >= 0 ? styles.slice(desktopStart) : '';
+    const desktopHost = desktopStyles.match(/:host\s*\{([\s\S]*?)\}/)?.[1] ?? '';
 
-    expect(styles).toMatch(/@media\s*\(min-width:\s*900px\)\s*\{[\s\S]*max-width:\s*620px/);
+    // A column flex item with inline auto margins is not stretched: without an
+    // explicit width the routed host and its ion-content resolve to 0px on
+    // desktop and the whole cart renders as a blank shell.
+    expect(desktopHost).toContain('width: 100%');
+    expect(desktopHost).not.toMatch(/margin:\s*28px\s+auto\s+0/);
+    expect(desktopHost).not.toMatch(/max-width:\s*\d+px/);
+  });
+
+  it('never re-creates the phone frame around the cart on desktop', () => {
+    const styles = readFileSync(resolve(__dirname, 'cart-page.component.scss'), 'utf8');
+    const desktopStart = styles.indexOf('@media (min-width: 900px)');
+    const desktopStyles = desktopStart >= 0 ? styles.slice(desktopStart) : '';
+
+    expect(desktopStyles).not.toMatch(/border-radius:\s*34px/);
+    expect(desktopStyles).not.toMatch(/box-shadow:\s*0 30px 90px/);
   });
 
   it('should restore the store context from the route when persisted items have no store id', () => {

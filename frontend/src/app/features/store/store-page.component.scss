@@ -280,15 +280,15 @@
     display: flex;
     justify-content: center;
     box-sizing: border-box;
-    padding: 28px 0;
+    padding: 0;
   }
 
       .store-content {
-        width: 430px;
-        border-radius: 34px;
+        width: 100%;
+        border-radius: 0;
         overflow-x: clip;
         overflow-y: auto;
-        box-shadow: 0 30px 90px rgba(0,0,0,.18);
+        box-shadow: none;
       }
 
   /* On desktop the footer bar lives in the shell flex flow and the shell already

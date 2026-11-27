@@ -152,6 +152,16 @@ describe('StorePageComponent — feature logic', () => {
     expect(desktopStyles).not.toContain('--store-footer-clearance');
   });
 
+  it('lets the storefront scroller fill the desktop shell instead of a fixed 430px column', () => {
+    const styles = readFileSync(resolve(__dirname, 'store-page.component.scss'), 'utf8');
+    const desktopStart = styles.indexOf('@media (min-width: 900px)');
+    const desktopStyles = desktopStart >= 0 ? styles.slice(desktopStart) : '';
+    const desktopContent = desktopStyles.match(/\.store-content\s*\{([^}]*)\}/)?.[1] ?? '';
+
+    expect(desktopContent).toContain('width: 100%');
+    expect(desktopContent).not.toMatch(/width:\s*430px/);
+  });
+
   it('keeps the catalog error on the products surface so it inherits the panel background and footer clearance', () => {
     const template = readFileSync(resolve(__dirname, 'store-page.component.html'), 'utf8');
     const styles = readFileSync(resolve(__dirname, 'store-page.component.scss'), 'utf8');

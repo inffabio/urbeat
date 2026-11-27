@@ -123,6 +123,16 @@ describe('StickyActionBarComponent', () => {
     expect(button.disabled).toBe(true);
     expect(action).not.toHaveBeenCalled();
   });
+
+  it('names the blocking detail in the accessible name so a disabled bar explains itself', () => {
+    fixture.componentRef.setInput('disabled', true);
+    fixture.detectChanges();
+
+    const button = fixture.debugElement.query(By.css('button')).nativeElement as HTMLButtonElement;
+
+    expect(button.getAttribute('aria-label')).toContain('Continuar');
+    expect(button.getAttribute('aria-label')).toContain('Registrar endereço e pagamento');
+  });
 });
 
 describe('StickyActionBarComponent footer clearance', () => {

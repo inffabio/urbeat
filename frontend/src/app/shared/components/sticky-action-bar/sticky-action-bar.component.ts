@@ -10,7 +10,7 @@ import { IonIcon } from '@ionic/angular/standalone';
           type="button"
           class="sticky-action"
           [disabled]="disabled"
-      [attr.aria-label]="label"
+      [attr.aria-label]="accessibleLabel"
       (click)="action.emit()"
     >
       <span class="action-icon" aria-hidden="true">
@@ -197,5 +197,14 @@ export class StickyActionBarComponent {
       @HostBinding('class.sticky-action-primary')
       get isPrimary(): boolean {
         return this.appearance === 'primary';
+      }
+
+      /**
+       * The visible copy already shows label + detail, but `aria-label` replaces
+       * it for assistive tech. Include the detail so a disabled bar announces its
+       * blocking reason instead of only "Continuar" with no explanation.
+       */
+      get accessibleLabel(): string {
+        return this.detail ? `${this.label}: ${this.detail}` : this.label;
       }
     }

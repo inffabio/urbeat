@@ -812,6 +812,13 @@ describe('StoreShellComponent mobile footer layout', () => {
     expect(globalStyles).toMatch(/\.store-route\s*>\s*router-outlet\s*\+\s*\*[^{]*\{[^}]*flex:\s*1 1 0/);
   });
 
+  it('gives every routed store page the full shell width so auto margins cannot collapse it', () => {
+    const globalStyles = readFileSync(resolve(__dirname, '../../../theme/global.scss'), 'utf8');
+    const routedPage = globalStyles.match(/\.store-route\s*>\s*router-outlet\s*\+\s*\*[^{]*\{([^}]*)\}/)?.[1] ?? '';
+
+    expect(routedPage).toContain('width: 100%');
+  });
+
   it('inherits the measured footer clearance on mobile and only resets it on desktop', () => {
     const source = readFileSync(resolve(__dirname, 'store-shell.component.ts'), 'utf8');
 
@@ -853,6 +860,30 @@ describe('StoreShellComponent mobile footer layout', () => {
     expect(footerSource).toMatch(
       /@media\s*\(min-width:\s*900px\)\s*\{[\s\S]*?\.footer-nav-safe-zone\s*\{[^}]*border-radius:\s*0\s*;/,
     );
+  });
+
+  it('uses a desktop-width shell instead of a fixed 430px phone frame', () => {
+    const source = readFileSync(resolve(__dirname, 'store-shell.component.ts'), 'utf8');
+    const desktopStart = source.indexOf('@media (min-width: 900px)');
+    const desktopStyles = desktopStart >= 0 ? source.slice(desktopStart) : '';
+    const desktopShell = desktopStyles.match(/\.app-shell\s*\{([\s\S]*?)\}/)?.[1] ?? '';
+    const baseShell = source.match(/\.app-shell\s*\{([\s\S]*?)\n\s*\}/)?.[1] ?? '';
+
+    // Desktop keeps the floating card, but the storefront must use the desktop
+    // canvas width; mobile stays a fluid full-width shell.
+    expect(desktopShell).toContain('width: 100%');
+    expect(desktopShell).toMatch(/max-width:\s*720px/);
+    expect(desktopShell).not.toMatch(/max-width:\s*430px/);
+    expect(baseShell).not.toMatch(/max-width:\s*\d+px/);
+  });
+
+  it('anchors the account menu to the shell edge on every desktop width', () => {
+    const source = readFileSync(resolve(__dirname, 'store-shell.component.ts'), 'utf8');
+
+    // A `calc(50% - 203px)` anchor was measured against the old 430px frame and
+    // would push the menu 157px away from the edge in a 720px shell.
+    expect(source).not.toContain('calc(50% - 203px)');
+    expect(source).toMatch(/\.account-menu\s*\{[\s\S]*?right:\s*12px;/);
   });
 });
 

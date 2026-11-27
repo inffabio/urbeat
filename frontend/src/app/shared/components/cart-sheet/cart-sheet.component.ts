@@ -258,6 +258,13 @@ import { BrlCurrencyPipe } from '../../pipes/brl-currency.pipe';
     .modal-confirm { background: var(--app-brand, #D54A51); }
     @keyframes cart-sheet-fade-in { from { opacity: 0; } to { opacity: 1; } }
     @keyframes cart-sheet-rise { from { transform: translate(-50%, 100%); } to { transform: translate(-50%, 0); } }
+    /* The desktop storefront is one card: the sheet spans the shell instead of
+       floating as a phone-sized panel inside it. */
+    @media (min-width: 900px) {
+      .cart-sheet {
+        width: 100%;
+      }
+    }
     @media (prefers-reduced-motion: reduce) { .cart-sheet-backdrop, .cart-sheet { animation: none; } }
   `],
 })

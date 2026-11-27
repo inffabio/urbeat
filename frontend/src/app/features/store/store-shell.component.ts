@@ -291,10 +291,11 @@ type StoreResolutionError = 'not-found' | 'unavailable' | 'inaccessible';
      @media (min-width: 900px) {
        .app-shell {
          width: 100%;
-         max-width: 430px;
+         max-width: 720px;
          min-height: calc(100dvh - 56px);
          height: calc(100dvh - 56px);
          margin: 0 auto;
+         border-radius: 34px;
          box-shadow: 0 30px 90px rgba(0, 0, 0, .18);
        }
 
@@ -314,7 +315,7 @@ type StoreResolutionError = 'not-found' | 'unavailable' | 'inaccessible';
 
      .account-menu {
        position: absolute;
-       right: max(12px, calc(50% - 203px));
+       right: 12px;
        bottom: calc(72px + max(8px, env(safe-area-inset-bottom, 0px)));
        z-index: 60;
        display: grid;

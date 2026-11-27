@@ -605,6 +605,15 @@ describe('CartSheetComponent shell anchoring', () => {
     expect(source).not.toMatch(/var\(--footer-height\)\s*-\s*28px/);
     expect(desktop).not.toMatch(/bottom:\s*calc\(/);
   });
+
+  it('fills the desktop storefront width instead of staying a phone-sized sheet', () => {
+    const source = readSource();
+    const desktop = mediaBlock(source, '@media (min-width: 900px)');
+    const desktopSheet = ruleBlock(desktop, '.cart-sheet');
+
+    expect(desktopSheet).toContain('width: 100%');
+    expect(desktopSheet).not.toMatch(/width:\s*min\(430px/);
+  });
 });
 
 describe('CartSheetComponent compact list layout', () => {
