@@ -86,9 +86,7 @@
 .btn-primary:focus-visible,
 .btn-secondary:focus-visible,
 .btn-ghost:focus-visible,
-.page-button:focus-visible,
-.sort-button:focus-visible,
-.store-row:focus-visible {
+.page-button:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--app-brand-shadow);
 }
@@ -171,28 +169,21 @@
   border-bottom: 0;
 }
 
-.sort-button {
+.sort-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
+  gap: 6px;
   font-weight: 800;
-  letter-spacing: inherit;
-  text-transform: inherit;
-  cursor: pointer;
 }
 
-.store-row {
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.store-row:hover {
-  background: var(--admin-green-50, var(--app-bg-warm));
+.sort-hint {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text-secondary) 10%, transparent);
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
 }
 
 .col-logo {
@@ -427,7 +418,6 @@ td[data-label='Assinatura'] small {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .store-row,
   .skeleton-row,
   .spinner {
     animation: none;

@@ -90,39 +90,27 @@
     <div class="stores-table-wrap">
       <table class="stores-table">
         <caption class="sr-only">
-          Lojas da plataforma. Selecione uma linha para abrir o painel da loja em modo administrador.
+          Lojas da plataforma em ordem alfabética por nome. Use o botão Abrir loja para acessar o
+          painel da loja em modo administrador.
         </caption>
         <thead>
           <tr>
             <th scope="col" class="col-logo">Logo</th>
-            <th scope="col" [attr.aria-sort]="sortAria('name')">
-              <button type="button" class="sort-button" (click)="toggleSort('name')">
-                Nome <span aria-hidden="true">↕</span>
-              </button>
+            <th scope="col" aria-sort="ascending">
+              <span class="sort-label">Nome <span class="sort-hint" aria-hidden="true">A–Z</span></span>
             </th>
             <th scope="col">Proprietário</th>
             <th scope="col">Status</th>
             <th scope="col">Publicação</th>
             <th scope="col">Abertura</th>
             <th scope="col">Assinatura</th>
-            <th scope="col" [attr.aria-sort]="sortAria('updated')">
-              <button type="button" class="sort-button" (click)="toggleSort('updated')">
-                Atualizada <span aria-hidden="true">↕</span>
-              </button>
-            </th>
+            <th scope="col">Atualizada</th>
             <th scope="col" class="col-actions">Ações</th>
           </tr>
         </thead>
         <tbody>
           @for (item of items(); track item.id) {
-            <tr
-              class="store-row"
-              tabindex="0"
-              [attr.aria-label]="'Abrir loja ' + item.name"
-              (click)="openStore(item)"
-              (keydown.enter)="openStore(item)"
-              (keydown.space)="openStore(item); $event.preventDefault()"
-            >
+            <tr class="store-row">
               <td data-label="Logo" class="col-logo">
                 <app-store-logo-avatar
                   [name]="item.name"
@@ -167,7 +155,7 @@
                     type="button"
                     class="btn-primary row-open"
                     [disabled]="openingStoreId() !== null"
-                    (click)="openStore(item); $event.stopPropagation()"
+                    (click)="openStore(item)"
                   >
                     @if (openingStoreId() === item.id) {
                       <span class="spinner" aria-hidden="true"></span>
@@ -181,7 +169,7 @@
                     class="btn-ghost"
                     [disabled]="!item.isPublished"
                     [attr.title]="item.isPublished ? 'Abrir a loja pública em outra aba' : 'Loja ainda não publicada'"
-                    (click)="viewPublicStore(item, $event)"
+                    (click)="viewPublicStore(item)"
                   >
                     Ver loja pública
                   </button>
@@ -211,6 +199,7 @@
             class="page-button"
             [class.is-active]="pageNumber === page()"
             [attr.aria-current]="pageNumber === page() ? 'page' : null"
+            [attr.aria-label]="'Página ' + pageNumber"
             (click)="goToPage(pageNumber)"
           >
             {{ pageNumber }}

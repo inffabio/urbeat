@@ -39,6 +39,24 @@ public sealed class AdminStoreReadRepositoryTests
     }
 
     [Fact]
+    public async Task ListAsync_ShouldAlwaysOrderByNameAscending_UnlessAnExplicitSafeSortIsRequested()
+    {
+        await using var db = await CreateDbContextAsync();
+        var repository = new AdminStoreReadRepository(db);
+
+        var byDefault = await repository.ListAsync(new AdminStoresQueryDto(), 100);
+        var explicitName = await repository.ListAsync(new AdminStoresQueryDto { Sort = "name" }, 100);
+        var unknownSort = await repository.ListAsync(new AdminStoresQueryDto { Sort = "name; drop table stores" }, 100);
+
+        explicitName.Items.Select(item => item.Name)
+            .Should().Equal("Cantina da Praça", "Pizza Hunter", "Sushi Zen");
+        explicitName.Items.Select(item => item.Name)
+            .Should().Equal(byDefault.Items.Select(item => item.Name));
+        unknownSort.Items.Select(item => item.Name)
+            .Should().Equal(byDefault.Items.Select(item => item.Name));
+    }
+
+    [Fact]
     public async Task ListAsync_ShouldSearchByNameSlugOwnerEmailAndOwnerName()
     {
         await using var db = await CreateDbContextAsync();

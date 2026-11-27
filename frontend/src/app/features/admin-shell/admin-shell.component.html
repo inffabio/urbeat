@@ -24,6 +24,7 @@
     @for (item of menuItems; track item.route) {
       <a
         class="admin-nav-link"
+        [class.is-featured]="item.featured === true"
         [routerLink]="item.route"
         routerLinkActive="is-active"
         [routerLinkActiveOptions]="{ exact: item.exact ?? false }"
@@ -32,6 +33,9 @@
       >
         <ion-icon [attr.name]="item.icon" aria-hidden="true"></ion-icon>
         <span>{{ item.label }}</span>
+        @if (item.featured) {
+          <span class="admin-nav-tag" aria-hidden="true">Assinaturas</span>
+        }
       </a>
     }
   </nav>

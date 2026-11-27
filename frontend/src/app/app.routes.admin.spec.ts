@@ -35,6 +35,26 @@ describe('admin routes', () => {
     expect(childPaths).not.toContain('pedidos');
   });
 
+  it('redirects the admin root to the stores area', () => {
+    const admin = routes[adminIndex];
+    const indexRoute = (admin.children ?? []).find((child) => child.path === '');
+
+    expect(indexRoute?.redirectTo).toBe('lojas');
+    expect(indexRoute?.pathMatch).toBe('full');
+  });
+
+  it('redirects the legacy overview URL to the stores area', () => {
+    const admin = routes[adminIndex];
+    const overviewRoute = (admin.children ?? []).find(
+      (child) => child.path === 'visao-geral',
+    );
+
+    expect(overviewRoute).toBeDefined();
+    expect(overviewRoute?.redirectTo).toBe('lojas');
+    expect(overviewRoute?.pathMatch).toBe('full');
+    expect(overviewRoute?.loadComponent).toBeUndefined();
+  });
+
   it('lazy-loads the dedicated administrators route under the admin guard', () => {
     const admin = routes[adminIndex];
     const administrators = (admin.children ?? []).find(

@@ -22,12 +22,9 @@ import {
   AdminStoresOpenStateFilter,
   AdminStoresPublicationFilter,
   AdminStoresQuery,
-  AdminStoresSort,
   AdminStoresStatusFilter,
   AdminStoresSubscriptionFilter,
 } from '../../shared/models/admin-store.model';
-
-type SortField = 'name' | 'created' | 'updated';
 
 const STATUS_FILTERS: ReadonlyArray<{ value: AdminStoresStatusFilter; label: string }> = [
   { value: 'all', label: 'Todos os status' },
@@ -57,8 +54,10 @@ const SUBSCRIPTION_FILTERS: ReadonlyArray<{ value: AdminStoresSubscriptionFilter
 ];
 
 /**
- * Administrative store directory. Every action is backed by an AdminOnly server endpoint; opening a
- * store creates a short-lived server-side context and reuses the existing seller dashboard.
+ * Administrative store directory, always ordered alphabetically by store name (the backend is the
+ * authority for the ordering). Every action is backed by an AdminOnly server endpoint; opening a
+ * store creates a short-lived server-side context and reuses the existing seller dashboard. The
+ * store is opened only through the explicit `Abrir loja` button, never by clicking the row.
  */
 @Component({
   selector: 'app-admin-stores-page',
@@ -96,7 +95,6 @@ export class AdminStoresPageComponent implements OnInit {
   readonly publication = signal<AdminStoresPublicationFilter>('all');
   readonly openState = signal<AdminStoresOpenStateFilter>('all');
   readonly subscription = signal<AdminStoresSubscriptionFilter>('all');
-  readonly sort = signal<AdminStoresSort>('name');
 
   readonly hasPrevious = computed(() => this.page() > 1);
   readonly hasNext = computed(() => this.page() < this.totalPages());
@@ -111,7 +109,11 @@ export class AdminStoresPageComponent implements OnInit {
   readonly announcement = computed(() => {
     if (this.loading()) return 'Carregando lojas';
     if (this.totalItems() === 0) return 'Nenhuma loja encontrada';
-    return `${this.totalItems()} ${this.totalItems() === 1 ? 'loja encontrada' : 'lojas encontradas'}`;
+
+    const totalPages = Math.max(this.totalPages(), 1);
+    const total = this.totalItems();
+    const stores = total === 1 ? 'loja encontrada' : 'lojas encontradas';
+    return `${total} ${stores}, em ordem alfabética, página ${this.page()} de ${totalPages}`;
   });
 
   private readonly searchInput$ = new Subject<string>();
@@ -149,6 +151,14 @@ export class AdminStoresPageComponent implements OnInit {
           return;
         }
 
+        const lastPage = Math.max(response.totalPages, 1);
+        if (this.page() > lastPage) {
+          this.page.set(lastPage);
+          this.syncUrl();
+          this.load();
+          return;
+        }
+
         this.items.set(response.items);
         this.totalItems.set(response.totalItems);
         this.totalPages.set(response.totalPages);
@@ -158,6 +168,7 @@ export class AdminStoresPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.readUrlState();
+    this.syncUrl();
     this.load();
   }
 
@@ -225,24 +236,6 @@ export class AdminStoresPageComponent implements OnInit {
     if (this.hasNext()) this.goToPage(this.page() + 1);
   }
 
-  toggleSort(field: SortField): void {
-    const current = this.sort();
-    const isSameField = current === field || current === `${field}_desc`;
-    const descending = isSameField && current === field;
-
-    this.sort.set(`${field}${descending ? '_desc' : ''}` as AdminStoresSort);
-    this.page.set(1);
-    this.syncUrl();
-    this.load();
-  }
-
-  sortAria(field: SortField): 'ascending' | 'descending' | 'none' {
-    const current = this.sort();
-    if (current === field) return 'ascending';
-    if (current === `${field}_desc`) return 'descending';
-    return 'none';
-  }
-
   openStore(item: AdminStoreSummary): void {
     if (this.openingStoreId()) return;
 
@@ -265,8 +258,7 @@ export class AdminStoresPageComponent implements OnInit {
       });
   }
 
-  viewPublicStore(item: AdminStoreSummary, event: Event): void {
-    event.stopPropagation();
+  viewPublicStore(item: AdminStoreSummary): void {
     if (!item.isPublished) return;
 
     window.open(`/${item.slug}`, '_blank', 'noopener,noreferrer');
@@ -351,7 +343,7 @@ export class AdminStoresPageComponent implements OnInit {
       publication: this.publication(),
       openState: this.openState(),
       subscription: this.subscription(),
-      sort: this.sort(),
+      sort: 'name',
       page: this.page(),
       pageSize: this.pageSize(),
     };
@@ -368,7 +360,7 @@ export class AdminStoresPageComponent implements OnInit {
         publication: this.publication() !== 'all' ? this.publication() : null,
         openState: this.openState() !== 'all' ? this.openState() : null,
         subscription: this.subscription() !== 'all' ? this.subscription() : null,
-        sort: this.sort() !== 'name' ? this.sort() : null,
+        sort: 'name',
       },
     });
   }
@@ -391,7 +383,6 @@ export class AdminStoresPageComponent implements OnInit {
     this.subscription.set(
       readQuery(params.get('subscription'), SUBSCRIPTION_FILTERS.map((option) => option.value), 'all'),
     );
-    this.sort.set(readQuery(params.get('sort'), ['name', 'name_desc', 'created', 'created_desc', 'updated', 'updated_desc'] as const, 'name'));
   }
 
   private handleLoadError(failure: HttpErrorResponse | null): void {

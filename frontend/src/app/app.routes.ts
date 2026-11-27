@@ -77,14 +77,8 @@ export const routes: Routes = [
         (m) => m.AdminShellComponent,
       ),
     children: [
-      { path: '', pathMatch: 'full', redirectTo: 'visao-geral' },
-      {
-        path: 'visao-geral',
-        loadComponent: () =>
-          import('./features/admin-overview/admin-overview-page.component').then(
-            (m) => m.AdminOverviewPageComponent,
-          ),
-      },
+      { path: '', pathMatch: 'full', redirectTo: 'lojas' },
+      { path: 'visao-geral', pathMatch: 'full', redirectTo: 'lojas' },
       {
         path: 'lojas',
         loadComponent: () =>

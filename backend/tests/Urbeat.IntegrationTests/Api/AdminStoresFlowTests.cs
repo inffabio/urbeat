@@ -61,6 +61,27 @@ public sealed class AdminStoresFlowTests
     }
 
     [Fact]
+    public async Task Listing_ShouldKeepAdminAuthorization_RegardlessOfTheSortParameter()
+    {
+        using var factory = new TestWebApplicationFactory();
+        var client = factory.CreateClient();
+
+        (await client.GetAsync("/api/admin/stores?sort=updated_desc&page=2")).StatusCode
+            .Should().Be(HttpStatusCode.Unauthorized);
+
+        var sellerEmail = $"sort.seller.{Guid.NewGuid():N}@urbeat.local";
+        await factory.RegisterSellerAsync(client, sellerEmail, "Lojista123!", "Lojista Sort");
+        var sellerToken = (await LoginAsync(client, sellerEmail, "Lojista123!", "/api/auth/login/seller"))!;
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "/api/admin/stores?sort=name_desc&page=1");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", sellerToken);
+
+        (await client.SendAsync(request)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
     public async Task Listing_ShouldIncludeOnboardingStores_WithFiltersAndNoSecrets()
     {
         using var factory = new TestWebApplicationFactory();

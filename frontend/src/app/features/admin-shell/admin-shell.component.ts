@@ -6,7 +6,6 @@ import { addIcons } from 'ionicons';
 import {
   cardOutline,
   closeOutline,
-  gridOutline,
   logOutOutline,
   menuOutline,
   peopleOutline,
@@ -23,12 +22,12 @@ interface AdminNavItem {
   route: string;
   icon: string;
   exact?: boolean;
+  featured?: boolean;
 }
 
 addIcons({
   'card-outline': cardOutline,
   'close-outline': closeOutline,
-  'grid-outline': gridOutline,
   'log-out-outline': logOutOutline,
   'menu-outline': menuOutline,
   'people-outline': peopleOutline,
@@ -52,10 +51,9 @@ export class AdminShellComponent {
   readonly mobileMenuOpen = signal(false);
 
   readonly menuItems: AdminNavItem[] = [
-    { label: 'Visão geral', route: '/admin/visao-geral', icon: 'grid-outline', exact: true },
     { label: 'Lojas', route: '/admin/lojas', icon: 'storefront-outline' },
     { label: 'Operações', route: '/admin/operacoes', icon: 'pulse-outline' },
-    { label: 'Planos', route: '/admin/planos', icon: 'card-outline' },
+    { label: 'Planos', route: '/admin/planos', icon: 'card-outline', featured: true },
     { label: 'Administradores', route: '/admin/administradores', icon: 'people-outline' },
     { label: 'Configurações', route: '/admin/configuracoes', icon: 'settings-outline' },
   ];

@@ -65,10 +65,10 @@ describe('AdminShellComponent', () => {
     expect(images.every((image) => image.getAttribute('alt') === 'urbeat')).toBe(true);
   });
 
-  it('renders the exclusive administrative navigation', () => {
+  it('renders the exclusive administrative navigation without the overview entry', () => {
     const text = fixture.nativeElement.textContent;
 
-    expect(text).toContain('Visão geral');
+    expect(text).not.toContain('Visão geral');
     expect(text).toContain('Lojas');
     expect(text).toContain('Operações');
     expect(text).toContain('Planos');
@@ -78,10 +78,40 @@ describe('AdminShellComponent', () => {
     expect(text).not.toContain('Pedidos');
     expect(text).not.toContain('Cardápio');
 
+    expect(
+      fixture.nativeElement.querySelector('a[href="/admin/visao-geral"]'),
+    ).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('a[href="/admin/configuracoes"]'),
+    ).not.toBeNull();
+
     const administratorsLink = fixture.nativeElement.querySelector(
       'a[href="/admin/administradores"]',
     ) as HTMLAnchorElement | null;
     expect(administratorsLink).not.toBeNull();
+  });
+
+  it('highlights the plans entry as the subscription hub', async () => {
+    const plansLink = fixture.nativeElement.querySelector(
+      'a[href="/admin/planos"]',
+    ) as HTMLAnchorElement | null;
+
+    expect(plansLink).not.toBeNull();
+    expect(plansLink?.classList).toContain('is-featured');
+    expect(plansLink?.querySelector('.admin-nav-tag')?.textContent?.trim()).toBe(
+      'Assinaturas',
+    );
+
+    await router.navigateByUrl('/admin/planos');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const activePlansLink = fixture.nativeElement.querySelector(
+      'a[href="/admin/planos"]',
+    ) as HTMLAnchorElement | null;
+    expect(activePlansLink?.classList).toContain('is-active');
+    expect(activePlansLink?.classList).toContain('is-featured');
   });
 
   it('marks the administrators link as active on its route', async () => {
