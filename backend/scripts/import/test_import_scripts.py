@@ -1412,16 +1412,6 @@ class ImportScriptsTests(unittest.TestCase):
         self.assertEqual(connection.autocommit, False)
         self.assertEqual(connection.commits, 0)
 
-    def test_neighborhood_documentation_describes_pending_coordinates(self):
-        documentation = (Path(__file__).parents[3] / "Documentacao/Backend/PopulacaoBairrosRJ.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("Latitude` e `Longitude` permanecem vazios", documentation)
-        self.assertIn("rua/CEP encontrada", documentation)
-        self.assertIn("nunca inventa coordenadas", documentation)
-        self.assertIn("URBEAT_DISABLE_NOMINATIM", documentation)
-        self.assertNotIn("URBEAT_ENABLE_NOMINATIM", documentation)
-
     def _make_dne_db(self, rows):
         handle = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         handle.close()
@@ -2909,13 +2899,6 @@ class NeighborhoodRebuildTests(unittest.TestCase):
         self.assertIn('d."CityId" IS NULL', delete_statement)
         self.assertIn('d."City" = c."Name"', delete_statement)
 
-    def test_rebuild_documented_as_replacing_manual_legacy_records(self):
-        documentation = (Path(__file__).parents[3] / "Documentacao/Backend/PopulacaoBairrosRJ.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("registros legados com `CityId IS NULL`", documentation)
-        self.assertIn("substitui todos os", documentation)
-
     def test_rebuild_success_backs_up_deletes_and_inserts(self):
         import neighborhood_rebuild
 
@@ -3338,12 +3321,6 @@ class NeighborhoodRegeocodeTests(unittest.TestCase):
                 ["--uf", "SP", "--file", "in.csv", "--output", "out.csv"]
             )
         regeocode.assert_called_once_with(Path("in.csv"), "SP", Path("out.csv"))
-
-    def test_regeocode_documented(self):
-        documentation = (Path(__file__).parents[3] / "Documentacao/Backend/PopulacaoBairrosRJ.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("neighborhood_regeocode.py", documentation)
 
 
 if __name__ == "__main__":

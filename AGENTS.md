@@ -1,6 +1,6 @@
 # Urbeat agent instructions
 
-Repository-wide instructions. Trust executable configuration and scripts over stale prose, especially `DefinicoesTecnicas.md`.
+Repository-wide instructions. Trust executable configuration and scripts over stale prose.
 
 OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`); the `arquiteto` primary agent delegates code changes to the `programador` subagent (`.opencode/agents/`). There are no nested `AGENTS.md` scopes.
 
@@ -44,9 +44,10 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 
 ## Local stack and deployment
 
+- The OCI host (`136.248.115.135`, `docker/` stack) is the shared development/homologation environment. The system is not in production yet; do not treat it as a customer-facing deployment.
 - `docker compose up --build` from the repository root starts PostgreSQL 16 on `5432`, Redis 7 on `6379`, and WebApi on host `5000`. Its `frontend` service only builds/copies assets and runs no HTTP server; use `npx ng serve` for `4200`. The deployed `docker/` stack runs nginx on `80/443` and maps WebApi `5000:8080`.
 - The WebApi Docker image defaults to container port `8080`; root Compose sets `ASPNETCORE_URLS=http://+:5000`. Standalone `dotnet run` uses `http://localhost:5281` and `https://localhost:7274`.
 - Do not run an OCI deployment unless the user explicitly requests it. Validate first with the local, non-destructive `scripts/criarDeployOracleCloud/validate-pipeline.ps1`; the `deploy-all.ps1 -Step all` order is `prerequisites -> vault -> docker -> environment -> application -> nginx -> ssl -> verify`. Do not reorder it or use `01-cleanup-secrets.ps1` for normal deploys (it schedules Vault secrets for deletion).
-- Before OCI SSH/SCP, run `scripts/criarDeployOracleCloud/port-knock.ps1` in order: `1230/tcp`, `5688/udp`, `9112/tcp`. Defaults are SSH user `dexter`, port `2208`; use `-ExpectedCommit` for production. Dirty sources are blocked unless `-AllowDirty` is explicit; `deploy-all.ps1` forwards both only to the `application` step.
+- Before OCI SSH/SCP, run `scripts/criarDeployOracleCloud/port-knock.ps1` in order: `1230/tcp`, `5688/udp`, `9112/tcp`. Defaults are SSH user `dexter`, port `2208`; use `-ExpectedCommit` to pin the deployed commit. Dirty sources are blocked unless `-AllowDirty` is explicit; `deploy-all.ps1` forwards both only to the `application` step.
 - `scripts/deploy-internal.ps1` is a separate path targeting `192.168.1.15`; it validates the source before any remote command and does not commit or push.
 - Never commit `.env`, credentials, or secret values. Do not change, rotate, delete, or print existing OCI Vault secrets; use `scripts/criarDeployOracleCloud/configs/secrets-map.json` for mappings.

@@ -28,7 +28,3 @@ sudo ./install-local-agent.sh
 - Se a impressora estiver em USB ou rede, configure primeiro a fila no sistema.
 - O agent então usa a impressora já conhecida pelo Linux.
 - `raw ESC/POS` por rede fica como opção avançada futura, não como padrão inicial.
-
-## Guia complementar
-
-- Consulte também `Documentacao/FrontEnd/Impressao/configuracao-linux-cups.md` para o passo a passo completo de configuração do CUPS.

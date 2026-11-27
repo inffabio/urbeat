@@ -249,7 +249,7 @@ ls -lh backups/
 
 ## Recriar o banco usando migrations
 
-O banco OCI atual e o ambiente remoto usado como producao neste momento. O WebApi aplica automaticamente as migrations versionadas no startup (`backend/src/Urbeat.WebApi/Program.cs`). Nao use `dotnet ef database update` no servidor.
+O banco OCI atual e o ambiente remoto compartilhado de desenvolvimento/homologacao (o sistema ainda nao esta em producao). O WebApi aplica automaticamente as migrations versionadas no startup (`backend/src/Urbeat.WebApi/Program.cs`). Nao use `dotnet ef database update` no servidor.
 
 O procedimento automatizado esta em `scripts/criarDeployOracleCloud/08-rebuild-database.ps1` e sempre cria backup antes de qualquer alteracao:
 
@@ -273,7 +273,7 @@ Regras:
 - O banco de logs e apenas salvo em backup quando existir; nao e apagado automaticamente.
 - Depois da migracao, valide `/health`, logs de migration e o total de tabelas antes de importar bairros.
 
-Enquanto este servidor continuar sendo o ambiente de producao, qualquer reset exige backup validado. Quando ele virar desenvolvimento, mantenha o mesmo procedimento e crie um servidor/banco separado para a producao real.
+Este servidor e o ambiente compartilhado de desenvolvimento/homologacao, e qualquer reset exige backup validado. O procedimento continua o mesmo quando existir um ambiente de producao real, mas ele deve usar um servidor/banco separado.
 
 ### Estado da reconstrução em 2026-08-14
 
@@ -282,11 +282,11 @@ Enquanto este servidor continuar sendo o ambiente de producao, qualquer reset ex
 - `__EFMigrationsHistory`: 58 migrations aplicadas.
 - `Cities`: 0 registros após o reset.
 - `DeliveryNeighborhoods`: 0 registros após o reset.
-- A base de bairros de referência está no banco PostgreSQL de produção. Antes de um reset, exporte os estados existentes para snapshots CSV e versione-os em `backend/scripts/import/snapshots/bairros_<uf>.csv`; a reconstrução deve restaurar esses CSVs sem consultar a API externa. O CSV pode conter bairros sem geolocalização, mantendo `Latitude` e `Longitude` vazios; valide o total, os geolocalizados e os pendentes. Coordenadas são aproximadas pela primeira rua/CEP encontrada: o e-DNE escolhe a rua alfabeticamente menor dentro do bairro e município, cujo CEP é convertido pela API Brasil Aberto com origem `brasil_aberto_first_street`; quando o Brasil Aberto não retorna um par válido, o Cep Aberto é usado como fallback (se `CEP_ABERTO_API_TOKEN` estiver configurado) com origem `cep_aberto`; o reparador `neighborhood_regeocode.py` ainda tenta o Mapbox Geocoding (se `MAPBOX_API_TOKEN` estiver configurado) com origem `mapbox_geocoding`, e Nominatim é usado apenas como fallback com origem `osm_nominatim`, nunca por centroide municipal. O snapshot é exportado ao final de cada importação ou reparo, após o commit, com escrita atômica. A restauração via CSV preserva vazios e nunca inventa coordenadas.
+- A base de bairros de referência está no banco PostgreSQL do ambiente OCI. Antes de um reset, exporte os estados existentes para snapshots CSV e versione-os em `backend/scripts/import/snapshots/bairros_<uf>.csv`; a reconstrução deve restaurar esses CSVs sem consultar a API externa. O CSV pode conter bairros sem geolocalização, mantendo `Latitude` e `Longitude` vazios; valide o total, os geolocalizados e os pendentes. Coordenadas são aproximadas pela primeira rua/CEP encontrada: o e-DNE escolhe a rua alfabeticamente menor dentro do bairro e município, cujo CEP é convertido pela API Brasil Aberto com origem `brasil_aberto_first_street`; quando o Brasil Aberto não retorna um par válido, o Cep Aberto é usado como fallback (se `CEP_ABERTO_API_TOKEN` estiver configurado) com origem `cep_aberto`; o reparador `neighborhood_regeocode.py` ainda tenta o Mapbox Geocoding (se `MAPBOX_API_TOKEN` estiver configurado) com origem `mapbox_geocoding`, e Nominatim é usado apenas como fallback com origem `osm_nominatim`, nunca por centroide municipal. O snapshot é exportado ao final de cada importação ou reparo, após o commit, com escrita atômica. A restauração via CSV preserva vazios e nunca inventa coordenadas.
 
-### Exportar bairros do banco de produção
+### Exportar bairros do banco do ambiente OCI
 
-O exportador não consulta Brasil Aberto nem outro serviço externo: ele lê a tabela `DeliveryNeighborhoods` e gera um snapshot por UF. Execute em uma máquina com Python, `psycopg2` e acesso ao PostgreSQL de produção. Nunca coloque a senha no repositório ou na documentação.
+O exportador não consulta Brasil Aberto nem outro serviço externo: ele lê a tabela `DeliveryNeighborhoods` e gera um snapshot por UF. Execute em uma máquina com Python, `psycopg2` e acesso ao PostgreSQL do ambiente OCI. Nunca coloque a senha no repositório ou na documentação.
 
 ```bash
 cd /opt/urbeat/backend/scripts/import
@@ -306,7 +306,7 @@ validado antes de substituir o destino. Estados sem registros geram um CSV
 válido só com o cabeçalho. Para exportar apenas uma UF, use
 `python3 neighborhood_snapshot.py export --uf "<UF>" --file "snapshots/bairros_<uf>.csv"`.
 
-Os CSVs gerados devem ser copiados para `backend/scripts/import/snapshots/` no repositório e revisados antes de qualquer reset. Em 2026-08-14, todas as 27 UFs foram importadas na produção e exportadas: 56.580 bairros no total, sendo 53.015 geolocalizados e 3.565 pendentes sem par completo de coordenadas. Estados sem registros produzem um snapshot vazio e devem ser confirmados antes de versionar. Depois do reset, restaure somente os arquivos disponíveis e valide a contagem de `Cities` e `DeliveryNeighborhoods`.
+Os CSVs gerados devem ser copiados para `backend/scripts/import/snapshots/` no repositório e revisados antes de qualquer reset. Em 2026-08-14, todas as 27 UFs foram importadas no ambiente OCI e exportadas: 56.580 bairros no total, sendo 53.015 geolocalizados e 3.565 pendentes sem par completo de coordenadas. Estados sem registros produzem um snapshot vazio e devem ser confirmados antes de versionar. Depois do reset, restaure somente os arquivos disponíveis e valide a contagem de `Cities` e `DeliveryNeighborhoods`.
 
 ### Substituicao controlada de bairros na importacao
 

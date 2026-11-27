@@ -31,9 +31,6 @@ describe('brand casing', () => {
       'src/app/features/seller-printing/adapters/escpos-bluetooth.adapter.ts',
       'src/app/features/seller-printing/adapters/browser-print.adapter.ts',
       'src/manifest.webmanifest',
-      '../Documentacao/FrontEnd/Urbeat-Landpage/index.html',
-      '../Documentacao/FrontEnd/Urbeat-Landpage/README.md',
-      '../Documentacao/FrontEnd/Urbeat-Landpage/assets/README.md',
     ];
 
     for (const file of files) {
