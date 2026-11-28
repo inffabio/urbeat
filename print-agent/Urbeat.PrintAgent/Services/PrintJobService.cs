@@ -34,14 +34,15 @@ public sealed class PrintJobService : IPrintJobService
     public async Task<PrintJobResult> BuildTestJobAsync(PrintTestRequest request, CancellationToken cancellationToken)
     {
         var profile = _localPrinterDiscovery.GetProfile(request.PrinterProfile);
+        var paperWidth = OrderTicketFormatter.EffectivePaperWidth(request.PaperWidth, profile);
         var rawText = OrderTicketFormatter.FormatTest(request, profile);
         var printerError = await ValidatePrinterAsync(request.PrinterName, cancellationToken);
         if (printerError is not null)
         {
-            return await RecordFailureAsync("test", profile, request.PrinterName, rawText, string.Empty, printerError, null);
+            return await RecordFailureAsync("test", profile, paperWidth, request.PrinterName, rawText, string.Empty, printerError, null);
         }
 
-        return await BuildAndPrintJobAsync("test", profile, request.PrinterName, rawText, cancellationToken, string.Empty);
+        return await BuildAndPrintJobAsync("test", profile, paperWidth, request.PrinterName, rawText, cancellationToken, string.Empty);
     }
 
     public async Task<PrintJobResult> BuildOrderJobAsync(PrintOrderRequest request, CancellationToken cancellationToken)
@@ -80,15 +81,19 @@ public sealed class PrintJobService : IPrintJobService
         }
 
         var profile = _localPrinterDiscovery.GetProfile(job.ProfileId);
+        // A retry replays the stored raw text, so it must report the width that text was laid out
+        // for; `record.PaperWidth` survives a restart, and an older record falls back to the profile.
+        var paperWidth = OrderTicketFormatter.EffectivePaperWidth(job.PaperWidth, profile);
         var printerError = await ValidatePrinterAsync(job.PrinterName, cancellationToken);
         if (printerError is not null)
         {
-            return await RecordFailureAsync(job.Kind, profile, job.PrinterName, job.RawText, job.OperationKey, printerError, job);
+            return await RecordFailureAsync(job.Kind, profile, paperWidth, job.PrinterName, job.RawText, job.OperationKey, printerError, job);
         }
 
         return await BuildAndPrintJobAsync(
             job.Kind,
             profile,
+            paperWidth,
             job.PrinterName,
             job.RawText,
             cancellationToken,
@@ -118,18 +123,20 @@ public sealed class PrintJobService : IPrintJobService
         }
 
         var rawText = OrderTicketFormatter.FormatOrder(request, profile);
+        var paperWidth = OrderTicketFormatter.EffectivePaperWidth(request.PaperWidth, profile);
         var printerError = await ValidatePrinterAsync(request.PrinterName, cancellationToken);
         if (printerError is not null)
         {
-            return await RecordFailureAsync("order", profile, request.PrinterName, rawText, operationKey, printerError, existing);
+            return await RecordFailureAsync("order", profile, paperWidth, request.PrinterName, rawText, operationKey, printerError, existing);
         }
 
-        return await BuildAndPrintJobAsync("order", profile, request.PrinterName, rawText, cancellationToken, operationKey, existing);
+        return await BuildAndPrintJobAsync("order", profile, paperWidth, request.PrinterName, rawText, cancellationToken, operationKey, existing);
     }
 
     private async Task<PrintJobResult> BuildAndPrintJobAsync(
         string kind,
         AgentPrinterDescriptor profile,
+        string paperWidth,
         string printerName,
         string rawText,
         CancellationToken cancellationToken,
@@ -142,7 +149,7 @@ public sealed class PrintJobService : IPrintJobService
             return BuildResult(existing, profile);
         }
 
-        var prepared = PrepareSendingRecord(kind, profile, printerName, rawText, operationKey, existing);
+        var prepared = PrepareSendingRecord(kind, profile, paperWidth, printerName, rawText, operationKey, existing);
 
         LocalPrintExecutionResult printResult;
         try
@@ -176,6 +183,7 @@ public sealed class PrintJobService : IPrintJobService
     private PrintJobRecord PrepareSendingRecord(
         string kind,
         AgentPrinterDescriptor profile,
+        string paperWidth,
         string printerName,
         string rawText,
         string operationKey,
@@ -185,6 +193,7 @@ public sealed class PrintJobService : IPrintJobService
         record.Status = "sending";
         record.PrinterName = printerName;
         record.ProfileId = profile.ProfileId;
+        record.PaperWidth = paperWidth;
         record.Kind = kind;
         record.OperationKey = operationKey;
         record.RawText = rawText;
@@ -215,6 +224,7 @@ public sealed class PrintJobService : IPrintJobService
     private Task<PrintJobResult> RecordFailureAsync(
         string kind,
         AgentPrinterDescriptor profile,
+        string paperWidth,
         string printerName,
         string rawText,
         string operationKey,
@@ -225,6 +235,7 @@ public sealed class PrintJobService : IPrintJobService
         record.Status = "failed";
         record.PrinterName = printerName;
         record.ProfileId = profile.ProfileId;
+        record.PaperWidth = paperWidth;
         record.Kind = kind;
         record.OperationKey = operationKey;
         if (!string.IsNullOrEmpty(rawText))
@@ -334,7 +345,7 @@ public sealed class PrintJobService : IPrintJobService
     {
         PrinterName = record.PrinterName,
         ProfileId = record.ProfileId,
-        PaperWidth = profile.PaperWidth,
+        PaperWidth = OrderTicketFormatter.EffectivePaperWidth(record.PaperWidth, profile),
         AutoCut = profile.SupportsAutoCut,
         RawText = rawText,
         Status = record.Status,

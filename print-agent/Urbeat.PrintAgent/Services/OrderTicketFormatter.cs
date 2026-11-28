@@ -41,7 +41,7 @@ internal static class OrderTicketFormatter
 
     public static string FormatOrder(PrintOrderRequest request, AgentPrinterDescriptor profile)
     {
-        var width = WidthFor(profile);
+        var width = WidthFor(request.PaperWidth, profile);
         var copies = NormalizeCopies(request.Copies);
         var roles = BuildRoles(request);
         var documents = new List<string>(copies * roles.Count);
@@ -59,7 +59,7 @@ internal static class OrderTicketFormatter
 
     public static string FormatTest(PrintTestRequest request, AgentPrinterDescriptor profile)
     {
-        var width = WidthFor(profile);
+        var width = WidthFor(request.PaperWidth, profile);
         var copies = NormalizeCopies(request.Copies);
         var message = SanitizeLine(request.Message, MaxTestMessageLength);
         var documents = new List<string>(copies);
@@ -417,8 +417,36 @@ internal static class OrderTicketFormatter
         _ => "-"
     };
 
-    private static int WidthFor(AgentPrinterDescriptor profile) =>
-        string.Equals(profile.PaperWidth, "80mm", StringComparison.OrdinalIgnoreCase)
+    /// <summary>
+    /// Paper width chosen in the dashboard wins over the profile width. The profile id identifies the
+    /// device (and feeds the idempotency key), so it cannot follow a paper change: a store that picked
+    /// a 58mm catalog profile and then switched "Papel" to 80mm sends the 58mm profile with an 80mm
+    /// width, and the layout has to follow the width the seller sees in the dashboard.
+    /// </summary>
+    private static int WidthFor(string? requestedPaperWidth, AgentPrinterDescriptor profile) =>
+        ColumnsFor(EffectivePaperWidth(requestedPaperWidth, profile));
+
+    /// <summary>
+    /// Normalized width the ticket is laid out for. Used for the job result so the reported width
+    /// matches the columns actually printed.
+    /// </summary>
+    internal static string EffectivePaperWidth(string? requestedPaperWidth, AgentPrinterDescriptor profile) =>
+        IsKnownPaperWidth(requestedPaperWidth)
+            ? NormalizeWidth(requestedPaperWidth!)
+            : NormalizeWidth(profile.PaperWidth);
+
+    private static bool IsKnownPaperWidth(string? paperWidth)
+    {
+        var normalized = paperWidth?.Trim();
+        return string.Equals(normalized, "80mm", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(normalized, "58mm", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeWidth(string? paperWidth) =>
+        string.Equals(paperWidth?.Trim(), "80mm", StringComparison.OrdinalIgnoreCase) ? "80mm" : "58mm";
+
+    private static int ColumnsFor(string paperWidth) =>
+        string.Equals(paperWidth, "80mm", StringComparison.OrdinalIgnoreCase)
             ? DividerWidth80
             : DividerWidth58;
 

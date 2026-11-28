@@ -114,6 +114,58 @@ public class PrintJobServiceTests
     }
 
     [Fact]
+    public async Task BuildTestJobAsync_lays_out_for_the_requested_width_even_on_a_58mm_profile()
+    {
+        var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Queued, "42"));
+
+        var job = await service.BuildTestJobAsync(new PrintTestRequest
+        {
+            PrinterName = "POS-58 Balcao",
+            PrinterProfile = "pos-58",
+            PaperWidth = "80mm",
+            Message = new string('a', 40)
+        }, CancellationToken.None);
+
+        job.PaperWidth.Should().Be("80mm");
+        // 40 characters wrap on 32 columns but fit on 48; the test page must follow the dashboard.
+        job.RawText.Should().Contain(new string('a', 40));
+    }
+
+    [Fact]
+    public async Task BuildTestJobAsync_falls_back_to_the_profile_when_no_width_is_sent()
+    {
+        var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Queued, "42"));
+
+        // Older dashboards omit `paperWidth`; the profile keeps deciding, exactly as before.
+        var job = await service.BuildTestJobAsync(new PrintTestRequest
+        {
+            PrinterName = "POS-58 Balcao",
+            PrinterProfile = "thermal-80"
+        }, CancellationToken.None);
+
+        job.PaperWidth.Should().Be("80mm");
+        job.RawText.Split('\n').Should().OnlyContain(line => line.Length <= 48);
+    }
+
+    [Fact]
+    public async Task BuildOrderJobAsync_reports_the_failed_job_width_as_requested()
+    {
+        var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Failed));
+
+        var job = await service.BuildOrderJobAsync(new PrintOrderRequest
+        {
+            OrderId = "order-failed-width",
+            PrinterName = "POS-58 Balcao",
+            PrinterProfile = "pos-58",
+            PaperWidth = "80mm",
+            Order = FullOrder()
+        }, CancellationToken.None);
+
+        job.Status.Should().Be("failed");
+        job.PaperWidth.Should().Be("80mm");
+    }
+
+    [Fact]
     public async Task BuildOrderJobAsync_prints_the_assigned_driver_name()
     {
         var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Queued, "42"));
@@ -592,6 +644,28 @@ public class PrintJobServiceTests
     }
 
     [Fact]
+    public async Task BuildOrderJobAsync_lays_out_for_the_requested_width_even_on_a_58mm_profile()
+    {
+        var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Queued, "42"));
+
+        // Catalog profile stays 58mm (it identifies the device and the operation key), but the seller
+        // selected 80mm paper — the job must print and report the width the dashboard shows.
+        var job = await service.BuildOrderJobAsync(new PrintOrderRequest
+        {
+            OrderId = "order-58-profile-80-paper",
+            PrinterName = "POS-58 Balcao",
+            PrinterProfile = "pos-58",
+            PaperWidth = "80mm",
+            Order = FullOrder()
+        }, CancellationToken.None);
+
+        job.ProfileId.Should().Be("pos-58");
+        job.PaperWidth.Should().Be("80mm");
+        job.RawText.Should().Contain(new string('-', 48));
+        job.RawText.Split('\n').Should().OnlyContain(line => line.Length <= 48);
+    }
+
+    [Fact]
     public async Task BuildOrderJobAsync_keeps_the_header_within_the_paper_width_for_a_long_code()
     {
         var service = new PrintJobService(new TestPrinterDiscovery(), new FakePrintExecutor(PrintOutcome.Queued, "42"));
@@ -771,6 +845,54 @@ public class PrintJobServiceTests
         executor.Calls.Should().Be(1);
         result!.Status.Should().Be("queued");
         store.Get(ambiguous.Id)!.AttemptCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task RetryJobAsync_keeps_the_paper_width_the_job_was_laid_out_for()
+    {
+        var store = new PrintJobStore();
+        var failed = new PrintJobRecord
+        {
+            Status = "failed",
+            OperationKey = "key-width",
+            PrinterName = "POS-58",
+            ProfileId = "pos-58",
+            PaperWidth = "80mm",
+            Kind = "order",
+            RawText = "PEDIDO 80 COLUNAS",
+            Message = "paper jam"
+        };
+        store.Add(failed);
+        var service = new PrintJobService(new TestPrinterDiscovery(), new CountingPrintExecutor(), store);
+
+        var result = await service.RetryJobAsync(failed.Id, CancellationToken.None);
+
+        // The retry replays the stored raw text; reporting the profile width instead would claim 58mm
+        // for text laid out over 48 columns.
+        result!.PaperWidth.Should().Be("80mm");
+    }
+
+    [Fact]
+    public async Task RetryJobAsync_falls_back_to_the_profile_for_a_legacy_record_without_a_width()
+    {
+        var store = new PrintJobStore();
+        var failed = new PrintJobRecord
+        {
+            Status = "failed",
+            OperationKey = "key-legacy",
+            PrinterName = "EPSON TM-T20",
+            ProfileId = "thermal-80",
+            Kind = "order",
+            RawText = "PEDIDO LEGADO",
+            Message = "paper jam"
+        };
+        store.Add(failed);
+        var service = new PrintJobService(new TestPrinterDiscovery(), new CountingPrintExecutor(), store);
+
+        var result = await service.RetryJobAsync(failed.Id, CancellationToken.None);
+
+        // A record persisted before `PrintJobRecord.PaperWidth` existed serializes as empty.
+        result!.PaperWidth.Should().Be("80mm");
     }
 
     [Fact]

@@ -40,6 +40,36 @@ public class PrintJobStoreTests
     }
 
     [Fact]
+    public void Persisted_store_keeps_the_paper_width_the_job_was_laid_out_for()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"urbeat-print-jobs-{Guid.NewGuid():N}.json");
+
+        try
+        {
+            var first = new PrintJobStore(path);
+            first.Add(new PrintJobRecord
+            {
+                Status = "sent",
+                PrinterName = "POS-58",
+                ProfileId = "pos-58",
+                PaperWidth = "80mm",
+                Kind = "order",
+                OperationKey = "op-width",
+                Message = "sent"
+            });
+
+            var restarted = new PrintJobStore(path);
+
+            // A retry after a restart replays the stored text, so the width has to survive the restart.
+            restarted.FindByOperationKey("op-width")!.PaperWidth.Should().Be("80mm");
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void Sending_job_is_recovered_as_ambiguous_after_restart_and_is_persisted()
     {
         var path = Path.Combine(Path.GetTempPath(), $"urbeat-print-jobs-{Guid.NewGuid():N}.json");

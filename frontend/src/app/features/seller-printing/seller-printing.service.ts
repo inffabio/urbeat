@@ -628,6 +628,12 @@ export class SellerPrintingService {
    * longer offered by the catalog but stays here on purpose: `LocalPrinterDiscovery` still declares
    * it, and a store whose saved `printerCatalogId` predates the current catalog must keep the same
    * profile — the idempotency key changes if this mapping changes.
+   *
+   * Catalog profiles never follow a paper-width change: the catalog id identifies the device and
+   * feeds the idempotency key, while the agent honours `paperWidth` from the same payload as the
+   * authoritative layout width. Only the generic fallback (no catalog preset) derives from
+   * `paperWidth`, and that mapping must stay stable too — changing it would invalidate the operation
+   * keys of every store using it.
    */
   printerProfile(config: PrintingConfig = this.config()): string {
     if (config.presetId === 'generic-pos-58-usb'

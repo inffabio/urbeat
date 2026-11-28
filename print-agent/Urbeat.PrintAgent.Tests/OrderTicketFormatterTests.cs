@@ -245,6 +245,45 @@ public class OrderTicketFormatterTests
         lines.Any(line => line.Length > 48).Should().BeFalse("no line may exceed the 80mm column count");
     }
 
+    [Fact]
+    public void Dashboard_paper_width_wins_over_a_58mm_profile()
+    {
+        var request = FullRequest();
+        request.PaperWidth = "80mm";
+
+        // The seller may switch "Papel" to 80mm on a 58mm catalog profile; the profile id stays the
+        // same because it is part of the idempotency key and identifies the device.
+        var ticket = OrderTicketFormatter.FormatOrder(request, Profile(paperWidth: "58mm"));
+        var lines = ticket.Split('\n');
+
+        lines.Should().Contain(new string('-', 48));
+        lines.Any(line => line.Length > 48).Should().BeFalse("the dashboard width is authoritative");
+    }
+
+    [Fact]
+    public void Dashboard_paper_width_of_58_wins_over_an_80mm_profile()
+    {
+        var request = FullRequest();
+        request.PaperWidth = "58mm";
+
+        var ticket = OrderTicketFormatter.FormatOrder(request, Profile(paperWidth: "80mm"));
+        var lines = ticket.Split('\n');
+
+        lines.Should().Contain(new string('-', 32));
+        lines.Any(line => line.Length > 32).Should().BeFalse("no line may exceed the 58mm column count");
+    }
+
+    [Fact]
+    public void Falls_back_to_the_profile_when_the_request_has_no_recognized_width()
+    {
+        var request = FullRequest();
+        request.PaperWidth = "40mm";
+
+        var ticket = OrderTicketFormatter.FormatOrder(request, Profile(paperWidth: "80mm"));
+
+        ticket.Split('\n').Should().Contain(new string('-', 48));
+    }
+
     private static string Render(PrintOrderRequest request) =>
         OrderTicketFormatter.FormatOrder(request, Profile());
 

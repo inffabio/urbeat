@@ -7,10 +7,11 @@ public sealed class PrintTestRequest
     public string PrinterProfile { get; set; } = "pos-58";
 
     /// <summary>
-    /// Sent by the dashboard but not authoritative: the printer profile decides paper width and
-    /// auto-cut support.
+    /// Paper width selected in the dashboard. It is authoritative for the ticket layout whenever it
+    /// carries a recognized width ("58mm" or "80mm"); the printer profile is the fallback, matching
+    /// <see cref="PrintOrderRequest.PaperWidth"/>.
     /// </summary>
-    public string PaperWidth { get; set; } = "58mm";
+    public string? PaperWidth { get; set; }
 
     public bool AutoCut { get; set; }
 

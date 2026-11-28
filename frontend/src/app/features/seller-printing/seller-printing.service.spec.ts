@@ -449,6 +449,43 @@ describe('SellerPrintingService', () => {
     await expect(print).resolves.toEqual(expect.objectContaining({ ok: true }));
   });
 
+  it('sends the device profile and the dashboard paper width as separate fields', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+    service.saveConfig({
+      ...service.config(),
+      connectionType: 'local-agent',
+      adapterId: 'local-agent',
+      printerName: 'POS-58 USB',
+      presetId: 'generic-pos-58-usb',
+      paperWidth: '80mm',
+    });
+
+    const print = service.printOrderFromDetails({
+      id: 'order-1',
+      code: 'URB-1',
+      storeId: 'store-1',
+      fulfillmentType: FulfillmentType.PickUp,
+      status: OrderStatus.Preparing,
+      paymentMethod: PaymentMethod.PixOnline,
+      subtotal: 10,
+      deliveryFee: 0,
+      total: 10,
+      createdAtUtc: '2026-08-20T00:00:00.000Z',
+      items: [],
+      history: [],
+    });
+    await flushMicrotasks();
+
+    const request = httpTesting.expectOne('http://127.0.0.1:43111/print/order');
+    // The profile identifies the device and feeds the idempotency key, so a paper change must not
+    // rewrite it; the agent lays the ticket out for the width the seller sees in the dashboard.
+    expect(request.request.body.printerProfile).toBe('generic-pos-58-usb');
+    expect(request.request.body.paperWidth).toBe('80mm');
+    request.flush({ status: 'sent', message: 'ok' });
+
+    await expect(print).resolves.toEqual(expect.objectContaining({ ok: true }));
+  });
+
   it('carries the assigned motoboy name into the printable order', async () => {
     const service = TestBed.inject(SellerPrintingService);
     const printSpy = jest.spyOn(service, 'printReceipt').mockResolvedValue({

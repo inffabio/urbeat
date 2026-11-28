@@ -15,10 +15,12 @@ public sealed class PrintOrderRequest
     public string PrinterProfile { get; set; } = "pos-58";
 
     /// <summary>
-    /// Sent by the dashboard but not authoritative: the printer profile decides paper width and
-    /// auto-cut support.
+    /// Paper width selected in the dashboard. It is authoritative for the ticket layout whenever it
+    /// carries a recognized width ("58mm" or "80mm"): the seller may change "Papel" without changing
+    /// the catalog profile, and the profile id is also part of the idempotency key, so it cannot be
+    /// re-derived on width change. When omitted or unrecognized the printer profile decides.
     /// </summary>
-    public string PaperWidth { get; set; } = "58mm";
+    public string? PaperWidth { get; set; }
 
     public bool AutoCut { get; set; }
 

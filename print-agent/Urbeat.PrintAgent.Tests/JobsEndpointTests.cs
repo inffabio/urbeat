@@ -260,6 +260,43 @@ public class JobsEndpointTests
         (rawText.Split('\n').Any(line => line.Length > 48)).Should().BeFalse();
     }
 
+    /// <summary>
+    /// The dashboard may keep a 58mm catalog profile and still select 80mm paper: the profile
+    /// identifies the device (and the operation key), so the ticket layout has to follow
+    /// `paperWidth`, not the profile.
+    /// </summary>
+    [Fact]
+    public async Task Post_print_order_honours_the_dashboard_paper_width_over_the_profile()
+    {
+        await using var fixture = new PrintAgentApiFactory();
+        var client = await fixture.CreateAuthenticatedClientAsync();
+
+        var response = await client.PostAsJsonAsync("/print/order", new PrintOrderRequest
+        {
+            PrinterName = "POS-58 Balcao",
+            OrderId = "order-paper-width",
+            OperationKey = "order:paper-width:accept:seq:1",
+            PrinterProfile = "pos-58",
+            PaperWidth = "80mm",
+            PrintKitchenCopy = true,
+            Order = new PrintOrderPayload
+            {
+                Code = "URB-4",
+                Items = [new PrintOrderItem { Name = "X-Burger", Quantity = 1, UnitPrice = 25m }],
+                Total = 25m,
+                CreatedAtUtc = "2026-11-27T12:00:00Z",
+            },
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var job = await response.Content.ReadFromJsonAsync<PrintJobResult>();
+
+        job!.ProfileId.Should().Be("pos-58");
+        job.PaperWidth.Should().Be("80mm");
+        job.RawText.Should().Contain(new string('-', 48));
+        job.RawText.Split('\n').Any(line => line.Length > 48).Should().BeFalse();
+    }
+
     private static int CountOf(string text, string value) =>
         System.Text.RegularExpressions.Regex.Matches(
             text,
