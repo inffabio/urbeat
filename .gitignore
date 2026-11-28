@@ -62,6 +62,9 @@ scripts/load/artifacts/
 *.key
 *.crt
 
+# Script local de migração de MCPs: aponta para caminhos do usuário, não é do projeto
+scripts/migrarMcps.ps1
+
 # Terraform / IaC
 .terraform/
 *.tfstate
