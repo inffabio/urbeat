@@ -18,6 +18,22 @@ Falhas de dependência (runtime ausente) e erros do serviço são registrados se
 
 O serviço escuta somente `http://127.0.0.1:43111`. Jobs e chaves de idempotência ficam em
 `C:\ProgramData\Urbeat\PrintAgent\print-jobs.json`, sobrevivendo ao reinício do serviço.
+Cada job guarda o texto renderizado do cupom — inclusive os que falharam antes de chegar ao
+spooler —, então esse arquivo contém dados do cliente (nome, telefone e endereço) dos últimos
+500 pedidos; é o que permite reenviar fielmente um job `ambiguous`.
+
+### Cupom impresso
+
+O agente imprime o cupom completo do pedido, com o mesmo estilo de layout do dashboard: código
+do pedido, cliente, telefone, entregador, forma de pagamento, tipo (entrega/retirada), endereço,
+observações, itens com quantidade e valor, total e rodapé configurado. As opções
+`copies`, `printKitchenCopy`, `printCounterCopy` e `printCustomerReceipt` são respeitadas:
+cada cópia é impressa uma vez por papel habilitado, com o cabeçalho `*** COZINHA ***`,
+`*** BALCAO ***` ou `*** CLIENTE ***`, em uma única chamada ao spooler.
+
+O texto é ASCII puro (acentos são removidos) porque o spooler recebe texto RAW sem controle de
+página de código. Payload antigo, sem itens e sem resumo, continua imprimindo a etiqueta
+reduzida (`PEDIDO`, `ENTREGADOR`, `TOTAL`, `UTC`).
 
 ## Atualização
 

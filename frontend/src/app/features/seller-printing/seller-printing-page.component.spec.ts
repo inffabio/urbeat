@@ -26,12 +26,22 @@ describe('SellerPrintingPageComponent', () => {
         printCustomerReceipt: false,
         printLogo: false,
         highlightOrderNumber: true,
+        storeName: 'Pizzaria do Ze',
+        printPhoneNumber: true,
+        printAddress: true,
+        printOrderNotes: true,
+        printDeliveryDriver: true,
+        printItemOptions: true,
+        itemPriceLayout: 'auto',
+        wifiIpAddress: '',
+        wifiPort: 9100,
         footerText: 'Obrigado pela preferencia.',
         savedMacAddress: '',
         adapterId: 'local-agent',
         logoUrl: '',
       }),
       lastResult: signal(null),
+      saveError: signal<string | null>(null),
       loadingPresets: signal(false),
       agentHealth: signal({ available: true, mode: 'local-agent', printers: ['POS-58 Balcao'], message: 'Agente local detectado.' }),
       catalogEntries: signal([
@@ -44,7 +54,10 @@ describe('SellerPrintingPageComponent', () => {
       loadPresets: jest.fn().mockResolvedValue(undefined),
       loadStoreConfig: jest.fn().mockResolvedValue(undefined),
       refreshLocalAgent: jest.fn().mockResolvedValue(undefined),
-      saveConfig: jest.fn(async (config) => printingServiceMock.config.set(config)),
+      saveConfig: jest.fn(async (config) => {
+        printingServiceMock.config.set(config);
+        return true;
+      }),
       scanDevices: jest.fn().mockResolvedValue(undefined),
       connectToPrinter: jest.fn().mockResolvedValue(undefined),
       disconnectPrinter: jest.fn().mockResolvedValue(undefined),
@@ -155,25 +168,41 @@ describe('SellerPrintingPageComponent', () => {
     expect(textarea).toBeTruthy();
   });
 
-  it('keeps auto cut disabled when prioritizing the 58mm POS flow', () => {
+  it('leaves auto cut as a free store setting on 58mm paper', () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
 
     fixture.componentInstance.updatePaperWidth('58mm');
     fixture.componentInstance.updateFlag('autoCut', true);
 
+    expect(fixture.componentInstance.form().autoCut).toBe(true);
+
+    fixture.componentInstance.updateFlag('autoCut', false);
+
     expect(fixture.componentInstance.form().autoCut).toBe(false);
   });
 
-  it('gives the locked auto-cut explanation a full-width option row', () => {
+  it('keeps auto cut enabled when the store switches to 80mm paper', () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
 
-    const option = fixture.nativeElement.querySelector('.auto-cut-option');
+    fixture.componentInstance.updateFlag('autoCut', true);
+    fixture.componentInstance.updatePaperWidth('80mm');
 
-    expect(option).not.toBeNull();
-    expect(option.textContent).toContain('Travado para POS-58 / 58mm');
-    expect(fixture.componentInstance.isAutoCutLocked()).toBe(true);
+    expect(fixture.componentInstance.form().autoCut).toBe(true);
+    expect(fixture.componentInstance.form().paperWidth).toBe('80mm');
+  });
+
+  it('never disables the auto cut checkbox in the template', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const boxes = Array.from(
+      fixture.nativeElement.querySelectorAll('input[type=checkbox]'),
+    ) as HTMLInputElement[];
+
+    expect(boxes.length).toBeGreaterThan(0);
+    expect(boxes.every((box) => !box.disabled)).toBe(true);
   });
 
   it('renders a listbox for explicit printer selection with catalog and installed groups', () => {
@@ -214,5 +243,154 @@ describe('SellerPrintingPageComponent', () => {
     fixture.componentInstance.selectCatalogPrinter('does-not-exist');
 
     expect(fixture.componentInstance.form()).toEqual(before);
+  });
+
+  it('edits and persists the store name printed in the receipt header', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateStoreName('  Pizzaria do Ze  ');
+
+    // The form keeps what was typed; the service trims and caps it on save.
+    expect(fixture.componentInstance.form().storeName).toBe('  Pizzaria do Ze  ');
+    expect(TestBed.inject(SellerPrintingService).saveConfig).toHaveBeenCalled();
+  });
+
+  it('exposes Wi-Fi address and port only for the Wi-Fi connection', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('input[placeholder="192.168.0.100"]')).toBeNull();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('input[placeholder="192.168.0.100"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('input[placeholder="9100"]')).not.toBeNull();
+  });
+
+  it('rejects out-of-range Wi-Fi ports and keeps the previous value', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateWifiPort(9100);
+    fixture.componentInstance.updateWifiPort(70000);
+
+    expect(fixture.componentInstance.form().wifiPort).toBe(9100);
+
+    fixture.componentInstance.updateWifiPort('515');
+
+    expect(fixture.componentInstance.form().wifiPort).toBe(515);
+  });
+
+  it('renders a receipt content section with the five optional lines and the price layout', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+
+    expect(text).toContain('Conteudo do cupom');
+    expect(text).toContain('Telefone do cliente');
+    expect(text).toContain('Nome do entregador');
+    expect(text).toContain('Endereco de entrega');
+    expect(text).toContain('Observacao do pedido');
+    expect(text).toContain('Adicionais e opcoes dos itens');
+    expect(text).toContain('Preco dos itens');
+  });
+
+  it('persists the item price layout choice', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateItemPriceLayout('two-lines');
+
+    expect(fixture.componentInstance.form().itemPriceLayout).toBe('two-lines');
+    expect(TestBed.inject(SellerPrintingService).saveConfig).toHaveBeenCalled();
+  });
+
+  it('mirrors the configured paper width in the preview column count and width', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.previewHint()).toContain('32 colunas');
+
+    fixture.componentInstance.updatePaperWidth('80mm');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.previewHint()).toContain('48 colunas');
+    expect(fixture.nativeElement.querySelector('.receipt').classList).toContain('wide');
+  });
+
+  it('does not save a half-typed Wi-Fi address the server would answer with 400', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    saveConfig.mockClear();
+
+    // Typing "192.168.0.100" passes through incomplete states the server rejects as 400.
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.');
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.1.');
+
+    expect(saveConfig).not.toHaveBeenCalled();
+    // The typed text stays on screen: the seller is not fighting the field while typing.
+    expect(fixture.componentInstance.form().wifiIpAddress).toBe('192.168.0.1.');
+
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.100');
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0].wifiIpAddress).toBe('192.168.0.100');
+  });
+
+  it('saves an emptied Wi-Fi address so the seller can clear a mistyped one', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    saveConfig.mockClear();
+
+    fixture.componentInstance.updateWifiIpAddress('');
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.form().wifiIpAddress).toBe('');
+  });
+
+  it('flags an address outside the store LAN instead of sending it', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    fixture.componentInstance.updateWifiIpAddress('8.8.8.8');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.wifiIpInvalid()).toBe(true);
+
+    const input = fixture.nativeElement.querySelector('input[placeholder="192.168.0.100"]') as HTMLInputElement;
+    expect(input.classList).toContain('is-invalid');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(fixture.nativeElement.textContent).toContain('Este valor ainda nao foi salvo');
+
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.100');
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.wifiIpInvalid()).toBe(false);
+    expect(input.classList).not.toContain('is-invalid');
+  });
+
+  it('shows a sync failure banner when the server rejects the configuration', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    (TestBed.inject(SellerPrintingService).saveError as ReturnType<typeof signal>).set(
+      'Configuracao salva neste dispositivo, mas nao sincronizada com o servidor.',
+    );
+    fixture.detectChanges();
+
+    const banner = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('Configuracao nao sincronizada com o servidor');
+    expect(banner.textContent).toContain('salva neste dispositivo');
   });
 });

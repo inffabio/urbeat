@@ -3,6 +3,8 @@ import { formatSaoPauloDateTime, formatSaoPauloTime } from '../../../core/utils/
 import { FulfillmentType } from '../../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../../shared/enums/order-status.enum';
 import { PaymentMethod } from '../../../shared/enums/payment-method.enum';
+import { MAX_ITEMS } from '../order-ticket.builder';
+import { buildItemDetailLines, composeItemName } from '../printable-item.mapper';
 import { PrintableOrder, PrintingConfig } from '../seller-printing.models';
 import { AdapterPlatform, PrinterAdapter } from './printer-adapter.abstract';
 
@@ -31,7 +33,7 @@ export class BrowserPrintAdapter extends PrinterAdapter {
       this.tag('div', { cls: 'line' }),
       this.tag('p', {}, this.esc(config.footerText)),
       ...this.feedLines(3),
-    ]);
+    ], this.posStyles(w));
 
     for (let i = 0; i < config.copies; i++) {
       await this.silentPrint(html);
@@ -51,12 +53,15 @@ export class BrowserPrintAdapter extends PrinterAdapter {
         const codeSize = config.highlightOrderNumber ? '22px' : '16px';
         const codeWeight = config.highlightOrderNumber ? '900' : '700';
         const meta = this.buildMetaLine(order);
-        const tags = this.buildTagsLine(order);
+        const tags = this.buildTagsLine(order, config.printAddress);
 
         const parts: string[] = [];
 
-        if (config.printLogo && config.printerName) {
-          parts.push(this.tag('h2', { align: 'center', double: true }, this.esc(config.printerName)));
+        // Same header rule as the ESC/POS paths and the .NET agent: store name when configured,
+        // printer name for configurations saved before the store name existed.
+        const storeHeader = (config.storeName || config.printerName || '').trim();
+        if (config.printLogo && storeHeader) {
+          parts.push(this.tag('h2', { align: 'center', double: true }, this.esc(storeHeader)));
           parts.push(this.tag('div', { cls: 'line' }));
         }
 
@@ -69,21 +74,26 @@ export class BrowserPrintAdapter extends PrinterAdapter {
 
         parts.push(this.tag('div', { cls: 'line' }));
 
-        if (order.customerName || order.customerPhoneNumber) {
-          parts.push(this.tag('p', {}, this.esc([order.customerName, order.customerPhoneNumber].filter(Boolean).join(' · '))));
+        const phone = config.printPhoneNumber ? order.customerPhoneNumber : undefined;
+        if (order.customerName || phone) {
+          parts.push(this.tag('p', {}, this.esc([order.customerName, phone].filter(Boolean).join(' · '))));
         }
 
-        if (order.deliveryDriverName) {
+        if (config.printDeliveryDriver && order.deliveryDriverName) {
           parts.push(this.tag('p', {}, `Entregador: ${this.esc(order.deliveryDriverName)}`));
         }
 
-        if (order.items && order.items.length > 0) {
-          parts.push('<table>');
-          for (const item of order.items) {
-            const lineTotal = item.quantity * item.unitPrice;
-            parts.push(`<tr><td class="name">${this.esc(item.name)}</td><td class="qty">${item.quantity}x</td><td class="linetotal">${this.formatBRL(lineTotal)}</td></tr>`);
-          }
-          parts.push('</table>');
+        // Order-level note: the same line the .NET agent and the ESC/POS adapters print, so a
+        // kitchen reading the browser receipt is not the only one missing "sem talher".
+        if (config.printOrderNotes && order.notes) {
+          parts.push(this.tag('p', { weight: '700' }, `Obs: ${this.esc(order.notes)}`));
+        }
+
+        const rows = this.buildItemRows(order, config);
+        if (rows.length > 0) {
+          // A table with no printable item would print an empty frame; the summary fallback below
+          // covers that case exactly like the .NET agent does.
+          parts.push(`<table>${rows.join('')}</table>`);
         } else if (order.itemsSummary) {
           parts.push(this.tag('p', {}, this.esc(order.itemsSummary)));
         }
@@ -104,15 +114,59 @@ export class BrowserPrintAdapter extends PrinterAdapter {
 
         parts.push(...this.feedLines(3));
 
-        const html = this.wrapHtml(w, parts, this.posStyles());
+        const html = this.wrapHtml(w, parts, this.posStyles(w));
         await this.silentPrint(html);
       }
     }
   }
 
-  private posStyles(): string {
+  private buildItemRows(order: PrintableOrder, config: PrintingConfig): string[] {
+    const rows: string[] = [];
+    // `two-lines` isolates the amount on its own row, the same intent the ESC/POS layout has;
+    // `auto` keeps quantity and total on the item's row, which is still what a 58mm receipt needs.
+    const twoLinePrice = config.itemPriceLayout === 'two-lines';
+
+    // `composeItemName` returns '' for a nameless item; printing the empty row would leave an
+    // orphan price line the .NET agent and the ESC/POS adapters never emit. Filtered before the
+    // cap so a nameless item does not consume one of the `MAX_ITEMS` slots.
+    const printable = (order.items ?? [])
+      .map((item) => ({ item, name: composeItemName(item) }))
+      .filter((entry) => entry.name.length > 0);
+
+    for (const { item, name } of printable.slice(0, MAX_ITEMS)) {
+      const lineTotal = item.quantity * item.unitPrice;
+      if (twoLinePrice) {
+        rows.push(`<tr><td class="name">${this.esc(name)}</td><td class="qty">${item.quantity}x</td><td></td></tr>`);
+        rows.push(`<tr><td colspan="3" class="linetotal">${this.formatBRL(lineTotal)}</td></tr>`);
+      } else {
+        rows.push(`<tr><td class="name">${this.esc(name)}</td><td class="qty">${item.quantity}x</td><td class="linetotal">${this.formatBRL(lineTotal)}</td></tr>`);
+      }
+
+      // No width on purpose: the browser renderer wraps in CSS and takes the indent from padding.
+      const details = buildItemDetailLines(item, undefined, config.printItemOptions);
+      if (details.length > 0) {
+        const cells = details
+          .map((detail) => detail.emphasis
+            ? `<strong>${this.esc(detail.text)}</strong>`
+            : this.esc(detail.text))
+          .join('<br>');
+        rows.push(`<tr class="extras"><td colspan="3">${cells}</td></tr>`);
+      }
+    }
+
+    // Same cap as the ESC/POS ticket and the .NET agent, with the same notice: a long order must
+    // not become metres of paper, but the reader has to know the ticket is incomplete.
+    const skipped = printable.length - MAX_ITEMS;
+    if (skipped > 0) {
+      rows.push(`<tr class="skipped"><td colspan="3">... (+${skipped} itens nao impressos)</td></tr>`);
+    }
+
+    return rows;
+  }
+
+  private posStyles(paperWidth: string): string {
     return `
-      @page { size: 58mm auto; margin: 0; }
+      @page { size: ${paperWidth} auto; margin: 0; }
       body { font-family: 'Courier New', monospace; margin: 0; padding: 6px 8px; font-size: 12px; color: #000; background: #fff; }
       h1 { margin: 2px 0; }
       h2 { margin: 2px 0 4px; }
@@ -123,6 +177,9 @@ export class BrowserPrintAdapter extends PrinterAdapter {
       td.name { font-weight: 600; }
       td.qty { text-align: center; white-space: nowrap; width: 30px; }
       td.linetotal { text-align: right; white-space: nowrap; font-weight: 600; }
+      .extras td { padding: 0 0 2px 10px; font-size: 11px; white-space: pre-wrap; }
+      .extras strong { font-weight: 800; }
+      .skipped td { padding-top: 4px; font-size: 11px; font-style: italic; }
       .feed { height: 12px; }
     `;
   }
@@ -193,13 +250,16 @@ export class BrowserPrintAdapter extends PrinterAdapter {
     return parts.join(' · ');
   }
 
-  private buildTagsLine(order: PrintableOrder): string {
+  private buildTagsLine(order: PrintableOrder, includeAddress: boolean): string {
     const parts: string[] = [];
-    if (order.fulfillmentType != null) parts.push(this.fulfillmentLabel(order.fulfillmentType));
+    if (order.fulfillmentType != null) {
+      const fulfillment = this.fulfillmentLabel(order.fulfillmentType);
+      if (fulfillment) parts.push(fulfillment);
+    }
     if (order.paymentMethod != null && order.paymentMethod !== undefined) {
       parts.push(this.paymentLabel(order.paymentMethod));
     }
-    if (order.addressSummary) parts.push(order.addressSummary);
+    if (includeAddress && order.addressSummary) parts.push(order.addressSummary);
     return parts.join('  |  ');
   }
 
@@ -208,8 +268,9 @@ export class BrowserPrintAdapter extends PrinterAdapter {
     return map[s] ?? 'Recebido';
   }
 
+  /** `FulfillmentType` is Delivery = 1, PickUp = 2 — not zero-based. */
   private fulfillmentLabel(f: FulfillmentType): string {
-    const map: Record<number, string> = { 0: 'Retirada', 1: 'Entrega' };
+    const map: Record<number, string> = { [FulfillmentType.Delivery]: 'Entrega', [FulfillmentType.PickUp]: 'Retirada' };
     return map[f] ?? '';
   }
 

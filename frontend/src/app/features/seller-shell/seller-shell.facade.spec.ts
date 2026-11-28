@@ -47,6 +47,7 @@ describe('SellerShellFacade', () => {
       autoPrintOrder: jest.fn().mockResolvedValue(undefined),
       config: jest.fn(() => ({ autoPrint: true })),
       setLogoUrl: jest.fn(),
+      setStoreName: jest.fn(),
     };
     adminSessionMock = { session: jest.fn(() => null), isAdminMode: jest.fn(() => false) };
 
@@ -562,6 +563,8 @@ describe('SellerShellFacade', () => {
 
     expect(facade.store()?.id).toBe('store1');
     expect(facade.storeName()).toBe('Loja Renomeada');
+    // The receipt header reads the store name, so every store write has to reach the printer config.
+    expect(printingServiceMock.setStoreName).toHaveBeenCalledWith('Loja Renomeada');
     expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
   });
 

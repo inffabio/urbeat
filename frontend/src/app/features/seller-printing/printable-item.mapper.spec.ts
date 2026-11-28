@@ -1,0 +1,273 @@
+import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
+import { OrderStatus } from '../../shared/enums/order-status.enum';
+import { PaymentMethod } from '../../shared/enums/payment-method.enum';
+import { OrderDetails, OrderItem } from '../../shared/models/order.model';
+import {
+  buildItemDetailLines,
+  composeItemName,
+  formatWeight,
+  optionNamesFor,
+  toPrintableItem,
+} from './printable-item.mapper';
+
+function orderItem(overrides: Partial<OrderItem> = {}): OrderItem {
+  return {
+    productName: 'X-Burger',
+    quantity: 1,
+    unitPrice: 25,
+    totalPrice: 25,
+    ...overrides,
+  };
+}
+
+describe('printable-item.mapper', () => {
+  describe('optionNamesFor', () => {
+    it('uses optionPrices as the canonical source', () => {
+      const item = orderItem({
+        choiceOptionName: 'Com fritas',
+        additionalNames: 'Bacon, Queijo',
+        optionPrices: [
+          { name: 'Com fritas', price: 5 },
+          { name: 'Bacon', price: 3 },
+          { name: 'Queijo', price: 0 },
+        ],
+      });
+
+      expect(optionNamesFor(item)).toEqual(['Com fritas', 'Bacon', 'Queijo']);
+    });
+
+    it('falls back to legacy names when optionPrices is empty', () => {
+      const item = orderItem({ choiceOptionName: 'Com fritas', additionalNames: 'Bacon, Queijo' });
+
+      expect(optionNamesFor(item)).toEqual(['Com fritas', 'Bacon, Queijo']);
+    });
+
+    it('returns no names when neither source has content', () => {
+      expect(optionNamesFor(orderItem())).toEqual([]);
+      expect(optionNamesFor(orderItem({ choiceOptionName: '  ', additionalNames: '' }))).toEqual([]);
+    });
+
+    it('trims names and drops empties from optionPrices', () => {
+      const item = orderItem({ optionPrices: [{ name: '  Bacon ', price: 1 }, { name: '   ', price: 0 }] });
+
+      expect(optionNamesFor(item)).toEqual(['Bacon']);
+    });
+  });
+
+  describe('formatWeight', () => {
+    it.each([
+      [600, '600 g'],
+      [999, '999 g'],
+      [1000, '1 kg'],
+      [1500, '1,5 kg'],
+      [1250, '1,25 kg'],
+      [1005, '1,005 kg'],
+    ])('formats %s grams as %s', (grams, expected) => {
+      expect(formatWeight(grams)).toBe(expected);
+    });
+
+    it('omits absent and non-positive weights', () => {
+      expect(formatWeight(undefined)).toBeUndefined();
+      expect(formatWeight(0)).toBeUndefined();
+      expect(formatWeight(-100)).toBeUndefined();
+      expect(formatWeight(Number.NaN)).toBeUndefined();
+    });
+
+    it('clamps an absurd weight instead of printing a huge label', () => {
+      expect(formatWeight(50_000_000)).toBe('999,999 kg');
+    });
+  });
+
+  describe('composeItemName', () => {
+    it('keeps the plain name when there is no qualifier', () => {
+      expect(composeItemName({ name: 'X-Burger', quantity: 1, unitPrice: 25 })).toBe('X-Burger');
+    });
+
+    it('appends the variation in parentheses', () => {
+      expect(composeItemName({ name: 'X-Burger', quantity: 1, unitPrice: 30, variationName: 'Grande' }))
+        .toBe('X-Burger (Grande)');
+    });
+
+    it('appends the weight in parentheses', () => {
+      expect(composeItemName({ name: 'Picanha', quantity: 1, unitPrice: 60, weightGrams: 600 }))
+        .toBe('Picanha (600 g)');
+    });
+
+    it('joins variation and weight when both are present', () => {
+      expect(composeItemName({ name: 'Item', quantity: 1, unitPrice: 10, variationName: 'Grande', weightGrams: 600 }))
+        .toBe('Item (Grande, 600 g)');
+    });
+
+    it('never renders a qualifier for a blank name, like the local agent', () => {
+      expect(composeItemName({ name: ' ', quantity: 1, unitPrice: 10, variationName: 'Grande' })).toBe('');
+      expect(composeItemName({ name: '', quantity: 1, unitPrice: 10, weightGrams: 600 })).toBe('');
+    });
+  });
+
+  describe('toPrintableItem', () => {
+    it('carries variation, weight, options and the item note', () => {
+      const item = orderItem({
+        variationName: 'Grande',
+        weightGrams: 600,
+        notes: 'Sem cebola',
+        optionPrices: [{ name: 'Bacon', price: 3 }],
+      });
+
+      expect(toPrintableItem(item)).toEqual({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        variationName: 'Grande',
+        weightGrams: 600,
+        optionNames: ['Bacon'],
+        notes: 'Sem cebola',
+      });
+    });
+
+    it('omits every optional field when the source has nothing to print', () => {
+      expect(toPrintableItem(orderItem())).toEqual({ name: 'X-Burger', quantity: 1, unitPrice: 25 });
+    });
+
+    it('omits blank-only optionals instead of sending empty strings', () => {
+      const printable = toPrintableItem(orderItem({ variationName: '   ', notes: '  ', choiceOptionName: '' }));
+
+      expect(printable).toEqual({ name: 'X-Burger', quantity: 1, unitPrice: 25 });
+    });
+
+    it('drops a zero weight so the name is not qualified with "0 g"', () => {
+      expect(toPrintableItem(orderItem({ weightGrams: 0 })).weightGrams).toBeUndefined();
+    });
+
+    it('caps a pathological variation name', () => {
+      const printable = toPrintableItem(orderItem({ variationName: 'G'.repeat(80) }));
+
+      expect(printable.variationName).toHaveLength(40);
+    });
+  });
+
+  describe('buildItemDetailLines', () => {
+    it('prints one line per option prefixed with +', () => {
+      const lines = buildItemDetailLines({ name: 'X-Burger', quantity: 1, unitPrice: 25, optionNames: ['Bacon', 'Cheddar'] });
+
+      expect(lines).toEqual([
+        { text: '+ Bacon', emphasis: false },
+        { text: '+ Cheddar', emphasis: false },
+      ]);
+    });
+
+    it('prints the item note uppercased and flagged as emphasis', () => {
+      const lines = buildItemDetailLines({ name: 'X-Burger', quantity: 1, unitPrice: 25, notes: 'sem cebola' });
+
+      expect(lines).toEqual([{ text: '! SEM CEBOLA', emphasis: true }]);
+    });
+
+    it('caps the option lines and marks the dropped ones', () => {
+      const lines = buildItemDetailLines({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        optionNames: ['A', 'B', 'C', 'D', 'E', 'F'],
+      });
+
+      expect(lines.map((line) => line.text)).toEqual([
+        '+ A', '+ B', '+ C', '+ D', '(+2 opcoes nao impressas)',
+      ]);
+    });
+
+    it('truncates a long option name with an ellipsis', () => {
+      const lines = buildItemDetailLines({ name: 'X-Burger', quantity: 1, unitPrice: 25, optionNames: ['X'.repeat(90)] });
+
+      expect(lines[0].text.length).toBeLessThanOrEqual(62);
+      expect(lines[0].text.endsWith('...')).toBe(true);
+    });
+
+    it('fits every line within the ESC/POS width and indents the detail', () => {
+      const lines = buildItemDetailLines({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        optionNames: ['Molho especial da casa com pimenta', 'Bacon'],
+        notes: 'sem cebola e sem tomate por favor',
+      }, 32);
+
+      expect(lines.every((line) => line.text.length <= 32)).toBe(true);
+      expect(lines[0].text.startsWith('  + ')).toBe(true);
+      expect(lines[0].text.endsWith('...')).toBe(true);
+      // The note occupies two lines at 32 columns; the continuation keeps the first line's indent.
+      expect(lines.slice(-2)).toEqual([
+        { text: '  ! SEM CEBOLA E SEM TOMATE POR', emphasis: true },
+        { text: '    FAVOR', emphasis: true },
+      ]);
+    });
+
+    it('wraps a long note over two lines and marks the cut', () => {
+      const lines = buildItemDetailLines({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        notes: Array.from({ length: 30 }, () => 'sem').join(' '),
+      }, 32);
+
+      const noteLines = lines.filter((line) => line.emphasis);
+      expect(noteLines).toHaveLength(2);
+      expect(noteLines[1].text.endsWith('...')).toBe(true);
+      expect(noteLines.every((line) => line.text.length <= 32)).toBe(true);
+    });
+
+    it('caps a long item note at 160 characters before wrapping', () => {
+      const lines = buildItemDetailLines({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        notes: 'z'.repeat(400),
+      });
+
+      const text = lines.map((line) => line.text).join('');
+      expect(text.length).toBeLessThanOrEqual(160 + 2);
+    });
+
+    it('caps a long item note at 160 characters and marks the cut, even with a paper width', () => {
+      const lines = buildItemDetailLines({
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 25,
+        notes: 'sem cebola '.repeat(30),
+      }, 32);
+
+      const noteLines = lines.filter((line) => line.emphasis);
+      expect(noteLines).toHaveLength(2);
+      expect(noteLines.every((line) => line.text.length <= 32)).toBe(true);
+      expect(noteLines[1].text.endsWith('...')).toBe(true);
+
+      const content = noteLines.map((line) => line.text.replace(/^\s+!?\s*/, '')).join(' ');
+      expect(content.length).toBeLessThanOrEqual(160);
+    });
+
+    it('returns nothing when the item has no details', () => {
+      expect(buildItemDetailLines({ name: 'X-Burger', quantity: 1, unitPrice: 25 })).toEqual([]);
+    });
+  });
+
+  it('keeps the order-level note and the item note independent', () => {
+    const details: OrderDetails = {
+      id: 'order-1',
+      code: 'URB-1',
+      storeId: 'store-1',
+      fulfillmentType: FulfillmentType.Delivery,
+      status: OrderStatus.Preparing,
+      paymentMethod: PaymentMethod.PixOnline,
+      subtotal: 25,
+      deliveryFee: 0,
+      total: 25,
+      createdAtUtc: '2026-11-27T12:00:00Z',
+      notes: 'Tocar a campainha',
+      items: [orderItem({ notes: 'Sem cebola' })],
+      history: [],
+    };
+
+    const printable = toPrintableItem(details.items[0]);
+
+    expect(printable.notes).toBe('Sem cebola');
+    expect(details.notes).toBe('Tocar a campainha');
+  });
+});

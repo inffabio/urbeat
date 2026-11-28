@@ -85,6 +85,7 @@ export class SellerShellFacade {
         if (currentVersion !== this.initVersion) return;
         this.store.set(delegatedStore);
         this.scheduleStoreStatusRefresh(delegatedStore);
+        this.printing.setStoreName(delegatedStore.name);
         return;
       }
 
@@ -99,6 +100,7 @@ export class SellerShellFacade {
       if (storeResult.status === 'fulfilled') {
         this.store.set(storeResult.value);
         this.scheduleStoreStatusRefresh(storeResult.value);
+        this.printing.setStoreName(storeResult.value.name);
         if (storeResult.value.logoUrl) this.printing.setLogoUrl(storeResult.value.logoUrl);
       } else {
         this.error.set('Nao foi possivel carregar o painel do lojista.');
@@ -176,6 +178,7 @@ export class SellerShellFacade {
   mergeStore(store: StoreResponse): void {
     this.store.set(store);
     this.scheduleStoreStatusRefresh(store);
+    this.printing.setStoreName(store.name);
     if (store.logoUrl && !this.isAdminDelegated()) this.printing.setLogoUrl(store.logoUrl);
   }
 
@@ -237,6 +240,7 @@ export class SellerShellFacade {
       next: (store) => {
         this.store.set(store);
         this.scheduleStoreStatusRefresh(store);
+        this.printing.setStoreName(store.name);
       },
       error: () => {
         this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(), 30_000);

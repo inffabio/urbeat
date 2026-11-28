@@ -2,6 +2,9 @@
 import { firstValueFrom } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { formatSaoPauloDateTime } from '../../../core/utils/sao-paulo-date.helper';
+import { buildOrderTicketLines, doubleSizeBudget, type TicketLine } from '../order-ticket.builder';
+import { encodeLatin1, sanitizeText, truncateToWidth } from '../printable-item.mapper';
+import { httpErrorMessage } from '../printer-http-error';
 import { PrintableOrder, PrintingConfig } from '../seller-printing.models';
 import { AdapterPlatform, PrinterAdapter } from './printer-adapter.abstract';
 
@@ -23,16 +26,16 @@ export class WifiEscPosAdapter extends PrinterAdapter {
   }
 
   override async printTestPage(config: PrintingConfig): Promise<void> {
-    const ip = config.savedMacAddress || '192.168.0.100';
+    const target = this.resolveTarget(config);
     for (let via = 0; via < config.copies; via++) {
       const lines = this.buildTestLines(config, via);
       const data = this.concatLines(lines);
-      await this.sendViaBackend(ip, data);
+      await this.sendViaBackend(target, data);
     }
   }
 
   override async printOrder(order: PrintableOrder, config: PrintingConfig): Promise<void> {
-    const ip = config.savedMacAddress || '192.168.0.100';
+    const target = this.resolveTarget(config);
     const labels: string[] = [];
     if (config.printKitchenCopy) labels.push('*** COZINHA ***');
     if (config.printCounterCopy) labels.push('*** BALCAO ***');
@@ -41,19 +44,46 @@ export class WifiEscPosAdapter extends PrinterAdapter {
 
     for (let via = 0; via < config.copies; via++) {
       for (const role of roles) {
-        const lines = this.buildOrderLines(order, config, role);
+        const lines = this.buildOrderLines(order, config, role, via);
         const data = this.concatLines(lines);
-        await this.sendViaBackend(ip, data);
+        await this.sendViaBackend(target, data);
       }
     }
   }
 
-  private async sendViaBackend(ip: string, data: Uint8Array): Promise<void> {
+  /**
+   * The printer address is store configuration, so it can no longer fall back to a hardcoded LAN
+   * IP that would silently print on someone else's printer. An empty address is a setup error the
+   * seller has to fix, and saying so beats a failed socket write to 192.168.0.100.
+   */
+  private resolveTarget(config: PrintingConfig): { ip: string; port: number } {
+    const ip = config.wifiIpAddress.trim();
+    if (ip.length === 0) {
+      throw new Error('Informe o IP da impressora Wi-Fi na configuracao de impressoras.');
+    }
+
+    const port = Number.isInteger(config.wifiPort) && config.wifiPort >= 1 && config.wifiPort <= 65535
+      ? config.wifiPort
+      : 9100;
+
+    return { ip, port };
+  }
+
+  private async sendViaBackend(target: { ip: string; port: number }, data: Uint8Array): Promise<void> {
     const base64 = this.toBase64(data);
-    const resp = await firstValueFrom(this.api.post<{ ok: boolean; message: string }>(
-      '/api/printer-config/wifi-print',
-      { ipAddress: ip, port: 9100, base64Data: base64 },
-    ));
+
+    let resp: { ok: boolean; message: string };
+    try {
+      resp = await firstValueFrom(this.api.post<{ ok: boolean; message: string }>(
+        '/api/printer-config/wifi-print',
+        { ipAddress: target.ip, port: target.port, base64Data: base64 },
+      ));
+    } catch (error) {
+      // A rejected request (public IP, bad base64, printer offline) arrives as an `HttpErrorResponse`
+      // whose `message` is "Http failure response for ...: 400 OK" — useless on the seller's screen.
+      throw new Error(httpErrorMessage(error) ?? 'Falha ao enviar a impressao para a impressora Wi-Fi.');
+    }
+
     if (!resp.ok) throw new Error(resp.message);
   }
 
@@ -69,7 +99,7 @@ export class WifiEscPosAdapter extends PrinterAdapter {
     lines.push(this.br());
     lines.push(this.text('Impressora configurada!'));
     lines.push(this.br());
-    lines.push(this.text(`Wi-Fi: ${config.savedMacAddress || '-'}`));
+    lines.push(this.text(`Wi-Fi: ${config.wifiIpAddress || '-'}:${config.wifiPort}`));
     lines.push(this.br());
     lines.push(this.text(formatSaoPauloDateTime(new Date())));
     if (config.copies > 1) {
@@ -83,55 +113,33 @@ export class WifiEscPosAdapter extends PrinterAdapter {
     return lines;
   }
 
-  private buildOrderLines(order: PrintableOrder, config: PrintingConfig, role: string): Uint8Array[] {
-    const lines: Uint8Array[] = [];
-    const w = config.paperWidth === '80mm' ? 48 : 32;
+  /** Renders the shared ticket layout from `order-ticket.builder` as ESC/POS bytes. */
+  private buildOrderLines(
+    order: PrintableOrder,
+    config: PrintingConfig,
+    role: string,
+    copy: number,
+  ): Uint8Array[] {
+    const lines: Uint8Array[] = [this.init()];
+    let align: TicketLine['align'] | undefined;
 
-    lines.push(this.init());
-    lines.push(...this.logoHeader(config));
+    for (const line of buildOrderTicketLines(order, config, role, copy)) {
+      // Alignment, bold and double size are printer state, not text: emit the command only when
+      // it changes, so the byte stream stays close to the previous hand-written layout.
+      if (align !== line.align) {
+        lines.push(this.align(line.align));
+        align = line.align;
+      }
+      if (line.bold) lines.push(this.bold(true));
+      if (line.doubleSize) lines.push(this.doubleSize(true));
 
-    if (role) {
-      lines.push(this.align('center'));
-      lines.push(this.bold(true));
-      lines.push(this.text(role));
-      lines.push(this.bold(false));
+      lines.push(this.text(line.text));
       lines.push(this.br());
+
+      if (line.doubleSize) lines.push(this.doubleSize(false));
+      if (line.bold) lines.push(this.bold(false));
     }
 
-    lines.push(this.align('center'));
-    lines.push(this.bold(config.highlightOrderNumber));
-    lines.push(this.text(config.highlightOrderNumber ? `PEDIDO #${order.code}` : `Pedido #${order.code}`));
-    lines.push(this.bold(false));
-    lines.push(this.align('left'));
-    lines.push(this.br());
-
-    lines.push(this.text(`Cliente: ${order.customerName || 'Cliente'}`));
-    lines.push(this.br());
-
-    if (order.deliveryDriverName) {
-      lines.push(this.text(`Entregador: ${order.deliveryDriverName}`));
-      lines.push(this.br());
-    }
-
-    lines.push(this.text(this.divider(w)));
-    lines.push(this.br());
-    lines.push(this.text(order.itemsSummary || 'Itens do pedido'));
-    lines.push(this.br());
-    lines.push(this.text(this.divider(w)));
-    lines.push(this.br());
-
-    lines.push(this.align('right'));
-    lines.push(this.bold(true));
-    lines.push(this.text(`TOTAL ${this.formatBRL(order.total)}`));
-    lines.push(this.bold(false));
-    lines.push(this.align('left'));
-    lines.push(this.br());
-
-    if (config.footerText) {
-      lines.push(this.align('center'));
-      lines.push(this.text(config.footerText));
-      lines.push(this.br());
-    }
     lines.push(...this.endOfPrint(config.autoCut));
     return lines;
   }
@@ -180,29 +188,33 @@ export class WifiEscPosAdapter extends PrinterAdapter {
     return commands;
   }
 
-  /** Cabecalho com nome da loja em tamanho ampliado quando printLogo esta ativo. */
+  /**
+   * Cabecalho com nome da loja em tamanho ampliado quando printLogo esta ativo. Texto mode doubles
+   * the glyph width, so the budget is half the paper width.
+   */
   private logoHeader(config: PrintingConfig): Uint8Array[] {
-    if (!config.printLogo || !config.printerName) return [];
+    const width = config.paperWidth === '80mm' ? 48 : 32;
+    // `sanitizeText` drops control bytes (a store name could carry an ESC) and collapses spaces.
+    // The cap is the paper width so the "..." comes from `truncateToWidth` below, at the real budget.
+    const header = sanitizeText(config.storeName, width) || sanitizeText(config.printerName, width);
+    const name = truncateToWidth(header, doubleSizeBudget(width));
+    if (!config.printLogo || name.length === 0) return [];
+
     const lines: Uint8Array[] = [];
     lines.push(this.align('center'));
     lines.push(this.doubleSize(true));
-    lines.push(this.text(config.printerName));
+    lines.push(this.text(name));
     lines.push(this.doubleSize(false));
     lines.push(this.align('left'));
     lines.push(this.br());
-    lines.push(this.text(this.divider(config.paperWidth === '80mm' ? 48 : 32)));
+    lines.push(this.text(this.divider(width)));
     lines.push(this.br());
     return lines;
   }
 
-  /** Converte string para Latin-1 (ISO-8859-1) para compatibilidade com impressoras termicas. */
+  /** Latin-1 with control bytes neutralized: see `encodeLatin1` in the item mapper. */
   private encodeSafe(value: string): Uint8Array {
-    const bytes = new Uint8Array(value.length);
-    for (let i = 0; i < value.length; i++) {
-      const cp = value.charCodeAt(i);
-      bytes[i] = cp > 255 ? 0x3f : cp;
-    }
-    return bytes;
+    return encodeLatin1(value);
   }
 
   private concatLines(lines: Uint8Array[]): Uint8Array {
@@ -222,9 +234,5 @@ export class WifiEscPosAdapter extends PrinterAdapter {
       binary += String.fromCharCode(data[i]);
     }
     return btoa(binary);
-  }
-
-  private formatBRL(value: number): string {
-    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
   }
 }

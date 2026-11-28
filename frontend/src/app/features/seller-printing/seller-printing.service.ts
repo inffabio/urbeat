@@ -7,7 +7,9 @@ import { OrderService } from '../../core/services/order.service';
 import { OrderDetails } from '../../shared/models/order.model';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 import { BluetoothPrinterAdapter } from './bluetooth-printer.adapter';
+import { toPrintableItem } from './printable-item.mapper';
 import { PrinterAdapterRegistry } from './printer-adapter-registry';
+import { httpErrorMessage } from './printer-http-error';
 import { buildSelectablePrinters, PrinterCatalogEntry } from './printer-catalog';
 import { LocalAgentStatus, PrintableOrder, PrintableOrderItem, PrintingConfig, PrintResult, PrinterConnectionType, PrinterPaperWidth, PrinterPresetResponse } from './seller-printing.models';
 
@@ -17,8 +19,12 @@ const LOCAL_AGENT_BASE_URL = 'http://127.0.0.1:43111';
 
 interface StorePrintingConfigResponse {
   printerPresetId?: string;
+  printerCatalogId?: string | null;
   printerName?: string;
   macAddress?: string | null;
+  wifiIpAddress?: string | null;
+  wifiPort?: number;
+  paperWidth?: string;
   copies?: number;
   autoPrint?: boolean;
   autoCut?: boolean;
@@ -27,6 +33,12 @@ interface StorePrintingConfigResponse {
   printCustomerReceipt?: boolean;
   printLogo?: boolean;
   highlightOrderNumber?: boolean;
+  printPhoneNumber?: boolean;
+  printAddress?: boolean;
+  printOrderNotes?: boolean;
+  printDeliveryDriver?: boolean;
+  printItemOptions?: boolean;
+  itemPriceLayout?: string;
   footerText?: string | null;
 }
 
@@ -52,6 +64,7 @@ interface LocalAgentPrinterCatalogResponse {
 const DEFAULT_CONFIG: PrintingConfig = {
   presetId: '',
   printerName: '',
+  storeName: '',
   connectionType: 'android-bluetooth',
   paperWidth: '58mm',
   copies: 1,
@@ -64,9 +77,43 @@ const DEFAULT_CONFIG: PrintingConfig = {
   highlightOrderNumber: true,
   footerText: 'Obrigado pela preferencia.',
   savedMacAddress: '',
+  wifiIpAddress: '',
+  wifiPort: 9100,
+  printPhoneNumber: true,
+  printAddress: true,
+  printOrderNotes: true,
+  printDeliveryDriver: true,
+  printItemOptions: true,
+  itemPriceLayout: 'auto',
   adapterId: 'escpos-bluetooth',
   logoUrl: '',
 };
+
+/** Same cap the local agent's formatter applies to the store header. */
+const MAX_STORE_NAME_LENGTH = 60;
+
+const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Dotted IPv4 literal; configuration saved before the Wi-Fi field existed kept the IP as a "MAC". */
+export function isIpv4Literal(value: string): boolean {
+  const parts = value.split('.');
+  return parts.length === 4
+    && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+
+/**
+ * RFC 1918 IPv4 only — mirrors `PrinterConfigController.IsPrivateIpv4`. The printer lives on the
+ * store LAN: `PUT /api/printer-config/store` answers 400 for anything else, so the client must
+ * refuse the same values before sending them.
+ */
+export function isPrivateIpv4(value: string): boolean {
+  if (!isIpv4Literal(value)) return false;
+
+  const [first, second] = value.split('.').map(Number);
+  return first === 10
+    || (first === 172 && second >= 16 && second <= 31)
+    || (first === 192 && second === 168);
+}
 
 @Injectable({ providedIn: 'root' })
 export class SellerPrintingService {
@@ -80,6 +127,8 @@ export class SellerPrintingService {
   readonly presets = signal<PrinterPresetResponse[]>([]);
   readonly config = signal<PrintingConfig>(this.loadLocalFallback());
   readonly lastResult = signal<PrintResult | null>(null);
+  /** Why the last save did not reach the server; `null` means the store configuration is in sync. */
+  readonly saveError = signal<string | null>(null);
   readonly loadingPresets = signal(false);
   readonly platform = signal(detectPlatform());
   readonly installedPrinters = signal<string[]>([]);
@@ -133,14 +182,47 @@ export class SellerPrintingService {
     this.config.update((c) => ({ ...c, logoUrl: url }));
   }
 
-  async saveConfig(config: PrintingConfig): Promise<void> {
+  /**
+   * The store name lives on the store, not on the printer configuration, so the shell pushes it
+   * here whenever the store loads. Copies and other manually edited settings are preserved.
+   */
+  setStoreName(name: string | null | undefined): void {
+    const normalized = (name ?? '').trim().slice(0, MAX_STORE_NAME_LENGTH);
+    const current = this.config();
+    if (normalized === current.storeName) return;
+
+    const next = { ...current, storeName: normalized };
+    this.config.set(next);
+    this.saveLocal(next);
+  }
+
+  /**
+   * Persists locally right away and syncs with the server. Returns `false` when the server did not
+   * accept the configuration — the page then shows `saveError` instead of pretending it was saved.
+   */
+  async saveConfig(config: PrintingConfig): Promise<boolean> {
     const normalized = this.normalizeConfig(config);
     this.config.set(normalized);
     this.saveLocal(normalized);
+
+    // The server only accepts a private IPv4 for the Wi-Fi printer. Sending an invalid one would
+    // 400 and, worse, drag every other setting on the screen down with it.
+    if (normalized.connectionType === 'wifi'
+      && normalized.wifiIpAddress.length > 0
+      && !isPrivateIpv4(normalized.wifiIpAddress)) {
+      this.saveError.set('Informe um IP de rede local valido (ex.: 192.168.0.100).');
+      return false;
+    }
+
     try {
       await firstValueFrom(this.api.put('/api/printer-config/store', this.toApiPayload(normalized)));
-    } catch {
-      // localStorage é o fallback
+      this.saveError.set(null);
+      return true;
+    } catch (error) {
+      // localStorage keeps this device working, but the seller has to know the store was not synced.
+      this.saveError.set(httpErrorMessage(error)
+        ?? 'Configuracao salva neste dispositivo, mas nao sincronizada com o servidor.');
+      return false;
     }
   }
 
@@ -299,11 +381,7 @@ export class SellerPrintingService {
     operationKey?: string,
     options?: { deliveryDriverName?: string },
   ): Promise<PrintResult> {
-    const items: PrintableOrderItem[] = (details.items ?? []).map((item) => ({
-      name: item.productName,
-      quantity: item.quantity,
-      unitPrice: item.unitPrice,
-    }));
+    const items: PrintableOrderItem[] = (details.items ?? []).map(toPrintableItem);
 
     const addressParts = [
       details.addressStreet, details.addressNumber,
@@ -423,22 +501,49 @@ export class SellerPrintingService {
   }
 
   private normalizeConfig(config: PrintingConfig): PrintingConfig {
-    const normalized: PrintingConfig = {
+    const connectionType = this.normalizeConnectionType(config.connectionType);
+    const { wifiIpAddress, savedMacAddress } = this.migrateWifiAddress(config, connectionType);
+
+    return {
       ...DEFAULT_CONFIG,
       ...config,
-      connectionType: this.normalizeConnectionType(config.connectionType),
+      storeName: (config.storeName ?? '').trim().slice(0, MAX_STORE_NAME_LENGTH),
+      connectionType,
       paperWidth: this.normalizePaperWidth(config.paperWidth),
-      adapterId: this.adapterIdForConnection(this.normalizeConnectionType(config.connectionType), config.adapterId),
+      adapterId: this.adapterIdForConnection(connectionType, config.adapterId),
       copies: Math.min(5, Math.max(1, config.copies || 1)),
       footerText: (config.footerText ?? '').slice(0, 120),
-      savedMacAddress: config.savedMacAddress ?? '',
+      savedMacAddress,
+      wifiIpAddress,
+      wifiPort: this.normalizeWifiPort(config.wifiPort),
+      itemPriceLayout: config.itemPriceLayout === 'two-lines' ? 'two-lines' : 'auto',
     };
+  }
 
-    if (this.shouldKeepAutoCutDisabled(normalized.paperWidth, normalized.printerName)) {
-      normalized.autoCut = false;
+  /**
+   * Older Wi-Fi setups stored the printer address in `savedMacAddress`. Moving it once keeps the
+   * seller's existing printer working after the field was split out, and clearing the MAC stops the
+   * migration from resurrecting an address the seller deliberately erased.
+   */
+  private migrateWifiAddress(
+    config: PrintingConfig,
+    connectionType: PrinterConnectionType,
+  ): { wifiIpAddress: string; savedMacAddress: string } {
+    const savedMacAddress = (config.savedMacAddress ?? '').trim();
+    const wifiIpAddress = (config.wifiIpAddress ?? '').trim();
+    if (wifiIpAddress.length > 0 || connectionType !== 'wifi') {
+      return { wifiIpAddress, savedMacAddress };
     }
 
-    return normalized;
+    return isIpv4Literal(savedMacAddress)
+      ? { wifiIpAddress: savedMacAddress, savedMacAddress: '' }
+      : { wifiIpAddress, savedMacAddress };
+  }
+
+  private normalizeWifiPort(port: number | undefined): number {
+    return Number.isInteger(port) && (port ?? 0) >= 1 && (port ?? 0) <= 65535
+      ? (port as number)
+      : DEFAULT_CONFIG.wifiPort;
   }
 
   private saveLocal(config: PrintingConfig): void {
@@ -461,10 +566,14 @@ export class SellerPrintingService {
     const preset = this.presets().find((item) => item.id === remote.printerPresetId);
 
     return {
-      presetId: remote.printerPresetId ?? '',
+      // The catalog id is the printer the seller picked from the local catalog; the preset id is
+      // the server row. Prefer the catalog id so a stored `installed:...` / `generic-pos-...`
+      // selection survives a reload.
+      presetId: remote.printerCatalogId || remote.printerPresetId || '',
       printerName: remote.printerName ?? preset?.name ?? '',
       connectionType: this.normalizeConnectionType((preset?.connectionType as PrinterConnectionType | undefined) ?? this.config().connectionType),
-      paperWidth: this.normalizePaperWidth((preset?.paperWidth as PrinterPaperWidth | undefined) ?? this.config().paperWidth),
+      // The server stores the width the seller chose, so it wins over the preset default.
+      paperWidth: this.normalizePaperWidth(remote.paperWidth ?? preset?.paperWidth ?? this.config().paperWidth),
       copies: remote.copies ?? DEFAULT_CONFIG.copies,
       autoCut: remote.autoCut ?? DEFAULT_CONFIG.autoCut,
       autoPrint: remote.autoPrint ?? DEFAULT_CONFIG.autoPrint,
@@ -473,8 +582,18 @@ export class SellerPrintingService {
       printCustomerReceipt: remote.printCustomerReceipt ?? DEFAULT_CONFIG.printCustomerReceipt,
       printLogo: remote.printLogo ?? DEFAULT_CONFIG.printLogo,
       highlightOrderNumber: remote.highlightOrderNumber ?? DEFAULT_CONFIG.highlightOrderNumber,
+      printPhoneNumber: remote.printPhoneNumber ?? DEFAULT_CONFIG.printPhoneNumber,
+      printAddress: remote.printAddress ?? DEFAULT_CONFIG.printAddress,
+      printOrderNotes: remote.printOrderNotes ?? DEFAULT_CONFIG.printOrderNotes,
+      printDeliveryDriver: remote.printDeliveryDriver ?? DEFAULT_CONFIG.printDeliveryDriver,
+      printItemOptions: remote.printItemOptions ?? DEFAULT_CONFIG.printItemOptions,
+      itemPriceLayout: remote.itemPriceLayout === 'two-lines' ? 'two-lines' : DEFAULT_CONFIG.itemPriceLayout,
       footerText: remote.footerText ?? DEFAULT_CONFIG.footerText,
       savedMacAddress: remote.macAddress ?? '',
+      // A `null` here means the server never stored an address (including a PUT that failed):
+      // keep what the seller already has on this device instead of blanking the field.
+      wifiIpAddress: remote.wifiIpAddress ?? this.config().wifiIpAddress,
+      wifiPort: remote.wifiPort ?? DEFAULT_CONFIG.wifiPort,
       adapterId: preset?.adapterId ?? this.adapterIdForConnection(this.config().connectionType),
     };
   }
@@ -504,7 +623,12 @@ export class SellerPrintingService {
     return currentAdapterId || 'escpos-bluetooth';
   }
 
-  /** Profile id sent to the local agent and used in the idempotency key. */
+  /**
+   * Profile id sent to the local agent and used in the idempotency key. `generic-pos-58-wifi` is no
+   * longer offered by the catalog but stays here on purpose: `LocalPrinterDiscovery` still declares
+   * it, and a store whose saved `printerCatalogId` predates the current catalog must keep the same
+   * profile — the idempotency key changes if this mapping changes.
+   */
   printerProfile(config: PrintingConfig = this.config()): string {
     if (config.presetId === 'generic-pos-58-usb'
       || config.presetId === 'generic-pos-58-wifi'
@@ -520,10 +644,6 @@ export class SellerPrintingService {
     }
 
     return 'pos-58';
-  }
-
-  private shouldKeepAutoCutDisabled(paperWidth: PrinterPaperWidth, printerName: string): boolean {
-    return paperWidth === '58mm' || printerName.toLowerCase().includes('pos-58');
   }
 
   private async printTestThroughLocalAgent(config: PrintingConfig): Promise<PrintResult> {
@@ -575,6 +695,14 @@ export class SellerPrintingService {
           printKitchenCopy: config.printKitchenCopy,
           printCounterCopy: config.printCounterCopy,
           printCustomerReceipt: config.printCustomerReceipt,
+          printLogo: config.printLogo,
+          storeName: config.storeName || null,
+          printPhoneNumber: config.printPhoneNumber,
+          printAddress: config.printAddress,
+          printOrderNotes: config.printOrderNotes,
+          printDeliveryDriver: config.printDeliveryDriver,
+          printItemOptions: config.printItemOptions,
+          itemPriceLayout: config.itemPriceLayout,
           footerText: config.footerText,
           order,
         }, { headers })),
@@ -603,10 +731,21 @@ export class SellerPrintingService {
   }
 
   private toApiPayload(config: PrintingConfig): Record<string, unknown> {
+    // `presetId` holds either a server preset GUID or a local catalog id (`generic-pos-58-usb`,
+    // `installed:...`); only the GUID belongs in `printerPresetId`, the rest is the catalog id.
+    const isServerPreset = GUID_PATTERN.test(config.presetId);
+
     return {
-      printerPresetId: config.presetId || undefined,
+      printerPresetId: isServerPreset ? config.presetId : undefined,
+      printerCatalogId: isServerPreset ? null : config.presetId || null,
       printerName: config.printerName,
       macAddress: config.savedMacAddress || null,
+      // Never send an address the server would reject: an invalid value would 400 and take every
+      // other setting on the screen with it. A valid one is kept even for a non-Wi-Fi connection,
+      // so switching printers back and forth does not erase what the seller typed.
+      wifiIpAddress: isPrivateIpv4(config.wifiIpAddress) ? config.wifiIpAddress : null,
+      wifiPort: config.wifiPort,
+      paperWidth: config.paperWidth,
       copies: config.copies,
       autoPrint: config.autoPrint,
       autoCut: config.autoCut,
@@ -615,6 +754,12 @@ export class SellerPrintingService {
       printCustomerReceipt: config.printCustomerReceipt,
       printLogo: config.printLogo,
       highlightOrderNumber: config.highlightOrderNumber,
+      printPhoneNumber: config.printPhoneNumber,
+      printAddress: config.printAddress,
+      printOrderNotes: config.printOrderNotes,
+      printDeliveryDriver: config.printDeliveryDriver,
+      printItemOptions: config.printItemOptions,
+      itemPriceLayout: config.itemPriceLayout,
       footerText: config.footerText || null,
     };
   }

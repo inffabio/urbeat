@@ -1302,7 +1302,24 @@ public sealed class ApplicationDbContext
             entity.HasIndex(x => x.StoreId).IsUnique();
             entity.Property(x => x.PrinterName).HasMaxLength(120);
             entity.Property(x => x.MacAddress).HasMaxLength(50);
+            entity.Property(x => x.WifiIpAddress).HasMaxLength(45);
+            entity.Property(x => x.ItemPriceLayout).HasMaxLength(20).HasDefaultValue("auto");
+            entity.Property(x => x.PaperWidth).HasMaxLength(10).HasDefaultValue("58mm");
+            entity.Property(x => x.PrinterCatalogId).HasMaxLength(80);
             entity.Property(x => x.FooterText).HasMaxLength(200);
+            // The migration created these columns with these defaults so existing stores kept their
+            // receipt. They must be declared on the model too, or the next `migrations add` reads the
+            // snapshot as "no default" and emits an AlterColumn that drops it from the database.
+            // `ValueGeneratedNever` is required on the bools: without it EF treats `false` as "not
+            // set" on insert and lets the database default win — silently re-enabling a receipt
+            // line the seller turned off. With it, EF always writes the value and the default only
+            // backfills rows the migration found without the column.
+            entity.Property(x => x.WifiPort).HasDefaultValue(9100).ValueGeneratedNever();
+            entity.Property(x => x.PrintPhoneNumber).HasDefaultValue(true).ValueGeneratedNever();
+            entity.Property(x => x.PrintAddress).HasDefaultValue(true).ValueGeneratedNever();
+            entity.Property(x => x.PrintOrderNotes).HasDefaultValue(true).ValueGeneratedNever();
+            entity.Property(x => x.PrintDeliveryDriver).HasDefaultValue(true).ValueGeneratedNever();
+            entity.Property(x => x.PrintItemOptions).HasDefaultValue(true).ValueGeneratedNever();
         });
 
         builder.ApplyConfiguration(new AdminStoreAccessContextConfiguration());

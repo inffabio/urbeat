@@ -76,7 +76,7 @@ describe('SellerPrintingService', () => {
     expect(service.config().adapterId).toBeTruthy();
   });
 
-  it('prefers local-agent for desktop POS-58 setup and keeps autoCut disabled for 58mm', async () => {
+  it('prefers local-agent for desktop POS-58 setup and honours the store autoCut choice', async () => {
     apiServiceMock.get.mockImplementation((url: string) => {
       if (url === '/api/printer-config/store') {
         return of({
@@ -120,7 +120,8 @@ describe('SellerPrintingService', () => {
 
     expect(service.config().connectionType).toBe('local-agent');
     expect(service.config().paperWidth).toBe('58mm');
-    expect(service.config().autoCut).toBe(false);
+    // Auto cut is a store decision now: 58mm no longer overrides what the seller saved.
+    expect(service.config().autoCut).toBe(true);
     expect(service.config().adapterId).toBe('local-agent');
   });
 
@@ -144,7 +145,180 @@ describe('SellerPrintingService', () => {
     await service.loadStoreConfig();
 
     expect(service.config().connectionType).toBe('local-agent');
-    expect(service.config().autoCut).toBe(false);
+    // The local config is the source of truth while the server is unreachable, autoCut included.
+    expect(service.config().autoCut).toBe(true);
+  });
+
+  it('sends the whole receipt configuration to the store endpoint', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+    service.saveConfig({
+      ...service.config(),
+      connectionType: 'wifi',
+      wifiIpAddress: '192.168.1.42',
+      wifiPort: 9101,
+      storeName: 'Pizzaria do Ze',
+      printPhoneNumber: false,
+      printAddress: false,
+      printOrderNotes: false,
+      printDeliveryDriver: false,
+      printItemOptions: false,
+      itemPriceLayout: 'two-lines',
+      paperWidth: '80mm',
+    });
+    await flushMicrotasks();
+
+    const payload = apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>;
+
+    expect(payload).toMatchObject({
+      wifiIpAddress: '192.168.1.42',
+      wifiPort: 9101,
+      paperWidth: '80mm',
+      printPhoneNumber: false,
+      printAddress: false,
+      printOrderNotes: false,
+      printDeliveryDriver: false,
+      printItemOptions: false,
+      itemPriceLayout: 'two-lines',
+    });
+  });
+
+  it('splits the overloaded presetId between a server preset GUID and a catalog id', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+    const guid = '3f2504e0-4f89-11d3-9a0c-0305e82c3301';
+
+    service.saveConfig({ ...service.config(), presetId: 'generic-pos-58-usb' });
+    await flushMicrotasks();
+    service.saveConfig({ ...service.config(), presetId: guid });
+    await flushMicrotasks();
+
+    const [catalogCall, presetCall] = apiServiceMock.put.mock.calls.map((call) => call[1] as Record<string, unknown>);
+
+    expect(catalogCall.printerPresetId).toBeUndefined();
+    expect(catalogCall.printerCatalogId).toBe('generic-pos-58-usb');
+    expect(presetCall.printerPresetId).toBe(guid);
+    expect(presetCall.printerCatalogId).toBeNull();
+  });
+
+  it('migrates a Wi-Fi address saved in the old MAC field', () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      connectionType: 'wifi',
+      savedMacAddress: '192.168.0.100',
+    }));
+
+    const service = TestBed.inject(SellerPrintingService);
+
+    expect(service.config().wifiIpAddress).toBe('192.168.0.100');
+    expect(service.config().savedMacAddress).toBe('');
+  });
+
+  it('keeps a real Bluetooth MAC in the MAC field', () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      connectionType: 'android-bluetooth',
+      savedMacAddress: '66:11:22:33:44:55',
+    }));
+
+    const service = TestBed.inject(SellerPrintingService);
+
+    expect(service.config().savedMacAddress).toBe('66:11:22:33:44:55');
+    expect(service.config().wifiIpAddress).toBe('');
+  });
+
+  it('normalizes an invalid Wi-Fi port back to 9100', () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      connectionType: 'wifi',
+      wifiPort: 70000,
+    }));
+
+    const service = TestBed.inject(SellerPrintingService);
+
+    expect(service.config().wifiPort).toBe(9100);
+  });
+
+  it('refuses to send a Wi-Fi address outside the store LAN and says why', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+
+    const saved = await service.saveConfig({ ...service.config(), connectionType: 'wifi', wifiIpAddress: '8.8.8.8' });
+
+    expect(saved).toBe(false);
+    // No PUT at all: the server would answer 400 and the seller would lose the other settings.
+    expect(apiServiceMock.put).not.toHaveBeenCalled();
+    expect(service.saveError()).toContain('IP de rede local valido');
+  });
+
+  it('never puts an address the server would reject into the payload', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+
+    // A non-Wi-Fi connection still carries the typed address, so switching printers back and forth
+    // must not erase it — but an invalid one must not travel either.
+    await service.saveConfig({ ...service.config(), connectionType: 'local-agent', wifiIpAddress: '192.168.0.' });
+    expect((apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>).wifiIpAddress).toBeNull();
+
+    await service.saveConfig({ ...service.config(), connectionType: 'local-agent', wifiIpAddress: '10.0.0.7' });
+    expect((apiServiceMock.put.mock.calls[1][1] as Record<string, unknown>).wifiIpAddress).toBe('10.0.0.7');
+  });
+
+  it('keeps the local Wi-Fi address when the server stored none', async () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      connectionType: 'wifi',
+      wifiIpAddress: '192.168.0.100',
+    }));
+    apiServiceMock.get.mockReturnValue(of({
+      printerName: 'POS-58',
+      wifiIpAddress: null,
+      paperWidth: '58mm',
+    }));
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadStoreConfig();
+
+    // A `null` used to blank the field: the seller saw an empty address and every Wi-Fi print failed.
+    expect(service.config().wifiIpAddress).toBe('192.168.0.100');
+  });
+
+  it('surfaces the server message when the store config cannot be saved', async () => {
+    apiServiceMock.put.mockReturnValue(throwError(() => ({ error: { ok: false, message: 'Apenas IPs de rede local sao permitidos.' } })));
+    const service = TestBed.inject(SellerPrintingService);
+
+    const saved = await service.saveConfig({ ...service.config(), connectionType: 'wifi', wifiIpAddress: '192.168.0.100' });
+
+    expect(saved).toBe(false);
+    expect(service.saveError()).toBe('Apenas IPs de rede local sao permitidos.');
+  });
+
+  it('still saves locally and warns when the server is unreachable', async () => {
+    apiServiceMock.put.mockReturnValue(throwError(() => new Error('offline')));
+    const service = TestBed.inject(SellerPrintingService);
+
+    const saved = await service.saveConfig({ ...service.config(), copies: 4 });
+
+    expect(saved).toBe(false);
+    // The device keeps printing, but the seller must know the store was not updated.
+    expect(service.config().copies).toBe(4);
+    expect(JSON.parse(localStorage.getItem('urbeat:seller-printing-config')!).copies).toBe(4);
+    expect(service.saveError()).toContain('nao sincronizada com o servidor');
+  });
+
+  it('clears the sync error once a later save succeeds', async () => {
+    apiServiceMock.put.mockReturnValueOnce(throwError(() => new Error('offline')));
+    const service = TestBed.inject(SellerPrintingService);
+
+    await service.saveConfig({ ...service.config(), copies: 2 });
+    expect(service.saveError()).not.toBeNull();
+
+    const saved = await service.saveConfig({ ...service.config(), copies: 3 });
+
+    expect(saved).toBe(true);
+    expect(service.saveError()).toBeNull();
+  });
+
+  it('stores the store name pushed by the shell without touching the printer settings', () => {
+    const service = TestBed.inject(SellerPrintingService);
+    service.saveConfig({ ...service.config(), copies: 3 });
+
+    service.setStoreName('  Pizzaria do Ze  ');
+
+    expect(service.config().storeName).toBe('Pizzaria do Ze');
+    expect(service.config().copies).toBe(3);
   });
 
   it('prints accepted orders using the current config even when auto print is off', async () => {
@@ -302,6 +476,56 @@ describe('SellerPrintingService', () => {
 
     expect(printSpy).toHaveBeenCalledWith(expect.objectContaining({
       deliveryDriverName: 'Ana Motoboy',
+    }));
+  });
+
+  it('carries the item details into the printable order', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+    const printSpy = jest.spyOn(service, 'printReceipt').mockResolvedValue({
+      ok: true,
+      mode: 'local-agent',
+      message: 'ok',
+      printedAtUtc: '2026-08-20T00:00:00.000Z',
+    });
+
+    await service.printOrderFromDetails({
+      id: 'order-3',
+      code: 'URB-3',
+      storeId: 'store-1',
+      fulfillmentType: FulfillmentType.PickUp,
+      status: OrderStatus.Ready,
+      paymentMethod: PaymentMethod.Cash,
+      subtotal: 33,
+      deliveryFee: 0,
+      total: 33,
+      createdAtUtc: '2026-08-20T00:00:00.000Z',
+      items: [{
+        id: 'item-1',
+        productName: 'X-Burger',
+        quantity: 1,
+        unitPrice: 33,
+        totalPrice: 33,
+        variationName: 'Grande',
+        weightGrams: 600,
+        optionPrices: [
+          { name: 'Bacon', price: 3 },
+          { name: 'Cheddar', price: 0 },
+        ],
+        notes: 'sem cebola',
+      }],
+      history: [],
+    });
+
+    expect(printSpy).toHaveBeenCalledWith(expect.objectContaining({
+      items: [{
+        name: 'X-Burger',
+        quantity: 1,
+        unitPrice: 33,
+        variationName: 'Grande',
+        weightGrams: 600,
+        optionNames: ['Bacon', 'Cheddar'],
+        notes: 'sem cebola',
+      }],
     }));
   });
 

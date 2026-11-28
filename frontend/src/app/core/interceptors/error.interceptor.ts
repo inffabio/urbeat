@@ -220,6 +220,12 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
         return throwError(() => err);
       }
 
+      // The printing screen owns its messages: a failed save shows the sync banner and a failed
+      // print shows the result on the page, so a global toast would say the same thing twice.
+      if (req.url.includes('/api/printer-config/')) {
+        return throwError(() => err);
+      }
+
       if (err.status === 413) {
         const uploadMessage = imageUploadTooLargeMessage(req.url);
         if (uploadMessage) {

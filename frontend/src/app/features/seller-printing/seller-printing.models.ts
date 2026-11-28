@@ -4,6 +4,8 @@ import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 
 export type PrinterConnectionType = 'android-bluetooth' | 'browser-print' | 'mock' | 'wifi' | 'local-agent';
 export type PrinterPaperWidth = '58mm' | '80mm';
+/** `auto` splits the item price line only when it does not fit the paper. */
+export type PrinterItemPriceLayout = 'auto' | 'two-lines';
 
 export interface LocalAgentStatus {
   available: boolean;
@@ -37,6 +39,8 @@ export interface PrinterPreset {
 export interface PrintingConfig {
   presetId: string;
   printerName: string;
+  /** Store name printed in the header when `printLogo` is on; falls back to `printerName`. */
+  storeName: string;
   connectionType: PrinterConnectionType;
   paperWidth: PrinterPaperWidth;
   copies: number;
@@ -48,7 +52,20 @@ export interface PrintingConfig {
   printLogo: boolean;
   highlightOrderNumber: boolean;
   footerText: string;
+  /** Bluetooth MAC of the paired printer. Wi-Fi printers use `wifiIpAddress` instead. */
   savedMacAddress: string;
+  /** IPv4 of the ESC/POS printer on the store LAN; empty when the connection is not Wi-Fi. */
+  wifiIpAddress: string;
+  wifiPort: number;
+  /** Receipt content toggles — every one defaults to on so the ticket keeps today's content. */
+  printPhoneNumber: boolean;
+  printAddress: boolean;
+  printOrderNotes: boolean;
+  printDeliveryDriver: boolean;
+  /** Item options/additionals; the per-item note is always printed. */
+  printItemOptions: boolean;
+  /** How the item price line is laid out on the paper. */
+  itemPriceLayout: PrinterItemPriceLayout;
   adapterId: string;
   logoUrl: string;
 }
@@ -57,6 +74,14 @@ export interface PrintableOrderItem {
   name: string;
   quantity: number;
   unitPrice: number;
+  /** Product identity for size/fixed_weight/legacy modes: "Grande", "500 g". */
+  variationName?: string;
+  /** Only for variable_weight products; the price is already included in `unitPrice`. */
+  weightGrams?: number;
+  /** Modifier names already normalized by the item mapper; option prices are not transported. */
+  optionNames?: string[];
+  /** Per-item note, independent from the order-level `PrintableOrder.notes`. */
+  notes?: string;
 }
 
 export interface PrintableOrder {

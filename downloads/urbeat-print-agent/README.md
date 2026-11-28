@@ -1,6 +1,9 @@
 # Urbeat Print Agent Downloads
 
-Este diretório representa a estrutura esperada em produção para os downloads servidos pelo mesmo domínio do dashboard.
+Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do dashboard.
+`04-deploy-application.ps1` empacota a pasta, envia por SCP e a extrai em
+`/opt/urbeat/downloads/` a cada deploy; nginx do host publica esse caminho via
+`location /downloads/`.
 
 ## URLs esperadas
 
@@ -12,6 +15,7 @@ Este diretório representa a estrutura esperada em produção para os downloads 
 - `/downloads/urbeat-print-agent/linux/Urbeat.PrintAgent-linux-x64.tar.gz`
 - `/downloads/urbeat-print-agent/linux/install-local-agent.sh`
 - `/downloads/urbeat-print-agent/linux/urbeat-print-agent.service`
+- `/downloads/urbeat-print-agent/linux/README.md`
 - `/downloads/POSPrinterDriverSetup58mm.exe`
 
 ## Observações
@@ -23,4 +27,6 @@ Este diretório representa a estrutura esperada em produção para os downloads 
 - O pacote Windows deve ser acompanhado por script de instalação e opção de inicialização automática.
 - O pacote Linux deve conter o binário publicado, `appsettings.json` e a documentação de instalação.
 - O arquivo `POSPrinterDriverSetup58mm.exe` é servido no mesmo root de `/downloads/`.
-- Em produção, esses arquivos devem ser copiados para `/opt/urbeat/downloads/` no servidor.
+- Para publicar uma nova versão do agente, substitua os artefatos aqui e rode o passo
+  `application`; não copie arquivos direto para `/opt/urbeat/downloads/`, porque o deploy
+  substitui o diretório inteiro.

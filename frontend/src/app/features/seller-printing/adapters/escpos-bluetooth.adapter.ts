@@ -1,6 +1,8 @@
 import { Injectable, inject } from '@angular/core';
 import { formatSaoPauloDateTime } from '../../../core/utils/sao-paulo-date.helper';
 import { BluetoothPrinterAdapter } from '../bluetooth-printer.adapter';
+import { buildOrderTicketLines, doubleSizeBudget, type TicketLine } from '../order-ticket.builder';
+import { encodeLatin1, sanitizeText, truncateToWidth } from '../printable-item.mapper';
 import { PrintableOrder, PrintingConfig } from '../seller-printing.models';
 import { AdapterPlatform, PrinterAdapter } from './printer-adapter.abstract';
 
@@ -64,7 +66,7 @@ export class EscPosBluetoothAdapter extends PrinterAdapter {
 
     for (let via = 0; via < config.copies; via++) {
       for (const role of roles) {
-        const lines = this.buildOrderLines(order, config, role);
+        const lines = this.buildOrderLines(order, config, role, via);
         const data = this.concatLines(lines);
         await this.bt.sendEscPos(data);
       }
@@ -97,83 +99,31 @@ export class EscPosBluetoothAdapter extends PrinterAdapter {
     return lines;
   }
 
-  private buildOrderLines(order: PrintableOrder, config: PrintingConfig, role: string): Uint8Array[] {
-    const lines: Uint8Array[] = [];
-    const w = config.paperWidth === '80mm' ? 48 : 32;
+  /** Renders the shared ticket layout from `order-ticket.builder` as ESC/POS bytes. */
+  private buildOrderLines(
+    order: PrintableOrder,
+    config: PrintingConfig,
+    role: string,
+    copy: number,
+  ): Uint8Array[] {
+    const lines: Uint8Array[] = [this.init()];
+    let align: TicketLine['align'] | undefined;
 
-    lines.push(this.init());
-    lines.push(...this.logoHeader(config));
-
-    if (role) {
-      lines.push(this.align('center'));
-      lines.push(this.bold(true));
-      lines.push(this.text(role));
-      lines.push(this.bold(false));
-      lines.push(this.br());
-    }
-
-    lines.push(this.align('center'));
-    lines.push(this.bold(config.highlightOrderNumber));
-    if (config.highlightOrderNumber) {
-      lines.push(this.text(`PEDIDO #${order.code}`));
-    } else {
-      lines.push(this.text(`Pedido #${order.code}`));
-    }
-    lines.push(this.bold(false));
-    lines.push(this.align('left'));
-    lines.push(this.br());
-
-    lines.push(this.text(`Cliente: ${order.customerName || 'Cliente'}`));
-    lines.push(this.br());
-
-    if (order.deliveryDriverName) {
-      lines.push(this.text(`Entregador: ${order.deliveryDriverName}`));
-      lines.push(this.br());
-    }
-
-    if (order.paymentMethod !== undefined) {
-      lines.push(this.text(`Pagamento: ${this.paymentLabel(order.paymentMethod)}`));
-      lines.push(this.br());
-    }
-
-    lines.push(this.align('left'));
-    lines.push(this.br());
-    lines.push(this.text(this.divider(w)));
-    lines.push(this.br());
-
-    if (order.items && order.items.length > 0) {
-      for (const item of order.items) {
-        const name = item.name.length > w - 2 ? item.name.slice(0, w - 2) : item.name;
-        const qty = String(item.quantity);
-        const unit = this.formatBRL(item.unitPrice);
-        const lineTotal = this.formatBRL(item.quantity * item.unitPrice);
-        lines.push(this.text(name));
-        lines.push(this.br());
-        lines.push(this.text(`  ${qty} x ${unit} = ${lineTotal}`));
-        lines.push(this.br());
+    for (const line of buildOrderTicketLines(order, config, role, copy)) {
+      // Alignment, bold and double size are printer state, not text: emit the command only when
+      // it changes, so the byte stream stays close to the previous hand-written layout.
+      if (align !== line.align) {
+        lines.push(this.align(line.align));
+        align = line.align;
       }
-    } else if (order.itemsSummary) {
-      lines.push(this.text(order.itemsSummary));
+      if (line.bold) lines.push(this.bold(true));
+      if (line.doubleSize) lines.push(this.doubleSize(true));
+
+      lines.push(this.text(line.text));
       lines.push(this.br());
-    }
 
-    lines.push(this.text(this.divider(w)));
-    lines.push(this.br());
-
-    lines.push(this.align('right'));
-    lines.push(this.bold(true));
-    lines.push(this.text(`TOTAL ${this.formatBRL(order.total)}`));
-    lines.push(this.bold(false));
-
-    lines.push(this.align('left'));
-    lines.push(this.br());
-    lines.push(this.text(this.divider(w)));
-    lines.push(this.br());
-
-    if (config.footerText) {
-      lines.push(this.align('center'));
-      lines.push(this.text(config.footerText));
-      lines.push(this.br());
+      if (line.doubleSize) lines.push(this.doubleSize(false));
+      if (line.bold) lines.push(this.bold(false));
     }
 
     lines.push(...this.endOfPrint(config.autoCut));
@@ -226,27 +176,28 @@ export class EscPosBluetoothAdapter extends PrinterAdapter {
 
   /** Cabecalho com nome da loja em tamanho ampliado quando printLogo esta ativo. */
   private logoHeader(config: PrintingConfig): Uint8Array[] {
-    if (!config.printLogo || !config.printerName) return [];
+    const width = config.paperWidth === '80mm' ? 48 : 32;
+    // The sanitize cap is the paper width so the "..." comes from `truncateToWidth` below, at the
+    // real double-width budget.
+    const header = sanitizeText(config.storeName, width) || sanitizeText(config.printerName, width);
+    if (!config.printLogo || !header) return [];
+
     const lines: Uint8Array[] = [];
     lines.push(this.align('center'));
     lines.push(this.doubleSize(true));
-    lines.push(this.text(config.printerName));
+    // Double-width glyphs: the header must fit half the paper, like `buildOrderTicketLines`.
+    lines.push(this.text(truncateToWidth(header, doubleSizeBudget(width))));
     lines.push(this.doubleSize(false));
     lines.push(this.align('left'));
     lines.push(this.br());
-    lines.push(this.text(this.divider(config.paperWidth === '80mm' ? 48 : 32)));
+    lines.push(this.text(this.divider(width)));
     lines.push(this.br());
     return lines;
   }
 
-  /** Converte string para Latin-1 (ISO-8859-1) para compatibilidade com impressoras termicas. */
+  /** Latin-1 with control bytes neutralized: see `encodeLatin1` in the item mapper. */
   private encodeSafe(value: string): Uint8Array {
-    const bytes = new Uint8Array(value.length);
-    for (let i = 0; i < value.length; i++) {
-      const cp = value.charCodeAt(i);
-      bytes[i] = cp > 255 ? 0x3f : cp;
-    }
-    return bytes;
+    return encodeLatin1(value);
   }
 
   private concatLines(lines: Uint8Array[]): Uint8Array {
@@ -258,22 +209,5 @@ export class EscPosBluetoothAdapter extends PrinterAdapter {
       off += a.length;
     }
     return buf;
-  }
-
-  private paymentLabel(method: unknown): string {
-    switch (method) {
-      case 1: return 'Pix online';
-      case 2: return 'Cartao online';
-      case 3: return 'Dinheiro';
-      case 4: return 'Cartao na entrega';
-      case 5: return 'Pix na maquininha';
-      case 6: return 'Debito';
-      case 7: return 'Credito';
-      default: return '-';
-    }
-  }
-
-  private formatBRL(value: number): string {
-    return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
   }
 }

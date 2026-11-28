@@ -75,6 +75,8 @@ public sealed class PrinterConfigService : IPrinterConfigService
         entity.PrinterPresetId = request.PrinterPresetId;
         entity.PrinterName = request.PrinterName;
         entity.MacAddress = request.MacAddress;
+        entity.WifiIpAddress = request.WifiIpAddress;
+        entity.WifiPort = request.WifiPort;
         entity.Copies = request.Copies;
         entity.AutoPrint = request.AutoPrint;
         entity.AutoCut = request.AutoCut;
@@ -83,6 +85,14 @@ public sealed class PrinterConfigService : IPrinterConfigService
         entity.PrintCustomerReceipt = request.PrintCustomerReceipt;
         entity.PrintLogo = request.PrintLogo;
         entity.HighlightOrderNumber = request.HighlightOrderNumber;
+        entity.PrintPhoneNumber = request.PrintPhoneNumber;
+        entity.PrintAddress = request.PrintAddress;
+        entity.PrintOrderNotes = request.PrintOrderNotes;
+        entity.PrintDeliveryDriver = request.PrintDeliveryDriver;
+        entity.PrintItemOptions = request.PrintItemOptions;
+        entity.ItemPriceLayout = request.ItemPriceLayout;
+        entity.PaperWidth = request.PaperWidth;
+        entity.PrinterCatalogId = request.PrinterCatalogId;
         entity.FooterText = request.FooterText;
 
         await _context.SaveChangesAsync(cancellationToken);
@@ -99,6 +109,8 @@ public sealed class PrinterConfigService : IPrinterConfigService
             PrinterPresetId = entity.PrinterPresetId,
             PrinterName = entity.PrinterName,
             MacAddress = entity.MacAddress,
+            WifiIpAddress = entity.WifiIpAddress,
+            WifiPort = entity.WifiPort,
             Copies = entity.Copies,
             AutoPrint = entity.AutoPrint,
             AutoCut = entity.AutoCut,
@@ -107,6 +119,14 @@ public sealed class PrinterConfigService : IPrinterConfigService
             PrintCustomerReceipt = entity.PrintCustomerReceipt,
             PrintLogo = entity.PrintLogo,
             HighlightOrderNumber = entity.HighlightOrderNumber,
+            PrintPhoneNumber = entity.PrintPhoneNumber,
+            PrintAddress = entity.PrintAddress,
+            PrintOrderNotes = entity.PrintOrderNotes,
+            PrintDeliveryDriver = entity.PrintDeliveryDriver,
+            PrintItemOptions = entity.PrintItemOptions,
+            ItemPriceLayout = entity.ItemPriceLayout,
+            PaperWidth = entity.PaperWidth,
+            PrinterCatalogId = entity.PrinterCatalogId,
             FooterText = entity.FooterText,
         };
     }

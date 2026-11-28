@@ -2,7 +2,6 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Claims;
-using System.Text.RegularExpressions;
 using Urbeat.Application.Dtos;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Security;
@@ -17,9 +16,6 @@ namespace Urbeat.WebApi.Controllers;
 public sealed class PrinterConfigController : ControllerBase
 {
     private readonly IPrinterConfigService _service;
-    private static readonly Regex PrivateIpRegex = new(
-        @"^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)",
-        RegexOptions.Compiled);
 
     public PrinterConfigController(IPrinterConfigService service)
     {
@@ -48,6 +44,12 @@ public sealed class PrinterConfigController : ControllerBase
     {
         var userId = GetCurrentUserId();
         if (userId is null) return Unauthorized();
+
+        // The printer lives on the store LAN; a public address here means the seller mistyped it and
+        // every Wi-Fi print would fail (or, worse, reach an unrelated host).
+        if (!string.IsNullOrWhiteSpace(request.WifiIpAddress) && !IsPrivateIpv4(request.WifiIpAddress))
+            return BadRequest("Informe um IP de rede local valido para o Wi-Fi.");
+
         var result = await _service.SaveStoreConfigAsync(userId.Value, request, cancellationToken);
         return Ok(result);
     }
@@ -55,17 +57,24 @@ public sealed class PrinterConfigController : ControllerBase
     [HttpPost("wifi-print")]
     public async Task<IActionResult> WifiPrint([FromBody] WifiPrintRequest request, CancellationToken cancellationToken)
     {
+        // Every failure answers the same `{ ok: false, message }` shape, so the frontend can show it
+        // without special-casing which kind of rejection it got.
         if (string.IsNullOrWhiteSpace(request.IpAddress) || string.IsNullOrWhiteSpace(request.Base64Data))
-            return BadRequest("IP e dados sao obrigatorios.");
+            return BadRequest(new { ok = false, message = "IP e dados sao obrigatorios." });
 
-        if (!PrivateIpRegex.IsMatch(request.IpAddress))
-            return BadRequest("Apenas IPs de rede local sao permitidos.");
+        if (!IsPrivateIpv4(request.IpAddress))
+            return BadRequest(new { ok = false, message = "Apenas IPs de rede local sao permitidos." });
+
+        if (request.Port < 0 || request.Port > 65535)
+            return BadRequest(new { ok = false, message = "Porta invalida." });
 
         var port = request.Port > 0 ? request.Port : 9100;
-        var data = Convert.FromBase64String(request.Base64Data);
 
         try
         {
+            // Malformed base64 is a client error, not a server fault: parse it where the catch lives.
+            var data = Convert.FromBase64String(request.Base64Data);
+
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Parse(request.IpAddress), port, cancellationToken);
             await using var stream = client.GetStream();
@@ -73,10 +82,29 @@ public sealed class PrinterConfigController : ControllerBase
             await stream.FlushAsync(cancellationToken);
             return Ok(new { ok = true, message = "Enviado para a impressora Wi-Fi." });
         }
+        catch (FormatException)
+        {
+            return BadRequest(new { ok = false, message = "Dados da impressao em base64 invalidos." });
+        }
         catch (Exception ex)
         {
             return BadRequest(new { ok = false, message = $"Falha ao conectar na impressora: {ex.Message}" });
         }
+    }
+
+    /// <summary>
+    /// The printer is reachable only on the store LAN, so only RFC 1918 IPv4 literals are accepted.
+    /// A prefix-only match would let "192.168.0." or "192.168.0.1;evil" through to <c>TcpClient</c>.
+    /// </summary>
+    private static bool IsPrivateIpv4(string value)
+    {
+        if (!IPAddress.TryParse(value, out var address)) return false;
+        if (address.AddressFamily != AddressFamily.InterNetwork) return false;
+
+        var bytes = address.GetAddressBytes();
+        return bytes[0] == 10
+            || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+            || (bytes[0] == 192 && bytes[1] == 168);
     }
 
     private Guid? GetCurrentUserId()

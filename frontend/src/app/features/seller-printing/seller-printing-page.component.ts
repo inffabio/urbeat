@@ -3,11 +3,28 @@ import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { IonIcon } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
-import { bluetoothOutline, desktopOutline, linkOutline, phonePortraitOutline, printOutline, searchOutline, serverOutline } from 'ionicons/icons';
+import { alertCircleOutline, bluetoothOutline, desktopOutline, linkOutline, phonePortraitOutline, printOutline, searchOutline, serverOutline } from 'ionicons/icons';
 import { ConfigSubnavComponent } from '../seller-shell/config-subnav.component';
 import { PrinterCatalogEntry } from './printer-catalog';
-import { LocalAgentStatus, PrinterConnectionType, PrinterPaperWidth, PrintingConfig, PrintResult, PrinterPresetResponse } from './seller-printing.models';
-import { SellerPrintingService } from './seller-printing.service';
+import { LocalAgentStatus, PrinterConnectionType, PrinterItemPriceLayout, PrinterPaperWidth, PrintingConfig, PrintResult, PrinterPresetResponse } from './seller-printing.models';
+import { isPrivateIpv4, SellerPrintingService } from './seller-printing.service';
+
+/** Every boolean the receipt screen owns; all of them are plain on/off settings. */
+type ReceiptFlagKey = keyof Pick<
+  PrintingConfig,
+  | 'autoCut'
+  | 'autoPrint'
+  | 'printKitchenCopy'
+  | 'printCounterCopy'
+  | 'printCustomerReceipt'
+  | 'printLogo'
+  | 'highlightOrderNumber'
+  | 'printPhoneNumber'
+  | 'printAddress'
+  | 'printOrderNotes'
+  | 'printDeliveryDriver'
+  | 'printItemOptions'
+>;
 
 interface ConnectionOption {
   value: PrinterConnectionType;
@@ -23,6 +40,7 @@ interface PlatformRecommendation {
 }
 
 addIcons({
+  'alert-circle-outline': alertCircleOutline,
   'bluetooth-outline': bluetoothOutline,
   'desktop-outline': desktopOutline,
   'link-outline': linkOutline,
@@ -44,12 +62,28 @@ export class SellerPrintingPageComponent implements OnInit {
   readonly form = signal<PrintingConfig>({ ...this.printing.config() });
   readonly testing = signal(false);
   readonly lastResult = signal<PrintResult | null>(this.printing.lastResult());
+  /**
+   * True while the typed address is not a private IPv4. The server rejects it with 400, so the
+   * field says so before anything is sent — and the rest of the screen keeps saving.
+   */
+  readonly wifiIpInvalid = computed(() => {
+    const config = this.form();
+    return config.connectionType === 'wifi'
+      && config.wifiIpAddress.length > 0
+      && !isPrivateIpv4(config.wifiIpAddress);
+  });
   readonly headerStatus = computed(() => {
     if (this.testing()) return 'Teste em andamento';
     if (this.lastResult()?.ok) return 'Ultimo teste concluido';
     if (this.lastResult()) return 'Ultimo teste com alerta';
     return 'Configuracao da loja atual';
   });
+  /** The receipt preview is sized by the same column count the builders use. */
+  readonly previewHint = computed(() => {
+    const columns = this.form().paperWidth === '80mm' ? 48 : 32;
+    return `Papel ${this.form().paperWidth} · ${columns} colunas`;
+  });
+
   readonly connectionOptions: ConnectionOption[] = [
     {
       value: 'android-bluetooth',
@@ -161,7 +195,6 @@ export class SellerPrintingPageComponent implements OnInit {
       connectionType: entry.connectionType,
       paperWidth: entry.paperWidth,
       adapterId: this.adapterIdForConnection(entry.connectionType),
-      autoCut: this.shouldKeepAutoCutDisabled(entry.paperWidth, entry.name) ? false : config.autoCut,
     }));
     this.persist(this.form());
 
@@ -178,7 +211,6 @@ export class SellerPrintingPageComponent implements OnInit {
       connectionType: preset.connectionType as PrinterConnectionType,
       paperWidth: preset.paperWidth as PrinterPaperWidth,
       adapterId: preset.adapterId,
-      autoCut: this.shouldKeepAutoCutDisabled(preset.paperWidth as PrinterPaperWidth, preset.name) ? false : this.form().autoCut,
     };
     this.form.set(config);
     this.persist(config);
@@ -193,11 +225,7 @@ export class SellerPrintingPageComponent implements OnInit {
   }
 
   updatePaperWidth(value: PrinterPaperWidth): void {
-    this.form.update((c) => ({
-      ...c,
-      paperWidth: value,
-      autoCut: this.shouldKeepAutoCutDisabled(value, c.printerName) ? false : c.autoCut,
-    }));
+    this.form.update((c) => ({ ...c, paperWidth: value }));
     this.persist(this.form());
   }
 
@@ -206,8 +234,37 @@ export class SellerPrintingPageComponent implements OnInit {
     this.persist(this.form());
   }
 
-  updateMacAddress(value: string): void {
-    this.form.update((config) => ({ ...config, savedMacAddress: value }));
+  /** Store name printed in the receipt header; the printer name is only the fallback. */
+  updateStoreName(value: string): void {
+    this.form.update((config) => ({ ...config, storeName: value }));
+    this.persist(this.form());
+  }
+
+  /**
+   * Typing an address passes through half-finished states ("192.168.0."). Persisting each keystroke
+   * would send a request the server answers with 400, so only valid (or empty) values are saved —
+   * one request per completed edit, and none while the seller is still typing.
+   */
+  updateWifiIpAddress(value: string): void {
+    this.form.update((config) => ({ ...config, wifiIpAddress: value.trim() }));
+
+    const address = this.form().wifiIpAddress;
+    if (address.length > 0 && !isPrivateIpv4(address)) return;
+
+    this.persist(this.form());
+  }
+
+  updateWifiPort(value: number | string): void {
+    const port = Math.trunc(Number(value));
+    this.form.update((config) => ({
+      ...config,
+      wifiPort: Number.isFinite(port) && port >= 1 && port <= 65535 ? port : config.wifiPort,
+    }));
+    this.persist(this.form());
+  }
+
+  updateItemPriceLayout(value: PrinterItemPriceLayout): void {
+    this.form.update((config) => ({ ...config, itemPriceLayout: value }));
     this.persist(this.form());
   }
 
@@ -216,11 +273,8 @@ export class SellerPrintingPageComponent implements OnInit {
     this.persist(this.form());
   }
 
-  updateFlag(key: keyof Pick<PrintingConfig, 'autoCut' | 'autoPrint' | 'printKitchenCopy' | 'printCounterCopy' | 'printCustomerReceipt' | 'printLogo' | 'highlightOrderNumber'>, value: boolean): void {
-    this.form.update((c) => ({
-      ...c,
-      [key]: key === 'autoCut' && this.shouldKeepAutoCutDisabled(c.paperWidth, c.printerName) ? false : value,
-    }));
+  updateFlag(key: ReceiptFlagKey, value: boolean): void {
+    this.form.update((c) => ({ ...c, [key]: value }));
     this.persist(this.form());
   }
 
@@ -295,11 +349,6 @@ export class SellerPrintingPageComponent implements OnInit {
     return badges;
   }
 
-  isAutoCutLocked(): boolean {
-    const config = this.form();
-    return this.shouldKeepAutoCutDisabled(config.paperWidth, config.printerName);
-  }
-
   private adapterIdForConnection(connectionType: PrinterConnectionType): string {
     const adapterMap: Record<PrinterConnectionType, string> = {
       'android-bluetooth': 'escpos-bluetooth',
@@ -321,10 +370,6 @@ export class SellerPrintingPageComponent implements OnInit {
     if (preset.connectionType === 'android-bluetooth') score += 5;
 
     return score;
-  }
-
-  private shouldKeepAutoCutDisabled(paperWidth: PrinterPaperWidth, printerName: string): boolean {
-    return paperWidth === '58mm' || printerName.toLowerCase().includes('pos-58');
   }
 
   private connectionLabel(connectionType: PrinterConnectionType): string {

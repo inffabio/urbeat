@@ -4324,9 +4324,27 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.Property<bool>("HighlightOrderNumber")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("ItemPriceLayout")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("auto");
+
                     b.Property<string>("MacAddress")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("PaperWidth")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("58mm");
+
+                    b.Property<bool>("PrintAddress")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
 
                     b.Property<bool>("PrintCounterCopy")
                         .HasColumnType("boolean");
@@ -4334,11 +4352,31 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.Property<bool>("PrintCustomerReceipt")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("PrintDeliveryDriver")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("PrintItemOptions")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
                     b.Property<bool>("PrintKitchenCopy")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("PrintLogo")
                         .HasColumnType("boolean");
+
+                    b.Property<bool>("PrintOrderNotes")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("PrintPhoneNumber")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("PrinterCatalogId")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
 
                     b.Property<string>("PrinterName")
                         .IsRequired()
@@ -4353,6 +4391,14 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
 
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("WifiIpAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("character varying(45)");
+
+                    b.Property<int>("WifiPort")
+                        .HasColumnType("integer")
+                        .HasDefaultValue(9100);
 
                     b.HasKey("Id");
 

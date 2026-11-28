@@ -280,19 +280,35 @@ textarea {
   padding: 10px;
 }
 
-.toggle-grid .auto-cut-option {
-  grid-column: 1 / -1;
+.config-fieldset {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0 0;
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 17px;
+  background: var(--app-surface, #fff);
+  padding: 14px;
+
+  legend {
+    padding: 0 6px;
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  .toggle-grid {
+    margin-top: 0;
+  }
 }
 
-.auto-cut-copy {
-  min-width: 0;
+.fieldset-hint {
+  color: var(--app-text-secondary, #6f6f76);
+  font-size: 11px;
+  font-weight: 600;
 }
 
-.auto-cut-option .inline-note {
-  display: block;
-  margin-top: 3px;
-  color: var(--app-text-muted, #767680);
-  line-height: 1.35;
+.price-layout-field {
+  max-width: 420px;
 }
 
 .toggle-grid input {
@@ -306,6 +322,15 @@ textarea {
   color: var(--app-text-secondary, #6f6f76);
   font-size: 11px;
   font-weight: 600;
+}
+
+/* Invalid Wi-Fi address: the server returns 400 for it, so the field says so before the save. */
+input.is-invalid {
+  border-color: var(--app-error, #D32F2F);
+}
+
+.field-hint.is-error {
+  color: var(--app-error, #D32F2F);
 }
 
 .helper-copy {
@@ -365,8 +390,14 @@ textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 
+  /* 80mm carries 48 columns against 32 for 58mm, so the preview grows with the paper. */
+  &.wide {
+    width: 300px;
+  }
+
   p { margin: 3px 0; }
   strong { display: block; text-align: center; }
+  .store-header { font-size: 15px; letter-spacing: 0.04em; text-transform: uppercase; }
 
   .meta { font-size: 10px; color: var(--app-text-secondary, #6f6f76); text-align: center; }
   .total-right { text-align: right; font-weight: 700; font-size: 15px; }
@@ -379,12 +410,20 @@ textarea {
   td.qty { text-align: center; white-space: nowrap; }
   td.unit { text-align: right; white-space: nowrap; color: var(--app-text-secondary, #6f6f76); }
   td.ltotal { text-align: right; white-space: nowrap; font-weight: 700; }
+  .extras td { color: var(--app-text-secondary, #6f6f76); font-size: 10px; padding-left: 8px; }
 
   div { border-top: 1px dashed var(--app-ink, #161616); margin: 6px 0; }
 
   b { display: block; text-align: right; font-size: 15px; margin-top: 4px; }
 
   small { display: block; text-align: center; font-size: 10px; color: var(--app-text-secondary, #6f6f76); margin-top: 6px; }
+}
+
+.preview-hint {
+  color: var(--app-text-secondary, #6f6f76);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
 }
 
 .printer-status,

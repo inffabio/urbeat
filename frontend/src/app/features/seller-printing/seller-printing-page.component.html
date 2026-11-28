@@ -23,11 +23,21 @@
   </div>
   <app-config-subnav />
 
+  @if (printing.saveError(); as saveError) {
+    <div class="seller-inline-banner is-danger" role="alert">
+      <ion-icon name="alert-circle-outline"></ion-icon>
+      <div>
+        <strong>Configuracao nao sincronizada com o servidor</strong>
+        <p>{{ saveError }}</p>
+      </div>
+    </div>
+  }
+
   <div class="printing-grid">
     <div class="settings-card">
         <div class="seller-inline-banner is-info" role="note">
           <strong>Fluxo recomendado: POS-58</strong>
-          <p>Esta e a configuracao da impressora da loja atual do dashboard. Comece pela POS-58 com 58mm sem guilhotina e com corte automatico desligado. Ao aceitar um pedido, a impressao automatica usa esta configuracao atual da loja sem perguntar a impressora.</p>
+          <p>Esta e a configuracao da impressora da loja atual do dashboard. Comece pela POS-58 com papel 58mm. O corte automatico fica liberado e so deve ser ligado se a impressora tiver guilhotina. Ao aceitar um pedido, a impressao automatica usa esta configuracao atual da loja sem perguntar a impressora.</p>
         </div>
 
       <div class="card-head">
@@ -78,6 +88,12 @@
         </label>
 
         <label>
+          <span>Nome no cabecalho do cupom</span>
+          <input type="text" maxlength="60" [ngModel]="form().storeName" (ngModelChange)="updateStoreName($event)" placeholder="Nome da loja" />
+          <small class="field-hint">Sai no topo do cupom quando "Imprimir logo" esta ligado. Vazio usa o nome/modelo da impressora.</small>
+        </label>
+
+        <label>
           <span>Conexao</span>
           <select [ngModel]="form().connectionType" (ngModelChange)="updateConnectionType($event)">
             @for (option of connectionOptions; track option.value) {
@@ -90,18 +106,30 @@
         @if (form().connectionType === 'wifi') {
           <label>
             <span>Endereco IP da impressora</span>
-            <input type="text" [ngModel]="form().savedMacAddress" (ngModelChange)="updateMacAddress($event)" placeholder="192.168.0.100" />
-            <small class="field-hint">Use o IP da impressora ESC/POS na rede local da loja.</small>
+            <input type="text" inputmode="decimal" [class.is-invalid]="wifiIpInvalid()" [attr.aria-invalid]="wifiIpInvalid()" [ngModel]="form().wifiIpAddress" (ngModelChange)="updateWifiIpAddress($event)" placeholder="192.168.0.100" />
+            <small class="field-hint" [class.is-error]="wifiIpInvalid()">
+              @if (wifiIpInvalid()) {
+                Informe um IP de rede local valido (ex.: 192.168.0.100). Este valor ainda nao foi salvo.
+              } @else {
+                Use o IP da impressora ESC/POS na rede local da loja.
+              }
+            </small>
+          </label>
+
+          <label>
+            <span>Porta</span>
+            <input type="number" min="1" max="65535" step="1" [ngModel]="form().wifiPort" (ngModelChange)="updateWifiPort($event)" placeholder="9100" />
+            <small class="field-hint">Padrao 9100, usado pela maioria das termicas ESC/POS em rede.</small>
           </label>
         }
 
         <label>
           <span>Papel</span>
           <select [ngModel]="form().paperWidth" (ngModelChange)="updatePaperWidth($event)">
-            <option value="58mm">58mm</option>
-            <option value="80mm">80mm</option>
+            <option value="58mm">58mm (32 colunas)</option>
+            <option value="80mm">80mm (48 colunas)</option>
           </select>
-          <small class="field-hint">58mm e o padrao operacional para POS-58. Use 80mm apenas para termicas maiores com suporte apropriado.</small>
+          <small class="field-hint">A largura governa o cupom inteiro: nomes de item, endereco e o total sao quebrados e alinhados conforme as colunas do papel escolhido.</small>
         </label>
 
         <label>
@@ -116,13 +144,38 @@
 
       <div class="toggle-grid">
         <label><input type="checkbox" [ngModel]="form().autoPrint" (ngModelChange)="updateFlag('autoPrint', $event)" /> Imprimir automaticamente ao chegar novo pedido</label>
-         <label class="auto-cut-option"><input type="checkbox" [ngModel]="form().autoCut" (ngModelChange)="updateFlag('autoCut', $event)" [disabled]="isAutoCutLocked()" /> <span class="auto-cut-copy">Corte automático @if (isAutoCutLocked()) { <small class="inline-note">Travado para POS-58 / 58mm</small> }</span></label>
+        <label><input type="checkbox" [ngModel]="form().autoCut" (ngModelChange)="updateFlag('autoCut', $event)" /> Corte automatico (guilhotina)</label>
         <label><input type="checkbox" [ngModel]="form().printKitchenCopy" (ngModelChange)="updateFlag('printKitchenCopy', $event)" /> Via cozinha</label>
         <label><input type="checkbox" [ngModel]="form().printCounterCopy" (ngModelChange)="updateFlag('printCounterCopy', $event)" /> Via balcao</label>
         <label><input type="checkbox" [ngModel]="form().printCustomerReceipt" (ngModelChange)="updateFlag('printCustomerReceipt', $event)" /> Via cliente</label>
-        <label><input type="checkbox" [ngModel]="form().printLogo" (ngModelChange)="updateFlag('printLogo', $event)" /> Imprimir logo</label>
+        <label><input type="checkbox" [ngModel]="form().printLogo" (ngModelChange)="updateFlag('printLogo', $event)" /> Imprimir nome da loja no topo</label>
         <label><input type="checkbox" [ngModel]="form().highlightOrderNumber" (ngModelChange)="updateFlag('highlightOrderNumber', $event)" /> Pedido em destaque</label>
       </div>
+      @if (form().autoCut) {
+        <p class="helper-copy">So ligue o corte se a impressora tiver guilhotina: em POS-58 sem guilhotina o comando de corte nao tem efeito e pode gerar alimentacao extra de papel.</p>
+      }
+
+      <fieldset class="config-fieldset">
+        <legend>Conteudo do cupom</legend>
+        <p class="fieldset-hint">Cada opcao controla apenas a sua propria linha. Desligar uma nao remove o resto do cupom.</p>
+
+        <div class="toggle-grid">
+          <label><input type="checkbox" [ngModel]="form().printPhoneNumber" (ngModelChange)="updateFlag('printPhoneNumber', $event)" /> Telefone do cliente</label>
+          <label><input type="checkbox" [ngModel]="form().printDeliveryDriver" (ngModelChange)="updateFlag('printDeliveryDriver', $event)" /> Nome do entregador</label>
+          <label><input type="checkbox" [ngModel]="form().printAddress" (ngModelChange)="updateFlag('printAddress', $event)" /> Endereco de entrega</label>
+          <label><input type="checkbox" [ngModel]="form().printOrderNotes" (ngModelChange)="updateFlag('printOrderNotes', $event)" /> Observacao do pedido</label>
+          <label><input type="checkbox" [ngModel]="form().printItemOptions" (ngModelChange)="updateFlag('printItemOptions', $event)" /> Adicionais e opcoes dos itens</label>
+        </div>
+
+        <label class="price-layout-field">
+          <span>Preco dos itens</span>
+          <select [ngModel]="form().itemPriceLayout" (ngModelChange)="updateItemPriceLayout($event)">
+            <option value="auto">Automatico (quebra so quando nao couber)</option>
+            <option value="two-lines">Sempre em duas linhas (valor alinhado a direita)</option>
+          </select>
+          <small class="field-hint">No automatico a linha do item mantem quantidade e valor juntos enquanto couber na largura do papel; "duas linhas" isola o valor, o que ajuda em 58mm com nomes longos.</small>
+        </label>
+      </fieldset>
 
       <p class="helper-copy">No aceite do pedido, a impressao automatica usa sempre esta configuracao atual da loja. O modo navegador pode abrir dialogo do sistema se nao estiver em kiosk/silent print.</p>
 
@@ -203,7 +256,7 @@
         <div class="ops-grid">
           <article class="ops-item highlight">
             <strong>POS-58 primeiro</strong>
-            <p>Papel padrao 58mm sem guilhotina, com corte automatico travado para evitar configuracao incorreta.</p>
+            <p>Papel padrao 58mm. O corte automatico e uma opcao livre da loja: deixe desligado nas POS-58 sem guilhotina e ligue apenas em termicas com cortador.</p>
           </article>
           <article class="ops-item">
             <strong>Desktop automatico preferencial: local-agent</strong>
@@ -248,21 +301,45 @@
         <span class="status-pill">Pre-visualizacao</span>
       }
       <h2>Previa do cupom</h2>
+      <p class="preview-hint">{{ previewHint() }}</p>
       <div class="receipt" [class.wide]="form().paperWidth === '80mm'">
+        @if (form().printLogo) {
+          <strong class="store-header">{{ form().storeName || form().printerName || 'Nome da loja' }}</strong>
+          <div></div>
+        }
         @if (form().highlightOrderNumber) {
           <strong style="font-size:18px">Pedido de teste</strong>
         } @else {
           <strong>Pedido de teste</strong>
         }
         <p class="meta">Horario do teste &middot; --:--</p>
-        <p class="total-right">R$ 0,00</p>
         <div></div>
-        <p>Cliente de teste &middot; contato da loja</p>
+        <p>
+          Cliente de teste
+          @if (form().printPhoneNumber) { &middot; (11) 90000-0000 }
+        </p>
+        @if (form().printDeliveryDriver) {
+          <p>Entregador: Motorista de teste</p>
+        }
+        @if (form().printAddress) {
+          <p>Endereco: Rua de teste, 100 - Bairro de teste</p>
+        }
+        @if (form().printOrderNotes) {
+          <p>Obs: sem cebola</p>
+        }
         <table>
-          <tr><td class="name">Item 1</td><td class="qty">1x</td><td class="unit">0,00</td><td class="ltotal">0,00</td></tr>
-          <tr><td class="name">Item 2</td><td class="qty">1x</td><td class="unit">0,00</td><td class="ltotal">0,00</td></tr>
+          @if (form().itemPriceLayout === 'two-lines') {
+            <tr><td class="name">Pizza grande de calabresa</td><td class="qty">1x</td></tr>
+            <tr><td colspan="2" class="ltotal">R$ 0,00</td></tr>
+          } @else {
+            <tr><td class="name">Pizza grande de calabresa</td><td class="qty">1x</td><td class="ltotal">R$ 0,00</td></tr>
+          }
+          @if (form().printItemOptions) {
+            <tr class="extras"><td colspan="2">+ Borda catupiry</td></tr>
+          }
+          <tr><td class="name">Item 2</td><td class="qty">1x</td><td class="ltotal">R$ 0,00</td></tr>
         </table>
-        <p class="tags">Fluxo de teste | Revisao visual</p>
+        <p class="tags">Entrega | Pix online</p>
         <div></div>
         <b>Total R$ 0,00</b>
         <small>{{ form().footerText }}</small>
@@ -281,7 +358,11 @@
             <p>No computador, Bluetooth nao e o caminho principal desta tela. Prefira Wi-Fi. Se precisar usar o navegador, trate como fluxo manual/interativo fora de kiosk.</p>
           }
         } @else if (form().connectionType === 'wifi') {
-          <p>Envia comandos ESC/POS via rede Wi-Fi para o IP configurado. E o caminho preferencial em iOS, Windows, Linux e macOS, e tambem funciona no Android.</p>
+          @if (form().wifiIpAddress) {
+            <p>Envia comandos ESC/POS para {{ form().wifiIpAddress }}:{{ form().wifiPort }}. E o caminho preferencial em iOS, Windows, Linux e macOS, e tambem funciona no Android.</p>
+          } @else {
+            <p>Informe o IP da impressora acima. Sem IP nao ha para onde enviar os comandos ESC/POS.</p>
+          }
         } @else if (form().connectionType === 'local-agent') {
           <p>Usa o agente local em `127.0.0.1` para enviar a impressao para uma impressora instalada no desktop. E o modo desktop automatico preferencial quando estiver disponivel.</p>
         } @else if (form().connectionType === 'browser-print') {
