@@ -45,9 +45,10 @@ provar que o arquivo nao mudou.
 | Bairros sem ponto | 0 |
 | Desvio maximo centroide materializado x media dos pontos | ~0,08 m |
 
-O importador falha em desvio de baseline (coordenada invalida, UF invalida, contagem que
-nao reconcilia). Ele nunca preenche bairro com "Centro", nunca usa a primeira rua e nunca
-aplica fator 1.3.
+O `BASELINE` acima e informativo por padrao. Uma passada nacional (sem `--uf`) falha em
+desvio de contagem somente com `--strict-baseline`; coordenada invalida, UF invalida e
+contagem que nao reconcilia dentro da UF abortam sempre. O importador nunca preenche
+bairro com "Centro", nunca usa a primeira rua e nunca aplica fator 1.3.
 
 ## 4. Importacao de uma UF (staging, sem publicar)
 

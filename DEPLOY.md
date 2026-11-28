@@ -1,42 +1,49 @@
-﻿# Urbeat — Deploy & Operacoes
+﻿# urbeat — Deploy & Operações
 
-> **Quem esta aqui pela 1a vez:** leia da secao "Layout no servidor" em diante. Tudo esta em **`/opt/urbeat/`** no host `136.248.115.135`.
+> **Quem está aqui pela 1ª vez:** leia "Layout no servidor" em diante. Tudo vive em **`/opt/urbeat/`** no host `136.248.115.135` — **não** em `/opt/urbeat/docker/`.
+>
+> Este servidor é o ambiente **compartilhado de desenvolvimento/homologação**. O sistema ainda **não está em produção**: trate-o como ambiente de trabalho, não como produção de clientes.
 
 ---
 
 ## Infra atual
 
 **Servidor:** Oracle Cloud Infrastructure `136.248.115.135` (aarch64, Ubuntu 24.04, Docker)
-**Dominio:** `urbeat.com.br` (registro.br)
-**SSL:** Let's Encrypt, renovacao automatica a cada 12h via certbot sidecar
-**Stack:** 9 containers definidos em `/opt/urbeat/docker/docker-compose.yml`
+**Domínio:** `urbeat.com.br` (registro.br)
+**SSL:** Let's Encrypt com o plugin nginx do **certbot do host**; renovação pelo `certbot.timer` do systemd
+**Nginx:** roda **no host** (`systemctl reload nginx`), não em container
+**Stack:** 9 containers definidos em `/opt/urbeat/docker-compose.yml`, gerado por `scripts/criarDeployOracleCloud/04-deploy-application.ps1`
 
-| Container | Imagem | Porta host | Funcao |
-|---|---|---|---|
-| `urbeat_nginx` | nginx:1.27-alpine | 80, 443 | gateway HTTPS + SPA + proxy `/api` e `/hubs` |
-| `urbeat_webapi` | urbeat/webapi:latest (build local) | 5000→8080 | .NET 9 + EF Core + Hangfire + SignalR |
-| `urbeat_db` | postgres:16-alpine | 5432 | `UrbeatDb` + `UrbeatLogs` + schema hangfire |
-| `urbeat_redis` | redis:7-alpine | 6379 | cache |
-| `urbeat_certbot` | certbot/certbot | — | renova SSL automaticamente (loop 12h) |
-| `urbeat_prometheus` | prom/prometheus | 9090 | scrape de metricas |
-| `urbeat_grafana` | grafana/grafana | 3000 | dashboards |
-| `urbeat_nodeexporter` | prom/node-exporter | 9100 | metricas do host |
-| `urbeat_postgres_exporter` | postgres-exporter | 9187 | metricas do Postgres |
+| Serviço | Container | Imagem | Porta host | Função |
+|---|---|---|---|---|
+| `postgres` | `urbeat-postgres` | postgres:16-alpine | `127.0.0.1:5432` | `UrbeatDb` + `UrbeatLogs` + schema Hangfire |
+| `redis` | `urbeat-redis` | redis:7-alpine | — (só na rede interna) | cache + backplane SignalR |
+| `backend` | `urbeat-backend` | urbeat/backend:latest | `127.0.0.1:5001`→`5000` | API réplica 1, `Hangfire:Role=Web` |
+| `backend-replica-2` | `urbeat-backend-2` | urbeat/backend:latest | `127.0.0.1:5002`→`5000` | API réplica 2, `Hangfire:Role=Web` |
+| `worker-business` | `urbeat-worker-business` | urbeat/backend:latest | — | Outbox/jobs `business` |
+| `worker-communications` | `urbeat-worker-communications` | urbeat/backend:latest | — | Outbox `communications` (e-mail/WhatsApp) |
+| `frontend` | `urbeat-frontend-build` | urbeat/frontend:latest | — | run-once: compila o Angular para `./frontend-dist` |
+| `prometheus` | `urbeat-prometheus` | prom/prometheus | `127.0.0.1:9090` | scrape de métricas |
+| `grafana` | `urbeat-grafana` | grafana/grafana | `127.0.0.1:3000` | dashboards |
+
+O nginx do host publica `80/443`, serve a SPA e faz proxy de `/api`, `/hubs`, `/health*`, `/swagger`, `/hangfire`, `/metrics` e `/downloads` para o upstream `urbeat_api` (`127.0.0.1:5001` + `127.0.0.1:5002`, `least_conn`).
+
+O `docker/docker-compose.yml` versionado no repositório é o stack de referência local/dev (13 serviços, containers com underscore, API em `8080` exposto em `5001/5002`). **Ele não é o que o pipeline OCI implanta** — o pipeline gera o próprio compose, listado acima, com `ASPNETCORE_URLS=http://+:5000` e nomes de container com hífen.
 
 ---
 
-## SSH — acesso e port knocking (obrigatorio)
+## SSH — acesso e port knocking (obrigatório)
 
-O SSH do servidor usa **usuario `dexter`** (com sudo) na **porta `2208`** e chave `~/.ssh/id_ed25519` — nao use `ubuntu` nem a porta 22.
+O SSH do servidor usa **usuário `dexter`** (com sudo) na **porta `2208`** e chave `~/.ssh/id_ed25519` — não use `ubuntu` nem a porta 22.
 
-A porta SSH e protegida por **port knocking**: envie a sequencia fixa `1230/tcp`, `5688/udp`, `9112/tcp` (nessa ordem) **imediatamente antes de cada** conexao/SSH/SCP, pois a janela aberta e curta. Sem o knocking a conexao falha:
+A porta SSH é protegida por **port knocking**: envie a sequência fixa `1230/tcp`, `5688/udp`, `9112/tcp` (nessa ordem) **imediatamente antes de cada** conexão/SSH/SCP, pois a janela aberta é curta. Sem o knocking a conexão falha:
 
 ```bash
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135
 ```
 
-Nos trechos abaixo, quando um bloco comeca com `ssh`, execute antes o `port-knock.ps1` acima. O pipeline automatizado (`deploy-all.ps1` e as etapas `0X-*.ps1`) ja envia o knocking antes de cada SSH/SCP — inclusive o `00-prerequisites-check.ps1`, que dispara o knocking imediatamente antes de cada teste/conexao dependente de SSH (como o teste TCP da porta 2208).
+Nos trechos abaixo, quando um bloco começa com `ssh`, execute antes o `port-knock.ps1` acima. O pipeline automatizado (`deploy-all.ps1` e as etapas `0X-*.ps1`) já envia o knocking antes de cada SSH/SCP — inclusive o `00-prerequisites-check.ps1`, que dispara o knocking imediatamente antes de cada teste/conexão dependente de SSH (como o teste TCP da porta 2208).
 
 ---
 
@@ -44,48 +51,36 @@ Nos trechos abaixo, quando um bloco comeca com `ssh`, execute antes o `port-knoc
 
 ```
 /opt/urbeat/
-├── backend/                    # codigo .NET 9 (espelho do repo local)
-│   └── src/
-│       ├── Urbeat.Domain/
-│       ├── Urbeat.Application/
-│       ├── Urbeat.Infrastructure/   ← migrations EF Core aqui
-│       └── Urbeat.WebApi/           ← Dockerfile multi-stage aqui
-├── frontend/                   # codigo Angular 20 + Dockerfile
-├── docker/                     # ⭐ ARQUIVOS DE INFRA (compose, configs)
-│   ├── docker-compose.yml      ← orquestracao principal
-│   ├── .env                    ← SEGREDOS (nao versionar!)
-│   ├── .env.example            ← template
-│   ├── init-db/
-│   │   └── init.sql            ← cria UrbeatLogs + extensoes
-│   ├── nginx/
-│   │   ├── nginx.conf          ← config global do nginx
-│   │   └── conf.d/
-│   │       ├── 00-shared.conf  ← upstream webapi:8080
-│   │       ├── 10-http.conf    ← redirect 80→443 + ACME challenge
-│   │       └── 20-https.conf   ← vhost HTTPS urbeat.com.br
-│   ├── prometheus/
-│   │   ├── prometheus.yml
-│   │   └── urbeat_custom_metrics.prom
-│   └── grafana-urbeat-dashboard.json
-└── scripts/
-    └── criarDeployOracleCloud/  ← deploy automatizado (Windows)
+├── docker-compose.yml            # gerado e enviado por 04-deploy-application.ps1
+├── .env                          # SEGREDOS, gerado por 03-setup-environment.ps1 a partir do Vault
+├── deployment-manifest.json      # commit, branch, dirty, generatedAtUtc, projectRoot, SHA256 dos artefatos
+├── configs/
+│   ├── postgres/init.sql         # cria UrbeatLogs + extensões
+│   ├── prometheus/prometheus.yml
+│   └── grafana/provisioning/datasources/
+├── backend/                      # código .NET 9 extraído do pacote do deploy
+├── frontend/                     # código Angular 20 + Dockerfile
+├── frontend-dist/                # assets do Angular (bind mount ./frontend-dist:/shared)
+├── downloads/                    # servido pelo nginx em /downloads/ (print agent)
+└── backups/                      # deploy-<UTC>/ e database-rebuild-<timestamp>/
 ```
+
+O nginx do host fica fora dessa árvore, em `/etc/nginx/sites-available/`: `urbeat-frontend.conf`, `urbeat-api.conf` e `urbeat-monitoring.conf` (criados por `05-configure-nginx.ps1`).
 
 ### Volumes Docker (dados persistentes)
 
-| Volume | Conteudo |
+| Volume | Conteúdo |
 |---|---|
-| `urbeat_pgdata` | Postgres `UrbeatDb` + `UrbeatLogs` + schema hangfire |
-| `urbeat_redis-data` | Redis AOF |
-| `urbeat_letsencrypt` | Certificados SSL |
-| `urbeat_certbot-webroot` | ACME challenge |
-| `urbeat_frontend-assets` | Build do Angular |
-| `urbeat_grafana-data` | Dashboards e config Grafana |
-| `urbeat_prometheus-data` | TSDB do Prometheus |
+| `postgres-data` | Postgres `UrbeatDb` + `UrbeatLogs` + schema Hangfire |
+| `redis-data` | Redis AOF |
+| `grafana-data` | Dashboards e config Grafana |
+| `prometheus-data` | TSDB do Prometheus |
+
+Não existem volumes de certificado/ACME nem de assets do frontend: os certificados ficam no `/etc/letsencrypt` do host (certbot do sistema) e o Angular é um bind mount (`./frontend-dist`).
 
 ---
 
-## Endpoints publicos
+## Endpoints públicos
 
 | Recurso | URL |
 |---|---|
@@ -93,15 +88,22 @@ Nos trechos abaixo, quando um bloco comeca com `ssh`, execute antes o `port-knoc
 | Lojas demo | /burguer_do_rafa · /pizza_do_rafa · /sushi_rafa |
 | Cadastro vendedor | /cadastro |
 | Configurar loja | /configurar-loja |
-| Confirmacao email | /confirmacao-email · /confirmar-email |
+| Confirmação email | /confirmacao-email · /confirmar-email |
 | API | https://api.urbeat.com.br |
 | Health (compatível, verifica dependências) | https://api.urbeat.com.br/health |
 | Health liveness (sem PostgreSQL/Redis) | https://api.urbeat.com.br/health/live |
 | Health readiness (verifica dependências) | https://api.urbeat.com.br/health/ready |
 | Swagger | https://api.urbeat.com.br/swagger |
-| Hangfire | https://api.urbeat.com.br/hangfire (Basic Auth — ver `.env`) |
-| Grafana | http://136.248.115.135:3000 (SSH tunnel) |
-| Prometheus | http://136.248.115.135:9090 (SSH tunnel) |
+| Métricas Prometheus | https://api.urbeat.com.br/metrics |
+| Hangfire | https://api.urbeat.com.br/hangfire (Basic Auth — ver aviso abaixo) |
+| Grafana | túnel SSH para `localhost:3000` (o compose só publica em `127.0.0.1`) |
+| Prometheus | túnel SSH para `localhost:9090` (idem) |
+
+A vhost `api.urbeat.com.br` do nginx do host faz proxy de tudo para o upstream `urbeat_api`, com
+blocos `location =` próprios só para `/health`, `/health/ready`, `/health/live` e `/swagger` (um
+prefixo `/health` reescreveria `/health/ready` e `/health/live`). `/metrics` e `/hangfire` caem no
+`location /` e por isso ficam alcançáveis pela URL pública da API: trate-os como superfície
+administrativa, não como endpoints públicos de propósito.
 
 `/health` mantém o contrato usado pelo healthcheck dos containers e pelos scripts de deploy:
 responde `200` quando o processo está saudável ou degradado e `503` quando uma dependência está
@@ -128,61 +130,72 @@ O nome exibido do Vault pode ser `urbeat`, `Urbeat` ou `UrBeat`; o pipeline comp
 
 ## Dados seed (DemoDataSeeder)
 
-3 lojas × 10 produtos cada, criadas automaticamente no 1o startup se `Stores` estiver vazia.
+3 lojas × 10 produtos cada, criadas automaticamente no 1º startup se `Stores` estiver vazia.
 
 | Loja | StorePath | Categorias |
 |---|---|---|
-| Burguer do Rafa | `burguer_do_rafa` | Hamburgueres (4), Porcoes (3), Bebidas (3) |
+| Burguer do Rafa | `burguer_do_rafa` | Hambúrgueres (4), Porções (3), Bebidas (3) |
 | Pizza do Rafa | `pizza_do_rafa` | Pizzas Salgadas (6), Pizzas Doces (2), Bebidas (2) |
 | Sushi Rafa | `sushi_rafa` | Combinados (3), Sushis e Sashimis (4), Bebidas (3) |
 
 **Sellers de teste:** `rafa@burguer.com` · `rafa@pizza.com` · `rafa@sushi.com` (senha `Teste1234`)
 **Customers de teste:** `joao@cliente.com` · `maria@cliente.com` · `carlos@cliente.com` (senha `Teste1234`)
-**Admin:** ver `.env` do servidor (`ADMIN_EMAIL` / `ADMIN_PASSWORD`).
+**Admin:** criado pelo `AdminUserSeeder` a partir da configuração `AdminSeed` (ver aviso abaixo).
+
+> ⚠️ **Lacuna conhecida no compose gerado:** `04-deploy-application.ps1` não encaminha
+> `AdminSeed__*`, `Hangfire__Dashboard*` nem `Encryption__Key`. No OCI, portanto, valem os
+> defaults de código, não o Vault: o admin vem de `AdminSeed` em
+> `backend/src/Urbeat.WebApi/appsettings.json` e o Basic Auth do Hangfire cai no fallback
+> `Hangfire:DashboardUser`/`Hangfire:DashboardPassword` de `backend/src/Urbeat.WebApi/Program.cs`
+> (que não está definido em lugar nenhum). Trate o admin e o dashboard como credenciais de
+> homologação e não reutilize essas senhas em nenhum ambiente real. Corrigir isso é uma mudança de
+> pipeline, não de documentação.
 
 ---
 
 ## Comandos do dia-a-dia
 
-**Importante:** todos os comandos `docker compose ...` devem rodar **com `sudo` dentro de `/opt/urbeat/docker/`** no servidor.
+**Importante:** todos os comandos `docker compose ...` devem rodar **com `sudo` dentro de `/opt/urbeat/`** no servidor.
 
 ### Status / logs
 ```bash
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135
-cd /opt/urbeat/docker
+cd /opt/urbeat
 
 sudo docker compose ps                              # status de todos
 sudo docker compose ps --format "table {{.Service}}\t{{.Status}}"  # formato curto
 
-sudo docker compose logs -f webapi                  # tail backend
-sudo docker compose logs -f nginx                   # tail nginx
-sudo docker compose logs --since=10m                # ultimos 10min de tudo
-sudo docker logs urbeat_webapi --tail 100           # alternativa direta
+sudo docker compose logs -f backend                 # tail da API réplica 1
+sudo docker compose logs -f backend-replica-2       # tail da réplica 2
+sudo docker compose logs -f worker-business         # jobs/outbox business
+sudo docker compose logs --since=10m                # últimos 10min de tudo
+sudo docker logs urbeat-backend --tail 100          # alternativa direta
+sudo tail -f /var/log/nginx/error.log               # nginx do host
 ```
 
-### Restart de um servico
+### Restart de um serviço
 ```bash
-sudo docker compose restart webapi
-sudo docker compose restart nginx
-sudo docker compose restart db redis
+sudo docker compose restart backend backend-replica-2
+sudo systemctl reload nginx                         # nginx roda no host
+sudo docker compose restart postgres redis
 ```
 
-### Recriar 1 container (apos edicao de `.env` ou rebuild de imagem)
+### Recriar 1 container (após edição de `.env` ou rebuild de imagem)
 ```bash
-sudo docker compose up -d --force-recreate webapi
+sudo docker compose up -d --force-recreate backend backend-replica-2
 ```
 
-### Atualizar o codigo a partir da maquina local
+### Atualizar o código a partir da máquina local
 ```powershell
-# Na maquina Windows, do repo root
+# Na máquina Windows, do repo root
 Set-Location -LiteralPath "scripts\criarDeployOracleCloud"
 .\deploy-all.ps1 -Step application -ServerIP "136.248.115.135" -SSHUser "dexter"
 ```
 
 ### Acessar Postgres direto
 ```bash
-sudo docker compose exec db psql -U postgres -d UrbeatDb
+sudo docker compose exec postgres psql -U postgres -d UrbeatDb
 
 # dentro do psql:
 \dt                                            # listar tabelas
@@ -197,29 +210,28 @@ sudo docker compose exec redis redis-cli
 KEYS *
 ```
 
-### Pool de conexoes PostgreSQL
-O backend aplica limites explicitos de pool na `ConnectionStrings:DefaultConnection`
-antes de entrega-la ao EF Core e ao Hangfire. Cada processo (API e cada worker) tem o
-seu proprio pool, portanto o valor nao e global.
+### Pool de conexões PostgreSQL
+O backend aplica limites explícitos de pool na `ConnectionStrings:DefaultConnection`
+antes de entregá-la ao EF Core e ao Hangfire. Cada processo (API e cada worker) tem o
+seu próprio pool, portanto o valor não é global.
 
-| Configuracao | Default | Efeito |
+| Configuração | Default | Efeito |
 | --- | --- | --- |
-| `DB_MAX_POOL_SIZE` / `Database:Pool:MaximumSize` | `10` | maximo de conexoes fisicas por pool/processo |
-| `DB_MIN_POOL_SIZE` / `Database:Pool:MinimumSize` | `0` | minimo mantido aberto (0 nao reserva backends ociosos) |
+| `DB_MAX_POOL_SIZE` / `Database:Pool:MaximumSize` | `10` | máximo de conexões físicas por pool/processo |
+| `DB_MIN_POOL_SIZE` / `Database:Pool:MinimumSize` | `0` | mínimo mantido aberto (0 não reserva backends ociosos) |
+| `DB_LOGS_MAX_POOL_SIZE` | `1` | pool do sink Serilog para `UrbeatLogs`, por processo |
 
-Precedencia: valor explicito de `Maximum Pool Size`/`Minimum Pool Size` na propria
-connection string > secao `Database:Pool:*` > variavel `DB_*_POOL_SIZE` > default.
-O sink Serilog do banco `UrbeatLogs` usa `DB_LOGS_MAX_POOL_SIZE` (default `4`) e o mesmo
-servidor PostgreSQL.
+Precedência: valor explícito de `Maximum Pool Size`/`Minimum Pool Size` na própria
+connection string > seção `Database:Pool:*` > variável `DB_*_POOL_SIZE` > default.
 
-Orcamento com `max_connections=100` (default do PostgreSQL 16, sendo 3 reservadas para
-superuser): 3 processos x (10 EF + 10 Hangfire no pior caso) + 3 x 4 (Serilog) + ~2
-(exporter) = 74 conexoes no pior caso, deixando ~23 de margem. Nao aumente o pool sem
-revisar `max_connections`, o numero de processos e o numero de pools por processo.
+Orçamento da topologia real (2 APIs + 2 workers): `4 × 2 pools × 10 = 80` no banco principal,
+`4 × 1 = 4` no banco de logs, mais ~6 reservadas para observação/manutenção → **90**.
+O orçamento detalhado e o cálculo estão em `docs/operacoes/api-replicas-load-test.md`.
+Não aumente o pool sem revisar `max_connections`, o número de processos e o número de pools por processo.
 
 ```bash
-sudo docker compose exec db psql -U postgres -d UrbeatDb -c "SHOW max_connections;"
-sudo docker compose exec db psql -U postgres -d UrbeatDb -c \
+sudo docker compose exec postgres psql -U postgres -d UrbeatDb -c "SHOW max_connections;"
+sudo docker compose exec postgres psql -U postgres -d UrbeatDb -c \
   "SELECT usename, application_name, state, count(*) FROM pg_stat_activity GROUP BY 1,2,3 ORDER BY 4 DESC;"
 ```
 
@@ -249,31 +261,31 @@ ls -lh backups/
 
 ## Recriar o banco usando migrations
 
-O banco OCI atual e o ambiente remoto compartilhado de desenvolvimento/homologacao (o sistema ainda nao esta em producao). O WebApi aplica automaticamente as migrations versionadas no startup (`backend/src/Urbeat.WebApi/Program.cs`). Nao use `dotnet ef database update` no servidor.
+O banco OCI atual é o ambiente remoto compartilhado de desenvolvimento/homologação (o sistema ainda não está em produção). O WebApi aplica automaticamente as migrations versionadas no startup (`backend/src/Urbeat.WebApi/Program.cs`). Não use `dotnet ef database update` no servidor.
 
-O procedimento automatizado esta em `scripts/criarDeployOracleCloud/08-rebuild-database.ps1` e sempre cria backup antes de qualquer alteracao:
+O procedimento automatizado está em `scripts/criarDeployOracleCloud/08-rebuild-database.ps1` e sempre cria backup antes de qualquer alteração:
 
 ```powershell
 Set-Location -LiteralPath "scripts\criarDeployOracleCloud"
 
-# Somente backup e verificacao, sem recriar o banco
+# Somente backup e verificação, sem recriar o banco
 ./08-rebuild-database.ps1 -SSHUser dexter -SSHPort 2208 -SSHKeyPath "$env:USERPROFILE\.ssh\id_ed25519"
 
-# Recriacao destrutiva, somente apos validar os arquivos de backup
+# Recriação destrutiva, somente após validar os arquivos de backup
 ./08-rebuild-database.ps1 -ResetDatabase -ConfirmReset "RESET URBEAT DATABASE" `
   -SSHUser dexter -SSHPort 2208 -SSHKeyPath "$env:USERPROFILE\.ssh\id_ed25519"
 ```
 
 Regras:
 
-- A recriacao nao altera, apaga ou rotaciona secrets do OCI Vault.
+- A recriação não altera, apaga ou rotaciona secrets do OCI Vault.
 - O script salva backups em `/opt/urbeat/backups/database-rebuild-<timestamp>/`.
-- O reset recria somente o banco da aplicacao; depois reinicia o backend.
+- O reset recria somente o banco da aplicação; depois reinicia `backend`, `backend-replica-2` e os workers.
 - O startup do backend aplica o schema pela cadeia de migrations commitada e executa os seeders previstos.
-- O banco de logs e apenas salvo em backup quando existir; nao e apagado automaticamente.
-- Depois da migracao, valide `/health`, logs de migration e o total de tabelas antes de importar bairros.
+- O banco de logs é apenas salvo em backup quando existir; não é apagado automaticamente.
+- Depois da migração, valide `/health`, logs de migration e o total de tabelas antes de importar bairros.
 
-Este servidor e o ambiente compartilhado de desenvolvimento/homologacao, e qualquer reset exige backup validado. O procedimento continua o mesmo quando existir um ambiente de producao real, mas ele deve usar um servidor/banco separado.
+Este servidor é o ambiente compartilhado de desenvolvimento/homologação, e qualquer reset exige backup validado. O procedimento continua o mesmo quando existir um ambiente de produção real, mas ele deve usar um servidor/banco separado.
 
 ### Estado da reconstrução em 2026-08-14
 
@@ -308,18 +320,18 @@ válido só com o cabeçalho. Para exportar apenas uma UF, use
 
 Os CSVs gerados devem ser copiados para `backend/scripts/import/snapshots/` no repositório e revisados antes de qualquer reset. Em 2026-08-14, todas as 27 UFs foram importadas no ambiente OCI e exportadas: 56.580 bairros no total, sendo 53.015 geolocalizados e 3.565 pendentes sem par completo de coordenadas. Estados sem registros produzem um snapshot vazio e devem ser confirmados antes de versionar. Depois do reset, restaure somente os arquivos disponíveis e valide a contagem de `Cities` e `DeliveryNeighborhoods`.
 
-### Substituicao controlada de bairros na importacao
+### Substituição controlada de bairros na importação
 
 O importador (`brasil_aberto_import.py`) substitui os bairros oficiais de cada
-municipio pela lista atual da API Brasil Aberto, preservando os bairros
-manuais/customizados (`Source` e `CityId` nulos). Um registro e oficial quando
+município pela lista atual da API Brasil Aberto, preservando os bairros
+manuais/customizados (`Source` e `CityId` nulos). Um registro é oficial quando
 `Source` tem uma origem conhecida (`brasil_aberto`, `brasil_aberto_cep`,
-`brasil_aberto_first_street`, `osm_nominatim`, `openstreetmap`) ou `CityId` esta
-preenchido. Oficiais obsoletos (fora da resposta atual) sao removidos; se a API
-retornar lista vazia ou a consulta de um municipio falhar, nada e removido. A
-substituicao roda em transacao por municipio. Bairros manuais nunca sao apagados
-e nomes que conflitam com um manual nao geram duplicata. Apos o processamento,
-a geocodificacao e o `export-all` das 27 UFs continuam rodando.
+`brasil_aberto_first_street`, `osm_nominatim`, `openstreetmap`) ou `CityId` está
+preenchido. Oficiais obsoletos (fora da resposta atual) são removidos; se a API
+retornar lista vazia ou a consulta de um município falhar, nada é removido. A
+substituição roda em transação por município. Bairros manuais nunca são apagados
+e nomes que conflitam com um manual não geram duplicata. Após o processamento,
+a geocodificação e o `export-all` das 27 UFs continuam rodando.
 
 ### Restore
 ```bash
@@ -329,100 +341,101 @@ gunzip -c backups/UrbeatDb_20260528_180000.sql.gz \
 
 ---
 
-## SSL — gestao do certificado
+## SSL — gestão do certificado
 
-### Renovacao manual
+O TLS é feito pelo **certbot do sistema** com o plugin nginx (sem webroot, sem container) e renovado pelo `certbot.timer`. O nginx do host usa os arquivos em `/etc/letsencrypt/live/urbeat.com.br/`.
+
+### Renovação manual
 ```bash
-cd /opt/urbeat/docker
-sudo docker compose run --rm --entrypoint "" certbot \
-  certbot renew --webroot -w /var/www/certbot
-sudo docker compose exec nginx nginx -s reload
+pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
+ssh -p 2208 dexter@136.248.115.135
+sudo certbot renew
+sudo systemctl reload nginx
 ```
 
-> Renovacao **automatica** ja roda a cada 12h dentro do container `urbeat_certbot`.
+> A renovação **automática** roda pelo `certbot.timer` (`systemctl status certbot.timer`). O `06-setup-ssl.ps1` habilita e inicia o timer e valida com `certbot renew --dry-run`.
 
 ### Emitir certificado inicial (se precisar recriar)
 ```bash
-cd /opt/urbeat/docker
-sudo docker compose run --rm --entrypoint "" certbot \
-  certbot certonly --webroot -w /var/www/certbot \
+sudo certbot --nginx \
   --email admin@urbeat.com.br --agree-tos --no-eff-email \
   -d urbeat.com.br -d www.urbeat.com.br -d api.urbeat.com.br
-sudo docker compose exec nginx nginx -s reload
+sudo nginx -t && sudo systemctl reload nginx
 ```
-
-> Importante: se for recriar o cert, o nginx precisa estar rodando em HTTP (sem HTTPS). Desabilite temporariamente `20-https.conf` antes.
 
 ### Inspecionar
 ```bash
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135 'sudo ls -la /var/lib/docker/volumes/urbeat_letsencrypt/_data/live/urbeat.com.br/'
+ssh -p 2208 dexter@136.248.115.135 'sudo ls -la /etc/letsencrypt/live/urbeat.com.br/'
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135 'sudo docker compose -f /opt/urbeat/docker/docker-compose.yml run --rm --entrypoint "" certbot certbot certificates'
+ssh -p 2208 dexter@136.248.115.135 'sudo certbot certificates'
 ```
 
 ---
 
 ## Rotacionar segredos (`.env`)
 
+O `/opt/urbeat/.env` é **regenerado a partir do Vault** por `03-setup-environment.ps1`. A forma correta de rotacionar é publicar o novo valor no Vault e rodar `deploy-all.ps1 -Step environment`; editar o `.env` à mão funciona até o próximo `-Step environment`, que sobrescreve o arquivo.
+
 ```bash
-pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135
-cd /opt/urbeat/docker
-sudo nano .env                                  # editar valores
-sudo docker compose up -d --force-recreate webapi   # aplicar
+# 1. Publicar o novo valor no Vault (ver docs/operacoes/ ou a política do projeto)
+# 2. Regenerar o .env:
+cd scripts/criarDeployOracleCloud
+./deploy-all.ps1 -Step environment -ServerIP "136.248.115.135" -SSHUser "dexter"
+
+# 3. Recriar a API e os workers para receberem o novo valor:
+pwsh ./port-knock.ps1 -ServerIP 136.248.115.135
+ssh -p 2208 dexter@136.248.115.135 'cd /opt/urbeat && sudo docker compose up -d --force-recreate backend backend-replica-2 worker-business worker-communications'
 ```
 
 **Impacto:**
-- `JWT_SECRET` → invalida todos os tokens JWT ativos (usuarios precisam logar de novo)
-- `ENCRYPTION_KEY` → invalida campos criptografados
-- `ROLE_PROMOTION_SIGNING_KEY` → invalida links de promocao de papel ainda pendentes (o dono precisa solicitar novamente). Nao tem valor padrao: API e workers falham ao iniciar se estiver ausente, vazia ou for placeholder.
-- `POSTGRES_PASSWORD` → exige restart do container `db` E atualizar a string no `.env`
-- `HANGFIRE_PASSWORD` → muda so o basic auth do `/hangfire`
-- `ADMIN_PASSWORD` → **NAO altera** o admin ja criado no banco; so vale na 1a seed
+- `JWT_SECRET` → invalida todos os tokens JWT ativos (usuários precisam logar de novo)
+- `ROLE_PROMOTION_SIGNING_KEY` → invalida links de promoção de papel ainda pendentes (o dono precisa solicitar novamente). Não tem valor padrão: API e workers falham ao iniciar se estiver ausente, vazia ou for placeholder.
+- `POSTGRES_PASSWORD` → exige recriar o container `postgres` E atualizar `URBEAT_DB_CONNECTION` no `.env`
+- `AdminRecovery__Enabled` / `AdminRecovery__Key` → controlam a recuperação break-glass (ver abaixo)
 
-Geracao de segredos novos:
+Chaves sem efeito no compose gerado hoje (ver o aviso em "Dados seed"): `ENCRYPTION_KEY`, `ADMIN_EMAIL`/`ADMIN_PASSWORD`, `HANGFIRE_USER`/`HANGFIRE_PASSWORD`. Rotacioná-las no `.env` **não muda** a aplicação no OCI enquanto `04-deploy-application.ps1` não as encaminhar ao container.
+
+Geração de segredos novos:
 ```bash
-openssl rand -hex 32      # JWT_SECRET, ENCRYPTION_KEY, ROLE_PROMOTION_SIGNING_KEY
-openssl rand -hex 12      # HANGFIRE_PASSWORD
+openssl rand -hex 32      # JWT_SECRET, ROLE_PROMOTION_SIGNING_KEY
 ```
 
 ---
 
 ### .env — CUIDADO
 
-- **Apos qualquer reset, restore ou redeploy, verifique se `/opt/urbeat/docker/.env` existe.** Sem ele, Docker Compose usa defaults vazios: SMTP desligado (`LogOnly=true`), JWT fraco, emails nao enviados.
-- **Template seguro:** `sudo cp /opt/urbeat/docker/.env.production /opt/urbeat/docker/.env` restaura as configs reais (SMTP OCI, Cloudinary, secrets).
-
-- **Secrets nunca versionados** — `.env` esta no `.gitignore`. O `.env.production` no servidor e a unica copia autoritativa.
+- **A única cópia autoritativa dos segredos é o OCI Vault.** O `/opt/urbeat/.env` é derivado dele.
+- **Após qualquer reset, restore ou redeploy, verifique se `/opt/urbeat/.env` existe.** Sem ele o compose interpola valores vazios: `URBEAT_DB_CONNECTION` vazio, SMTP sem host, JWT fraco, e a API não fica saudável.
+- **Restaure regenerando a partir do Vault:** `./deploy-all.ps1 -Step environment`. Não existe `.env.production` no fluxo OCI (esse arquivo só é usado por `scripts/deploy-internal.ps1`, no servidor interno `192.168.1.15`).
+- **Secrets nunca versionados** — `.env` está no `.gitignore`.
 
 ### Email (OCI Email Delivery)
 
 - **Remetente:** `contato@urbeat.com.br`
-- **Servico:** OCI Email Delivery via SMTP (MailKit `SmtpEmailService` em `Urbeat.Infrastructure/Services/Email/`)
-- Porta 587 com STARTTLS (MailKit usa `SecureSocketOptions.StartTls` quando `UseStartTls=true`)
-- Credenciais SMTP armazenadas no **OCI Vault** (display name `urbeat`, `Urbeat` ou `UrBeat`, regiao `sa-saopaulo-1`)
-- Script de deploy `03-setup-environment.ps1` busca os secrets do vault e gera o `.env`
+- **Serviço:** OCI Email Delivery via SMTP (MailKit `SmtpEmailService` em `Urbeat.Infrastructure/Services/Email/`)
+- Porta 587 com STARTTLS (`Email__Smtp__UseStartTls` recebe o valor de `SMTP_SSL`)
+- Credenciais SMTP armazenadas no **OCI Vault** (display name `urbeat`, `Urbeat` ou `UrBeat`, região `sa-saopaulo-1`)
+- `03-setup-environment.ps1` busca os secrets do vault e gera o `.env`; o compose gerado encaminha `Email__LogOnly: "false"` fixo
 
-| Config | Valor |
+| Config no `.env` | Valor |
 |---|---|
-| `EMAIL_LOGONLY` | `false` |
 | `SMTP_HOST` | `smtp.email.sa-saopaulo-1.oci.oraclecloud.com` |
 | `SMTP_PORT` | `587` (STARTTLS) |
-| `SMTP_USESTARTTLS` | `true` |
+| `SMTP_SSL` | `true` |
 | `SMTP_USER` | OCI SMTP username (do vault: `URBEAT_SMTP_USER`) |
-| `SMTP_PASS` | OCI SMTP password (do vault: `URBEAT_SMTP_PASSWORD`) |
+| `SMTP_PASSWORD` | OCI SMTP password (do vault: `URBEAT_SMTP_PASSWORD`) |
 | `SMTP_FROM` | `contato@urbeat.com.br` |
 
 Mapeamento vault → `.env` em `scripts/criarDeployOracleCloud/configs/secrets-map.json`:
 
-| Secret Vault | Variavel .env |
+| Secret Vault | Variável .env |
 |---|---|
 | `URBEAT_SMTP_HOST` | `SMTP_HOST` |
 | `URBEAT_SMTP_PORT` | `SMTP_PORT` |
 | `URBEAT_SMTP_USER` | `SMTP_USER` |
-| `URBEAT_SMTP_PASSWORD` | `SMTP_PASS` |
-| `URBEAT_SMTP_SSL` | convertido para `SMTP_USESTARTTLS` |
+| `URBEAT_SMTP_PASSWORD` | `SMTP_PASSWORD` |
+| `URBEAT_SMTP_SSL` | `SMTP_SSL` |
 | `URBEAT_SMTP_FROM` | `SMTP_FROM` |
 
 ### Gerar/atualizar credenciais SMTP
@@ -437,9 +450,9 @@ oci vault secret update-base64 --secret-id <ocid> --secret-bundle-content "{""co
 # 4. Rodar deploy para gerar novo .env a partir do vault (o pipeline envia o knocking):
 cd scripts/criarDeployOracleCloud
 ./deploy-all.ps1 -Step environment -ServerIP "136.248.115.135" -SSHUser "dexter"
-# 5. Recriar webapi:
+# 5. Recriar a API:
 pwsh ./port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135 'sudo docker compose -f /opt/urbeat/docker/docker-compose.yml up -d --force-recreate webapi'
+ssh -p 2208 dexter@136.248.115.135 'cd /opt/urbeat && sudo docker compose up -d --force-recreate backend backend-replica-2'
 ```
 
 ### Testar envio de email
@@ -447,67 +460,65 @@ ssh -p 2208 dexter@136.248.115.135 'sudo docker compose -f /opt/urbeat/docker/do
 Sempre teste enviando para `intfabio@gmail.com`:
 
 ```bash
-# 1. Verificar configuracao atual
+# 1. Verificar configuração atual
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135 'sudo docker exec urbeat_webapi printenv | grep -iE "SMTP|EMAIL_LOGONLY"'
+ssh -p 2208 dexter@136.248.115.135 'sudo docker exec urbeat-backend printenv | grep -iE "SMTP|Email__"'
 
-# 2. Registrar usuario de teste e disparar email de confirmacao
+# 2. Registrar usuário de teste e disparar email de confirmação
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135 'printf '"'"'{"fullName":"Teste","email":"intfabio@gmail.com","password":"Teste1234","phoneNumber":"11999999999"}'"'"' > /tmp/reg.json && curl -sk -X POST https://localhost/api/auth/register/customer -H "Content-Type: application/json" -d @/tmp/reg.json'
 
 # 3. Verificar logs (deve mostrar EMAIL_SENT)
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
-ssh -p 2208 dexter@136.248.115.135 'sudo docker logs urbeat_webapi --tail 20 2>&1 | grep -iE "EMAIL|email"'
+ssh -p 2208 dexter@136.248.115.135 'sudo docker logs urbeat-backend --tail 20 2>&1 | grep -iE "EMAIL|email"'
 
-# 4. Se mostrar EMAIL_LOG_ONLY, o .env esta ausente ou EMAIL_LOGONLY=true
-# 5. Se mostrar EMAIL_FAILED com 535, as credenciais SMTP do vault estao invalidas — regerar no OCI Console
+# 4. Se mostrar EMAIL_LOG_ONLY, a API está com Email__LogOnly=true (o compose gera "false"; verifique se o .env/compose não foi editado)
+# 5. Se mostrar EMAIL_FAILED com 535, as credenciais SMTP do vault estão inválidas — regerar no OCI Console
 ```
 
-### Recuperacao administrativa (break-glass)
+### Recuperação administrativa (break-glass)
 
-`POST /api/auth/admin/recover-password` vem **desativado por padrao** e nao possui chave padrao.
-Ele so responde quando as duas configuracoes abaixo chegam a API; o `docker-compose` as encaminha
-pelo anchor compartilhado (`x-backend-environment`), portanto valem para as duas replicas da API e
+`POST /api/auth/admin/recover-password` vem **desativado por padrão** e não possui chave padrão.
+Ele só responde quando as duas configurações abaixo chegam à API; o compose gerado as encaminha
+pelo anchor compartilhado (`x-backend-environment`), portanto valem para as duas réplicas da API e
 para os dois workers.
 
-| Secret no OCI Vault (display name exato) | Variavel `.env` | Efeito |
+| Secret no OCI Vault (display name exato) | Variável `.env` | Efeito |
 |---|---|---|
-| `AdminRecovery__Enabled` | `AdminRecovery__Enabled` | `false` (default) mantem a feature desativada; `true` habilita |
-| `AdminRecovery__Key` | `AdminRecovery__Key` | chave de uso unico (32-512 chars); sem fallback funcional |
+| `AdminRecovery__Enabled` | `AdminRecovery__Enabled` | `false` (default) mantém a feature desativada; `true` habilita |
+| `AdminRecovery__Key` | `AdminRecovery__Key` | chave de uso único (32-512 chars); sem fallback funcional |
 
 - `03-setup-environment.ps1` resolve os dois secrets **pelo display name exato**
   (`Resolve-VaultSecretByName`) sem exigir OCID em `configs/secrets-map.json`, e escreve as duas
   linhas no `.env`. O log mostra apenas o nome do secret e se ele foi resolvido — nunca o valor.
-- Se um dos dois nao resolver, o pipeline grava `AdminRecovery__Enabled=false` e
-  `AdminRecovery__Key=` vazio: o deploy continua e a feature fica desativada/indisponivel.
-- Apos uma recuperacao bem-sucedida, publique `AdminRecovery__Enabled=false` no Vault, remova ou
-  rotacione `AdminRecovery__Key`, rode `deploy-all.ps1 -Step environment` e recrie a API. Nao
+- Se um dos dois não resolver, o pipeline grava `AdminRecovery__Enabled=false` e
+  `AdminRecovery__Key=` vazio: o deploy continua e a feature fica desativada/indisponível.
+- Após uma recuperação bem-sucedida, publique `AdminRecovery__Enabled=false` no Vault, remova ou
+  rotacione `AdminRecovery__Key`, rode `deploy-all.ps1 -Step environment` e recrie a API. Não
   versione nem cole esses valores em documentos.
 
-### Todas as variaveis (`/opt/urbeat/docker/.env`)
+### Variáveis geradas em `/opt/urbeat/.env`
 
-```
-POSTGRES_PASSWORD=postgres
-JWT_SECRET=…                  # 64 hex chars
-ADMIN_EMAIL=admin@urbeat.local
-ADMIN_PASSWORD=…              # senha do admin (so no 1o seed)
-HANGFIRE_USER=admin
-HANGFIRE_PASSWORD=…           # 24 hex chars
-ENCRYPTION_KEY=…              # 64 hex chars
-ROLE_PROMOTION_SIGNING_KEY=…  # 64 hex chars, dedicada a promocao de papel (sem default)
-AdminRecovery__Enabled=false  # break-glass: true apenas durante uma recuperacao manual
-AdminRecovery__Key=           # vazio por padrao; preenchido pelo Vault sob demanda
-FRONTEND_BASE_URL=https://urbeat.com.br
-LETSENCRYPT_EMAIL=admin@urbeat.com.br
-GRAFANA_USER=admin
-GRAFANA_PASSWORD=admin        # TROCAR!
-SMTP_HOST=smtp.email.sa-saopaulo-1.oci.oraclecloud.com
-SMTP_PORT=587
-SMTP_USER=<oci-smtp-username>
-SMTP_PASS=<oci-smtp-password>
-SMTP_FROM=contato@urbeat.com.br
-EMAIL_LOGONLY=false
-```
+O conteúdo exato é definido por `03-setup-environment.ps1` (bloco `$mainEnv`). Grupos:
+
+| Grupo | Variáveis |
+|---|---|
+| App/URLs | `APP_NAME`, `APP_ENV`, `APP_VERSION`, `FRONTEND_BASE_URL`, `FRONTEND_URL`, `API_URL`, `CORS_ORIGINS` |
+| PostgreSQL | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `URBEAT_DB_CONNECTION`, `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` |
+| SMTP | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SSL`, `SMTP_FROM` |
+| JWT | `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_EXPIRY_HOURS`, `JWT_EXPIRY_MINUTES` |
+| Promoção de papel | `ROLE_PROMOTION_SIGNING_KEY` |
+| Break-glass | `AdminRecovery__Enabled`, `AdminRecovery__Key` |
+| Grafana | `GF_SECURITY_ADMIN_USER`, `GF_SECURITY_ADMIN_PASSWORD`, `GF_SERVER_ROOT_URL` |
+| Prometheus | `PROMETHEUS_URL` |
+| Runtime .NET | `ASPNETCORE_ENVIRONMENT`, `ASPNETCORE_URLS`, `DOTNET_RUNNING_IN_CONTAINER` |
+| Cloudinary | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `Cloudinary__*` |
+| WhatsApp | bloco `$whatsAppEnvBlock` (só secrets resolvidos) |
+| SMS | `CUSTOMER_VERIFICATION_CHANNEL`, `CUSTOMER_VERIFICATION_SMS_PROVIDER`, `INFOBIP_BASE_URL`, `INFOBIP_API_KEY`, `INFOBIP_SENDER` |
+
+Os nomes de secret que alimentam cada linha estão em `configs/secrets-map.json`; os defaults de
+`GOOGLE_PLACES_API_KEY`, `DB_MAX_POOL_SIZE`, `DB_MIN_POOL_SIZE` e `DB_LOGS_MAX_POOL_SIZE` são
+aplicados pelo próprio compose ([`${VAR:-default}`]).
 
 ---
 
@@ -521,7 +532,7 @@ Configurar em **registro.br → Painel → DNS → Editar Zona**:
 | A | `www` | 136.248.115.135 |
 | A | `api` | 136.248.115.135 |
 
-Verificar propagacao:
+Verificar propagação:
 ```bash
 dig +short urbeat.com.br @1.1.1.1
 dig +short www.urbeat.com.br @1.1.1.1
@@ -533,90 +544,97 @@ dig +short api.urbeat.com.br @1.1.1.1
 ## Troubleshooting
 
 ### "relation X does not exist" (HTTP 500 nas APIs)
-Migration EF Core nao rodou no startup. Diagnostico:
+Migration EF Core não rodou no startup. Diagnóstico:
 ```bash
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135
-sudo docker logs urbeat_webapi 2>&1 | grep -iE "PendingModel|migration|seed|FATAL" | head -20
+sudo docker logs urbeat-backend 2>&1 | grep -iE "PendingModel|migration|seed|FATAL" | head -20
 ```
-Se aparecer `PendingModelChangesWarning`, ha mudanca no modelo sem migration. Solucao: gerar nova migration localmente (`dotnet ef migrations add NomeDaMudanca` no `backend/`), commitar, redeploy.
+Se aparecer `PendingModelChangesWarning`, há mudança no modelo sem migration. Solução: gerar nova migration localmente (`dotnet ef migrations add NomeDaMudanca` no `backend/`), commitar, redeploy.
 
-Se for so migration nao aplicada:
+Se for só migration não aplicada:
 ```bash
-cd /opt/urbeat/docker
-sudo docker compose up -d --force-recreate webapi
+cd /opt/urbeat
+sudo docker compose up -d --force-recreate backend backend-replica-2
 ```
 
-### Certbot nao renova
+### Certbot não renova
 ```bash
-sudo docker logs urbeat_certbot --tail 100
-# Forcar tentativa imediata:
-sudo docker compose run --rm --entrypoint "" certbot \
-  certbot renew --webroot -w /var/www/certbot --force-renewal
-sudo docker compose exec nginx nginx -s reload
+sudo systemctl status certbot.timer
+sudo journalctl -u certbot --since "24 hours ago" --no-pager | tail -50
+# Forçar tentativa imediata:
+sudo certbot renew --force-renewal
+sudo systemctl reload nginx
 ```
 
 ### Nginx erro 502 Bad Gateway
 ```bash
-sudo docker compose ps                             # webapi deve estar healthy
-sudo docker compose logs --tail 50 webapi
-sudo docker compose exec nginx wget -qO- http://webapi:8080/health
+ln -sf /tmp 2>/dev/null || true   # ignora
+sudo docker compose ps                             # backend e backend-replica-2 devem estar healthy
+sudo docker compose logs --tail 50 backend
+curl -fsS http://127.0.0.1:5001/health; curl -fsS http://127.0.0.1:5002/health
+sudo tail -50 /var/log/nginx/error.log
 ```
 
 ### Frontend 404 em rotas como `/burguer_do_rafa`
 ```bash
-sudo docker compose exec nginx grep -nA2 try_files /etc/nginx/conf.d/20-https.conf
+grep -nA2 try_files /etc/nginx/sites-available/urbeat-frontend.conf
 ```
 Deve mostrar `try_files $uri $uri/ /index.html;`.
 
-### Porta 80 ocupada (nginx do host)
-O Ubuntu pode vir com nginx pre-instalado ocupando a porta 80:
+### Grafana/Prometheus inacessíveis de fora
+É o comportamento esperado: o compose publica só em `127.0.0.1`. Use túnel:
 ```bash
-sudo systemctl stop nginx && sudo systemctl disable nginx
-sudo docker compose restart nginx
+pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
+ssh -p 2208 -L 3000:localhost:3000 -L 9090:localhost:9090 dexter@136.248.115.135
+# HTTP preparado; abra http://localhost:3000 e http://localhost:9090
 ```
 
-### Reset completo do banco (⚠️ destrutivo)
+### Porta 80/443 ocupada por outro nginx
+O nginx do host **é** o gateway — não pare o `nginx` do sistema. Se houver outro processo na 80:
 ```bash
-cd /opt/urbeat/docker
+sudo ss -lptn 'sport = :80'
+```
+Encerre o processo conflitante, não o nginx do gateway.
+
+### Reset completo do banco (⚠️ destrutivo)
+Prefira o procedimento controlado (`08-rebuild-database.ps1`, acima). O `down -v` apaga todos os volumes, incluindo Redis e dashboards:
+```bash
+cd /opt/urbeat
 sudo docker compose down -v                        # apaga TODOS os volumes!
-sudo docker compose up -d --build                 # recria do zero (seed roda de novo)
-# ⚠️ APOS O RESET, RESTAURE O .ENV:
-sudo cp /opt/urbeat/docker/.env.production /opt/urbeat/docker/.env
-sudo docker compose up -d --force-recreate webapi  # recriar webapi com as configs corretas
+./deploy-all.ps1 -Step environment                 # regenera o .env a partir do Vault (rodar na máquina local)
+sudo docker compose up -d --build                  # recria do zero (seed roda de novo)
 ```
 
 ### .env ausente ou resetado
-Se o `.env` foi perdido (reset, restore, redeploy), os defaults do Docker Compose assumem:
-- `EMAIL_LOGONLY=true` → emails nao sao enviados
-- `SMTP_HOST=""` → servidor SMTP vazio
-- `SMTP_USER=""`, `SMTP_PASS=""` → sem autenticacao
-- `JWT_SECRET` fraco → tokens inseguros
+Sintomas: `URBEAT_DB_CONNECTION` vazio (a API não sobe), `Email__Smtp__Host` vazio, `JWT_SECRET` fraco.
 
 ```bash
 # Diagnosticar
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135
-sudo docker exec urbeat_webapi printenv | grep -iE 'EMAIL|SMTP|JWT_SECRET'
+sudo ls -l /opt/urbeat/.env
+sudo docker exec urbeat-backend printenv | grep -iE 'Email__|JWT_SECRET'
 
-# Corrigir
-sudo cp /opt/urbeat/docker/.env.production /opt/urbeat/docker/.env
-sudo docker compose -f /opt/urbeat/docker/docker-compose.yml up -d --force-recreate webapi
+# Corrigir: regenerar a partir do Vault (na máquina local) e recriar a API
+cd scripts/criarDeployOracleCloud
+./deploy-all.ps1 -Step environment -ServerIP "136.248.115.135" -SSHUser "dexter"
+ssh -p 2208 dexter@136.248.115.135 'cd /opt/urbeat && sudo docker compose up -d --force-recreate backend backend-replica-2 worker-business worker-communications'
 ```
 
-### Emails nao estao sendo enviados
-Verificar configuracao:
+### Emails não estão sendo enviados
+Verificar configuração:
 ```bash
 pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135
 ssh -p 2208 dexter@136.248.115.135
-# 1. Checar se .env existe e tem as variaveis
-sudo cat /opt/urbeat/docker/.env | grep -iE 'SMTP|EMAIL_LOGONLY'
+# 1. Checar se .env existe e tem as variáveis
+sudo grep -iE 'SMTP_' /opt/urbeat/.env
 
 # 2. Checar o que o container recebeu
-sudo docker exec urbeat_webapi printenv | grep -iE 'EMAIL|SMTP'
+sudo docker exec urbeat-backend printenv | grep -iE 'Email__'
 
 # 3. Checar logs de erro de email
-sudo docker logs urbeat_webapi 2>&1 | grep -iE 'email|smtp|mail'
+sudo docker logs urbeat-backend 2>&1 | grep -iE 'email|smtp|mail'
 ```
 **Valores esperados:** `Email__LogOnly=false`, `Email__Smtp__Host` configurado (OCI SMTP), `Email__Smtp__Port=587`.
 
@@ -626,7 +644,7 @@ sudo docker image prune -a -f
 sudo docker builder prune -a -f
 ```
 
-### Espaco em disco
+### Espaço em disco
 ```bash
 df -h /
 sudo docker system df
@@ -634,25 +652,25 @@ sudo docker system df
 
 ---
 
-## Acessos rapidos
+## Acessos rápidos
 
 - **SSH:** rode antes `pwsh ./scripts/criarDeployOracleCloud/port-knock.ps1 -ServerIP 136.248.115.135` e conecte com `ssh -p 2208 dexter@136.248.115.135`
-- **App dir:** `/opt/urbeat/docker/`
+- **App dir:** `/opt/urbeat/`
 - **Site:** https://urbeat.com.br
 - **Swagger:** https://api.urbeat.com.br/swagger
-- **Hangfire:** https://api.urbeat.com.br/hangfire — `admin / <ver .env>`
-- **Grafana:** http://136.248.115.135:3000 (SSH tunnel — enviar port knocking antes do tunnel)
-- **Prometheus:** http://136.248.115.135:9090 (SSH tunnel — enviar port knocking antes do tunnel)
+- **Hangfire:** https://api.urbeat.com.br/hangfire — Basic Auth só existe pelo fallback de `Hangfire:DashboardUser`/`Hangfire:DashboardPassword` em `Program.cs` (nada no `.env`/Vault hoje)
+- **Grafana:** `ssh -p 2208 -L 3000:localhost:3000 dexter@136.248.115.135` (knocking antes) → http://localhost:3000
+- **Prometheus:** `ssh -p 2208 -L 9090:localhost:9090 dexter@136.248.115.135` (knocking antes) → http://localhost:9090
 
 ---
 
 ## Hash de senhas (Argon2id)
 
-As senhas de Customer/Seller/Admin usam **Argon2id** (versao 19). Nao existe **pepper** e nenhum
-segredo novo deve ser criado no OCI Vault ou no `.env`: o salt e aleatorio por hash e vai gravado
-junto do proprio hash, no formato versionado `$urbeat-argon2id$v=1$m=...,t=...,p=...$salt$subkey`.
+As senhas de Customer/Seller/Admin usam **Argon2id** (versão 19). Não existe **pepper** e nenhum
+segredo novo deve ser criado no OCI Vault ou no `.env`: o salt é aleatório por hash e vai gravado
+junto do próprio hash, no formato versionado `$urbeat-argon2id$v=1$m=...,t=...,p=...$salt$subkey`.
 
-Parametros iniciais (nao secretos), em `appsettings.json`:
+Parâmetros iniciais (não secretos), em `appsettings.json`:
 
 ```json
 "PasswordHashing": {
@@ -666,16 +684,16 @@ Parametros iniciais (nao secretos), em `appsettings.json`:
 }
 ```
 
-- **Custo esperado:** ~64 MiB de memoria e algumas dezenas de milissegundos por login/registro. O
-  custo e por requisicao; mantenha o rate limiting e o lockout existentes.
-- **Calibracao:** meca o tempo de login e a memoria livre do `urbeat_webapi`. Se o ambiente nao
+- **Custo esperado:** ~64 MiB de memória e algumas dezenas de milissegundos por login/registro. O
+  custo é por requisição; mantenha o rate limiting e o lockout existentes.
+- **Calibração:** meça o tempo de login e a memória livre do container `urbeat-backend`. Se o ambiente não
   sustentar o custo, reduza primeiro `Iterations` e depois `MemorySizeKb`, respeitando os limites
-  validados no startup (memoria minima 8 MiB / maxima 256 MiB, iteracoes 1-10, paralelismo 1-8).
-  A aplicacao falha no startup se um valor estiver fora desses limites.
-- **Compatibilidade:** hashes PBKDF2/ASP.NET Identity antigos continuam validos e sao regravados em
-  Argon2id no primeiro login bem-sucedido. Nao e necessario resetar senhas.
-- **Rollback:** os parametros e o algoritmo ficam gravados em cada hash, entao voltar a configuracao
-  anterior nao invalida senhas ja migradas; apenas novos hashes passam a usar os parametros
-  anteriores. Nao ha migration de banco nem secret a remover.
-- **Tokens e PINs:** tokens de confirmacao/promocao/reset usam SHA-256 versionado (`ITokenHasher`) e
+  validados no startup (memória mínima 8 MiB / máxima 256 MiB, iterações 1-10, paralelismo 1-8).
+  A aplicação falha no startup se um valor estiver fora desses limites.
+- **Compatibilidade:** hashes PBKDF2/ASP.NET Identity antigos continuam válidos e são regravados em
+  Argon2id no primeiro login bem-sucedido. Não é necessário resetar senhas.
+- **Rollback:** os parâmetros e o algoritmo ficam gravados em cada hash, então voltar à configuração
+  anterior não invalida senhas já migradas; apenas novos hashes passam a usar os parâmetros
+  anteriores. Não há migration de banco nem secret a remover.
+- **Tokens e PINs:** tokens de confirmação/promoção/reset usam SHA-256 versionado (`ITokenHasher`) e
   PINs de entrega usam seu hasher dedicado. Nenhum deles passa por Argon2id.

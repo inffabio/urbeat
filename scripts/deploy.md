@@ -1,8 +1,10 @@
-﻿# Histórico de Deploy - Cadastro de Loja do Vendedor
+﻿# Histórico de Deploy — Cadastro de Loja do Vendedor
 
-Esta documentação detalha a implementação das funcionalidades da **Tela de Cadastro da Loja do Vendedor** e da infraestrutura de **Confirmação de E-mail**, finalizada com sucesso. 
-
-Diferente de tentativas anteriores, **todas as funcionalidades descritas na especificação (01-TelaCadastroLojaVendedor.md)** foram implementadas, validadas e o sistema está rodando plenamente no servidor.
+Registro da implementação das funcionalidades da **Tela de Cadastro da Loja do Vendedor** e da
+infraestrutura de **Confirmação de E-mail**. É um documento **histórico**: descreve o que foi
+entregue naquela Change, não o estado corrente do sistema. Para a infraestrutura atual, use
+`DEPLOY.md`; para os scripts de deploy, a seção 4 abaixo (essa parte é operacional e está
+atualizada).
 
 ## 1. O Que Foi Desenvolvido
 
@@ -22,41 +24,56 @@ Diferente de tentativas anteriores, **todas as funcionalidades descritas na espe
 ### 1.2. Backend (.NET)
 - **Endpoints Utilizados:**
   - `POST /api/auth/register/seller`
-  - `POST /api/auth/email/confirm`
+  - `POST /api/auth/email/confirm` (token longo, `userId` + `token`)
   - `POST /api/auth/email/resend-confirmation`
 - **Adaptação Estratégica:**
-  - O fluxo foi configurado para que o Vendedor **não seja ativado automaticamente**. A regra no `AuthService` agora é `EmailConfirmed = role != "Seller"`.
+  - O fluxo foi configurado para que o Vendedor **não seja ativado automaticamente**:
+    `AuthService` cria o usuário com `EmailConfirmed = false`
+    (`backend/src/Urbeat.Infrastructure/Identity/AuthService.cs:1021`). O valor hoje é
+    incondicional — todos os cadastros nascem não confirmados, não só o Seller.
   - Background Job em Hangfire ativo para disparo de emails transacionais aos vendedores recém-cadastrados.
 
 ## 2. Configuração de E-mail (`contato@urbeat.com.br`)
 
-O remetente do sistema para comunicação com o vendedor e envio do token de confirmação foi configurado explicitamente para usar **`contato@urbeat.com.br`**.
+O remetente do sistema para comunicação com o vendedor e envio do token de confirmação é
+**`contato@urbeat.com.br`**.
 
-### Variaveis e Infraestrutura no Docker (`/opt/urbeat/docker/.env`):
-No servidor, a configuracao se baseia nas seguintes chaves SMTP, predefinindo o remetente oficial:
+### Variáveis no `.env` do servidor (`/opt/urbeat/.env`)
+
+O `.env` é gerado por `scripts/criarDeployOracleCloud/03-setup-environment.ps1` a partir do OCI
+Vault e consumido pelo compose gerado em `/opt/urbeat/docker-compose.yml`:
 
 ```env
-# Modulo de Envio (OCI Email Delivery)
+# Módulo de Envio (OCI Email Delivery)
 SMTP_HOST=smtp.email.sa-saopaulo-1.oci.oraclecloud.com
 SMTP_PORT=587
 SMTP_USER=<oci-smtp-username>
-SMTP_PASS=<oci-smtp-password>
+SMTP_PASSWORD=<oci-smtp-password>
+SMTP_SSL=true
 SMTP_FROM=contato@urbeat.com.br
-EMAIL_LOGONLY=false
 ```
 
-- **`appsettings.json` do WebApi** tambem foi ajustado para consolidar o remetente `contato@urbeat.com.br` como o padrao do envio e o link do front foi setado para `https://urbeat.com.br`.
+- O compose gerado encaminha `Email__LogOnly: "false"` fixo no anchor `x-backend-environment`;
+  não existe mais a variável `EMAIL_LOGONLY` no `.env`.
+- **`appsettings.json` do WebApi** consolida o remetente `contato@urbeat.com.br` como padrão do
+  envio, e o link do frontend usa `https://urbeat.com.br`.
 
-## 3. Estado da Implantação (Deploy)
+## 3. Estado da Implantação
 
-As alterações foram implantadas integralmente no servidor `52.144.45.199`:
-- Container `urbeat_webapi` recriado com a última versão do `AuthService` e as strings do `.env`.
-- Frontend reconstruído e os assets do Angular distribuídos via NGINX.
-- Tudo rodando de forma saudável. 
+O código desta Change está implantado no ambiente compartilhado de desenvolvimento/homologação em
+`136.248.115.135` (usuário `dexter`, porta `2208`, com port knocking — ver `DEPLOY.md`). O sistema
+**não está em produção**.
 
-**Rotas ativas:**
-- Produção Frontend: [https://urbeat.com.br/cadastro](https://urbeat.com.br/cadastro)
-- Produção API Auth: [https://urbeat.com.br/api/auth/register/seller](https://urbeat.com.br/api/auth/register/seller)
+Na ocasião do deploy:
+
+- A API foi recriada no par `backend` (`urbeat-backend`) e `backend-replica-2`
+  (`urbeat-backend-2`), com a última versão do `AuthService` e as strings do `.env`.
+- O frontend foi recompilado pelo serviço `frontend` (`urbeat-frontend-build`) e os assets do
+  Angular ficaram em `/opt/urbeat/frontend-dist`, servidos pelo nginx do host.
+
+**Rotas ativas (homologação):**
+- Frontend: [https://urbeat.com.br/cadastro](https://urbeat.com.br/cadastro)
+- API Auth: [https://api.urbeat.com.br/api/auth/register/seller](https://api.urbeat.com.br/api/auth/register/seller)
 
 ## 4. Uso seguro dos scripts de deploy (hardening)
 
@@ -70,7 +87,7 @@ Os scripts de deploy validam a origem antes de empacotar ou enviar qualquer arqu
 - Cada deploy gera um `deployment-manifest.json` com `commit`, `branch`, `dirty`, `generatedAtUtc`, `projectRoot` e os SHA256 dos arquivos enviados. O manifesto **não** contém conteúdo de arquivos nem segredos, e é enviado junto ao deploy (`/opt/urbeat/deployment-manifest.json` no OCI; raiz do deploy interno).
 - `scripts/deploy-internal.ps1` **não** faz `git commit` nem `git push`; o Git não é alterado pelo deploy.
 
-Exemplos (produção, exigindo um commit específico):
+Exemplos (OCI, exigindo um commit específico):
 
 ```powershell
 scripts/criarDeployOracleCloud/deploy-all.ps1 -Step application -ExpectedCommit <sha>
@@ -92,4 +109,3 @@ Valide as invariantes antes de qualquer deploy:
 scripts/criarDeployOracleCloud/validate-pipeline.ps1
 Invoke-Pester scripts/criarDeployOracleCloud/tests
 ```
-

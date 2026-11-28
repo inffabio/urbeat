@@ -110,7 +110,9 @@
         "Parâmetros do sistema",
         "Manutenção e importações",
         "Conteúdo da landing page",
-        "Outbox"
+        "Outbox",
+        "Contas administrativas",
+        "Lojas e contexto"
       ]
     },
     {
@@ -118,7 +120,8 @@
       "name": "Webhooks",
       "subfolders": [
         "Mercado Pago",
-        "Asaas"
+        "Asaas",
+        "WhatsApp"
       ]
     },
     {
@@ -813,6 +816,142 @@
     "GET /api/orders/store/sales": {
       "feature": "08",
       "subfolder": "Pedidos da loja"
+    },
+    "GET /api/address-lookup/streets": {
+      "feature": "14",
+      "subfolder": "Consulta de CEP"
+    },
+    "GET /api/admin/administrators": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/admin/administrators": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "PUT /api/admin/administrators/{id}/email": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/admin/administrators/{id}/invitation/resend": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "DELETE /api/admin/administrators/{id}/invitation": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/admin/administrators/{id}/password-reset": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/admin/administrators/{id}/block": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/admin/administrators/{id}/unblock": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "DELETE /api/admin/administrators/{id}": {
+      "feature": "12",
+      "subfolder": "Contas administrativas"
+    },
+    "POST /api/auth/admin-account/invitation/validate": {
+      "feature": "01",
+      "subfolder": "Confirmação e recuperação"
+    },
+    "POST /api/auth/admin-account/invitation/accept": {
+      "feature": "01",
+      "subfolder": "Confirmação e recuperação"
+    },
+    "POST /api/auth/admin-account/password-reset/validate": {
+      "feature": "01",
+      "subfolder": "Confirmação e recuperação"
+    },
+    "POST /api/auth/admin-account/password-reset/confirm": {
+      "feature": "01",
+      "subfolder": "Confirmação e recuperação"
+    },
+    "GET /api/admin/cloudinary/orphan-images": {
+      "feature": "12",
+      "subfolder": "Manutenção e importações"
+    },
+    "POST /api/admin/cloudinary/orphan-images/cleanup": {
+      "feature": "12",
+      "subfolder": "Manutenção e importações"
+    },
+    "GET /api/admin/system-parameters/business": {
+      "feature": "12",
+      "subfolder": "Parâmetros do sistema"
+    },
+    "GET /api/admin/system-parameters/business/{key}": {
+      "feature": "12",
+      "subfolder": "Parâmetros do sistema"
+    },
+    "PUT /api/admin/system-parameters/business/{key}": {
+      "feature": "12",
+      "subfolder": "Parâmetros do sistema"
+    },
+    "GET /api/admin/operations/outbox": {
+      "feature": "12",
+      "subfolder": "Outbox"
+    },
+    "GET /api/admin/plans/{planId}/gateway-configuration": {
+      "feature": "12",
+      "subfolder": "Painel e planos"
+    },
+    "PUT /api/admin/plans/{planId}/gateway-configuration": {
+      "feature": "12",
+      "subfolder": "Painel e planos"
+    },
+    "GET /api/admin/stores": {
+      "feature": "12",
+      "subfolder": "Lojas e contexto"
+    },
+    "POST /api/admin/stores/{storeId}/access-context": {
+      "feature": "12",
+      "subfolder": "Lojas e contexto"
+    },
+    "GET /api/admin/stores/{storeId}/access-context": {
+      "feature": "12",
+      "subfolder": "Lojas e contexto"
+    },
+    "DELETE /api/admin/stores/{storeId}/access-context": {
+      "feature": "12",
+      "subfolder": "Lojas e contexto"
+    },
+    "POST /api/admin/whatsapp/profile-picture": {
+      "feature": "12",
+      "subfolder": "Manutenção e importações"
+    },
+    "POST /api/auth/role-promotion/confirm": {
+      "feature": "01",
+      "subfolder": "Confirmação e recuperação"
+    },
+    "POST /api/auth/change-password": {
+      "feature": "01",
+      "subfolder": "Sessão"
+    },
+    "POST /api/orders/{orderId}/cancel": {
+      "feature": "08",
+      "subfolder": "Pedidos da loja"
+    },
+    "GET /api/public/plans": {
+      "feature": "05",
+      "subfolder": "Assinatura"
+    },
+    "DELETE /api/stores/{storeId}": {
+      "feature": "04",
+      "subfolder": "Onboarding e perfil"
+    },
+    "GET /api/webhooks/whatsapp": {
+      "feature": "13",
+      "subfolder": "WhatsApp"
+    },
+    "POST /api/webhooks/whatsapp": {
+      "feature": "13",
+      "subfolder": "WhatsApp"
     }
   }
 }

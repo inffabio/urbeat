@@ -53,6 +53,7 @@ function Get-ExpectedPathVariable([string]$param, [string]$path) {
         }
         'id' {
             if ($path.StartsWith('/api/LandingPageContent')) { return 'landingContentId' }
+            if ($path.StartsWith('/api/admin/administrators')) { return 'administratorId' }
             return 'outboxEventId'
         }
         'token' {
@@ -65,8 +66,8 @@ function Get-ExpectedPathVariable([string]$param, [string]$path) {
 }
 
 $expectedFeatureCounts = @{
-    '01' = 16; '02' = 9; '03' = 10; '04' = 25; '05' = 6; '06' = 8; '07' = 19;
-    '08' = 24; '09' = 6; '10' = 3; '11' = 17; '12' = 25; '13' = 2; '14' = 1
+    '01' = 22; '02' = 9; '03' = 10; '04' = 26; '05' = 7; '06' = 8; '07' = 19;
+    '08' = 25; '09' = 6; '10' = 3; '11' = 17; '12' = 47; '13' = 4; '14' = 2
 }
 
 $allowlistPosts = @(
@@ -136,7 +137,28 @@ $destructiveNames = @(
     'POST /api/admin/system-parameters/reload',
     'DELETE /api/LandingPageContent/{id}',
     'POST /api/webhooks/mercadopago',
-    'POST /api/webhooks/asaas'
+    'POST /api/webhooks/asaas',
+    'POST /api/admin/administrators',
+    'PUT /api/admin/administrators/{id}/email',
+    'POST /api/admin/administrators/{id}/invitation/resend',
+    'DELETE /api/admin/administrators/{id}/invitation',
+    'POST /api/admin/administrators/{id}/password-reset',
+    'POST /api/admin/administrators/{id}/block',
+    'POST /api/admin/administrators/{id}/unblock',
+    'DELETE /api/admin/administrators/{id}',
+    'POST /api/auth/admin-account/invitation/accept',
+    'POST /api/auth/admin-account/password-reset/confirm',
+    'POST /api/admin/cloudinary/orphan-images/cleanup',
+    'PUT /api/admin/system-parameters/business/{key}',
+    'PUT /api/admin/plans/{planId}/gateway-configuration',
+    'POST /api/admin/stores/{storeId}/access-context',
+    'DELETE /api/admin/stores/{storeId}/access-context',
+    'POST /api/admin/whatsapp/profile-picture',
+    'POST /api/auth/role-promotion/confirm',
+    'POST /api/auth/change-password',
+    'POST /api/orders/{orderId}/cancel',
+    'DELETE /api/stores/{storeId}',
+    'POST /api/webhooks/whatsapp'
 )
 
 function Get-AuthKind {
@@ -145,6 +167,9 @@ function Get-AuthKind {
     if ($Block -match 'AdminOnly') { return 'AdminOnly' }
     if ($Block -match 'SellerOnly') { return 'SellerOnly' }
     if ($Block -match 'CustomerOnly') { return 'CustomerOnly' }
+    # StoreAccess sem contexto delegado exige papel Seller; com contexto delegado o
+    # ator e Admin. A colecao usa o bearer de seller e nao exercita a delegacao.
+    if ($Block -match 'AuthorizationPolicies\s*\.\s*StoreAccess\b') { return 'StoreAccess' }
     if ($Block -match 'Roles\s*=\s*"Seller"') { return 'Role:Seller' }
     if ($Block -match '\[Authorize\b') { return 'authenticated' }
     return $Fallback
@@ -280,6 +305,7 @@ function Get-AuthLabel([string]$kind) {
         'AdminOnly' { return 'adminToken' }
         'SellerOnly' { return 'sellerToken' }
         'CustomerOnly' { return 'customerToken' }
+        'StoreAccess' { return 'sellerToken' }
         'Role:Seller' { return 'sellerToken' }
         'authenticated' { return 'customerToken' }
         default { return 'No Auth' }
@@ -300,8 +326,8 @@ $controllersCount = @(Get-ChildItem -LiteralPath $ControllersPath -Filter *Contr
 $actionNames = @($actions | ForEach-Object { $_.Name })
 $duplicateActions = @($actions | Group-Object Name | Where-Object Count -gt 1)
 
-if ($controllersCount -ne 32) { Fail "controllers esperados=32 encontrados=$controllersCount" }
-if ($actions.Count -ne 171) { Fail "actions esperadas=171 encontradas=$($actions.Count)" }
+if ($controllersCount -ne 40) { Fail "controllers esperados=40 encontrados=$controllersCount" }
+if ($actions.Count -ne 205) { Fail "actions esperadas=205 encontradas=$($actions.Count)" }
 if ($duplicateActions.Count -gt 0) {
     foreach ($g in $duplicateActions) { Fail "duplicate controller action: $($g.Name)" }
 }
@@ -326,10 +352,10 @@ if (-not (Test-Path -LiteralPath $FeatureMapPath)) {
         $featureById[$f.id] = $f
         $subfolderTotal += @($f.subfolders).Count
     }
-    if ($subfolderTotal -ne 43) { Fail "subpastas esperadas=43 encontradas=$subfolderTotal" }
+    if ($subfolderTotal -ne 46) { Fail "subpastas esperadas=46 encontradas=$subfolderTotal" }
 
     $endpoints = @($map.endpoints.PSObject.Properties)
-    if ($endpoints.Count -ne 171) { Fail "endpoints no mapa esperados=171 encontrados=$($endpoints.Count)" }
+    if ($endpoints.Count -ne 205) { Fail "endpoints no mapa esperados=205 encontrados=$($endpoints.Count)" }
 
     $mapNames = @($endpoints | ForEach-Object { $_.Name })
     foreach ($name in $actionNames) { if (-not ($mapNames -contains $name)) { Fail "missing endpoint: $name" } }
@@ -596,7 +622,7 @@ if (-not $MapOnly) {
                         $parsed = $null
                     }
                     if ($null -ne $parsed) {
-                        $dtoName = $a.BodyType
+                        $dtoName = ([string]$a.BodyType).TrimEnd('?')
                         $props = @()
                         if ($dtoMap.ContainsKey($dtoName)) { $props = @($dtoMap[$dtoName]) }
                         if ($dtoName -eq 'ReorderStoreCategoriesRequestDto') {
@@ -653,10 +679,10 @@ if ($PSBoundParameters.ContainsKey('Feature') -and -not [string]::IsNullOrWhiteS
 }
 
 if ($script:failures.Count -eq 0) {
-    Write-Host ("OK controllers={0} actions={1} features=14 subfolders=43 endpoints=170" -f $controllersCount, $actions.Count)
-    Write-Host ("OK auth anonymous={0} SellerOnly={1} CustomerOnly={2} AdminOnly={3} Role:Seller={4} authenticated={5}" -f `
+    Write-Host ("OK controllers={0} actions={1} features=14 subfolders=46 endpoints=205" -f $controllersCount, $actions.Count)
+    Write-Host ("OK auth anonymous={0} SellerOnly={1} CustomerOnly={2} AdminOnly={3} StoreAccess={4} Role:Seller={5} authenticated={6}" -f `
         [int]$authCounts['anonymous'], [int]$authCounts['SellerOnly'], [int]$authCounts['CustomerOnly'], [int]$authCounts['AdminOnly'], `
-        [int]$authCounts['Role:Seller'], [int]$authCounts['authenticated'])
+        [int]$authCounts['StoreAccess'], [int]$authCounts['Role:Seller'], [int]$authCounts['authenticated'])
     Write-Host ("OK class read={0} write={1} destructive={2} webhook={3} guard={4}" -f `
         $classCounts['read'], $classCounts['write'], $classCounts['destructive'], $classCounts['webhook'], $destructiveNames.Count)
     if ($null -ne $collection) {

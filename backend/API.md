@@ -22,17 +22,25 @@ Autenticação via JWT Bearer Token no header `Authorization: Bearer <token>`.
 - [Notificações do Cliente](#12-notificacoes-do-cliente)
 - [Vendedor (Seller)](#13-vendedor)
 - [Notificações do Vendedor](#14-notificacoes-do-vendedor)
-- [Busca de CEP (Address Lookup)](#15-busca-de-cep)
+- [Busca de CEP e Logradouros (Address Lookup)](#15-busca-de-cep-e-logradouros)
 - [Lojas Públicas (Public Stores)](#16-lojas-publicas)
 - [Catálogo Público (Public Catalog)](#17-catalogo-publico)
 - [Avaliações (Reviews)](#18-avaliacoes)
 - [Assinaturas (Subscriptions)](#19-assinaturas)
+- [Entregas (Motoboys e Rotas)](#20-entregas-motoboys-e-rotas)
+- [Adicionais (Vendedor)](#21-adicionais-vendedor)
+- [Impressão (Vendedor e Agente)](#22-impressao-vendedor-e-agente)
+- [Bairros e Cidades](#23-bairros-e-cidades)
+- [Landing Page (Conteúdo)](#24-landing-page-conteudo)
+- [Operações e Manutenção (Admin)](#25-operacoes-e-manutencao-admin)
 
 ---
 
 ## 1. Autenticação
 
-Todas as rotas públicas (`AllowAnonymous`). Usadas para registro e login de usuários.
+As rotas de registro, login e recuperação de senha são públicas (`AllowAnonymous`). Duas rotas
+exigem autenticação: `POST /api/auth/change-password` (`[Authorize]`) e a recuperação
+break-glass do administrador, que exige o header de chave externa.
 
 ### Identidade única, senhas por papel
 
@@ -76,12 +84,19 @@ papel a uma conta existente sem Bearer token.
   "emailConfirmationPending": true,
   "emailChangeChallenge": null,
   "roleAddedToExistingAccount": false,
+  "rolePromotionPending": false,
   "message": "Cadastro realizado. Verifique seu e-mail para ativar sua conta."
 }
 ```
 
 Quando o papel é adicionado a uma conta existente, `roleAddedToExistingAccount` é `true` e a
 mensagem informa que a senha do outro papel foi preservada.
+
+Quando a conta já existe mas ainda não provou a posse dela, a resposta é `201` com
+`rolePromotionPending = true`, `userId = null` e a mensagem "Se este e-mail já pertence a uma
+conta urbeat, enviamos um link para confirmar o novo acesso de cliente." — o mesmo corpo para
+e-mail inexistente e para e-mail de terceiros, o que evita enumeração.
+`document` já cadastrado retorna `409` (ver `## Códigos de Erro Comuns`).
 
 ### POST `/api/auth/register/seller`
 Registrar novo vendedor (lojista), ou adicionar o acesso Seller a uma conta existente. Após
@@ -100,6 +115,29 @@ registrar, deve criar a loja via `POST /api/stores`.
 
 **Response 201:** igual ao de customer, com `roleAddedToExistingAccount` indicando promoção.
 
+### POST `/api/auth/role-promotion/confirm`
+Fecha a promoção de papel pendente (ver `rolePromotionPending` no registro). Recebe o token do
+e-mail; **não** altera a senha do papel que já existia.
+
+**Request:**
+```json
+{ "token": "CfDJ8N2..." }
+```
+
+**Response 200:**
+```json
+{
+  "succeeded": true,
+  "alreadyApplied": false,
+  "role": "Seller",
+  "emailConfirmationPending": false,
+  "message": "Acesso de lojista confirmado. Sua senha atual não foi alterada."
+}
+```
+
+`400` com mensagem genérica cobre token expirado, reutilizado, de finalidade errada ou
+desconhecido — indistinguíveis de propósito.
+
 ### POST `/api/auth/login/customer`
 Login como cliente. Valida **somente** a credencial Customer e emite um JWT com apenas a role
 `Customer`, mesmo que o e-mail também tenha acesso Seller.
@@ -112,15 +150,16 @@ Login como cliente. Valida **somente** a credencial Customer e emite um JWT com 
 }
 ```
 
-**Response 200:**
+**Response 200:** `AuthTokenResponseDto` — o refresh token **não** vai no corpo.
 ```json
 {
   "accessToken": "eyJhbGciOiJIUzI1NiIs...",
-  "expiresAtUtc": "2026-05-28T12:00:00Z",
-  "refreshToken": "dGhpcyBpcyBhIHJlZnJl...",
-  "refreshTokenExpiresAtUtc": "2026-06-27T12:00:00Z"
+  "expiresAtUtc": "2026-05-28T12:00:00Z"
 }
 ```
+
+O refresh token (7 dias, rotativo) vai em cookie `Set-Cookie: urbeat.refresh_token=...;
+HttpOnly; Secure; SameSite=Strict; Path=/`. O frontend não deve lê-lo nem guardá-lo.
 
 ### POST `/api/auth/login/seller`
 Login como vendedor. Valida **somente** a credencial Seller e emite um JWT com apenas a role
@@ -138,6 +177,20 @@ Gera token genérico (sempre como Customer). Mesmo formato.
 Renova o token usando refresh token enviado via cookie `urbeat.refresh_token`.
 
 **Response 200:** `AuthTokenResponseDto`
+
+### POST `/api/auth/logout`
+Revoga o refresh token do cookie e o apaga (`ClearRefreshCookie`). Não exige Bearer.
+
+**Response 204** sem corpo.
+
+### POST `/api/auth/email/confirm/{code}`
+Confirma e-mail pelo código curto do link. `404` quando o usuário não existe, `400` quando o
+código é inválido/expirado.
+
+**Response 200:**
+```json
+{ "Succeeded": true, "AlreadyConfirmed": false }
+```
 
 ### POST `/api/auth/email/confirm`
 Confirma e-mail com token recebido por e-mail.
@@ -173,10 +226,14 @@ Reenvia e-mail de confirmação.
 ```json
 {
   "succeeded": true,
-  "alreadyConfirmed": false,
-  "message": "E-mail de confirmação reenviado."
+  "resendAvailableAtUtc": "2026-05-28T12:05:00Z",
+  "message": "Se o e-mail estiver cadastrado, um link de confirmação foi enviado."
 }
 ```
+
+A resposta é genérica de propósito: `alreadyConfirmed` nunca é exposto, para não permitir
+enumeração de contas. `resendAvailableAtUtc` indica quando um novo reenvio será aceito
+(cooldown).
 
 ### POST `/api/auth/forgot-password`
 Solicita recuperação de senha para um contexto específico. `role` deve ser `Customer` ou
@@ -236,14 +293,46 @@ contexto (um token Seller não altera Customer).
 { "message": "Senha alterada com sucesso." }
 ```
 
+### POST `/api/auth/update-email`
+Aplica a troca de e-mail a partir de `emailChangeChallenge` (o que o registro devolve quando o
+novo e-mail já está em uso). Público.
+
+**Request:**
+```json
+{ "newEmail": "novo@email.com", "emailChangeChallenge": "..." }
+```
+
+**Response 200:** `{ "message": "E-mail atualizado. Um novo link de confirmação foi enviado." }`
+
+### POST `/api/auth/admin/recover-password`
+Break-glass para o administrador semeado. Desligado por padrão (`AdminRecovery__Enabled`) e
+disponível apenas quando configurado — caso contrário a rota responde `404`, como se não
+existisse.
+
+A chave vai **exclusivamente** no header `X-Admin-Recovery-Key` (header duplicado é rejeitado,
+não escolhido). É one-shot: um uso bem-sucedido queima a chave.
+
+| Status | Situação |
+|---|---|
+| `204` | senha do administrador redefinida |
+| `400` | corpo inválido ou senha rejeitada |
+| `401` | header ausente, duplicado ou chave inválida |
+| `403` | conta administrativa não autorizada para recuperação |
+| `404` | recurso desligado ou não configurado |
+| `409` | `{ "message": "Esta chave de recuperação já foi utilizada." }` |
+| `429` | rate limit `admin-recovery` |
+
 ---
 
 ## 2. Lojas (Vendedor)
 
-Todas as rotas exigem `[SellerOnly]`. O vendedor precisa estar autenticado.
+A classe exige a policy `StoreAccess` (Seller **ou** Admin com o header `X-Admin-Store-Context`).
+Exceções: `GET /api/stores/cuisine-types` é `AllowAnonymous`, e as escritas estruturais exigem
+`SellerOnly` — `POST /api/stores`, `DELETE /{storeId}`, `PATCH /{storeId}/status` e
+`POST /delivery-neighborhoods`.
 
 ### GET `/api/stores/cuisine-types`
-Lista tipos de culinária ativos.
+Lista tipos de culinária ativos. Público.
 
 **Response 200:**
 ```json
@@ -257,44 +346,70 @@ Lista tipos de culinária ativos.
 ### POST `/api/stores`
 Cria a loja para o vendedor autenticado.
 
-**Request:**
+**Request:** `CreateStoreRequestDto`
 ```json
 {
   "name": "Burguer do Rafa",
   "slug": "burguer-do-rafa",
   "phoneNumber": "(11) 99999-0001",
-  "description": "Hambúrgueres artesanais",
+  "document": "12345678000199",
+  "pixKey": "rafa@pix.com",
+  "websiteUrl": "https://burguerdorefa.com.br",
   "cuisineType": "Lanches",
   "bannerUrl": "https://images.com/banner.jpg",
   "logoUrl": "https://images.com/logo.jpg",
-  "tawkToPropertyId": "abc123"
+  "supportsDelivery": true,
+  "supportsPickup": false,
+  "initialMinute": 660,
+  "finalMinute": 1380,
+  "maxDeliveryRadiusKm": 8
 }
 ```
 
-**Response 201:**
+`name`, `slug`, `phoneNumber` e `cuisineType` são obrigatórios; o resto é opcional.
+
+`slug` é **canônico e explícito** — validado por `CreateStoreRequestDtoValidator` com
+`^[a-z0-9]+(?:-[a-z0-9]+)*$`, 3 a 120 caracteres. Ele é o identificador público da loja
+(`https://www.urbeat.com.br/{slug}`) e **não** é derivado do `name`; alterar o `name` não o
+recalcula.
+
+**Response 201:** `StoreResponseDto`
 ```json
 {
   "id": "guid...",
   "ownerUserId": "guid...",
   "name": "Burguer do Rafa",
   "slug": "burguer-do-rafa",
-  "storePath": "burguer_do_rafa",
   "phoneNumber": "(11) 99999-0001",
-  "description": "Hambúrgueres artesanais",
+  "document": "12345678000199",
+  "pixKey": "rafa@pix.com",
+  "websiteUrl": "https://burguerdorefa.com.br",
   "cuisineType": "Lanches",
   "bannerUrl": "https://images.com/banner.jpg",
   "logoUrl": "https://images.com/logo.jpg",
-  "tawkToPropertyId": "abc123",
   "isOpen": false,
+  "isPublished": false,
+  "isOpenNow": false,
+  "nextStatusChangeAt": null,
   "isSubscriptionBlocked": false,
+  "supportsDelivery": true,
+  "supportsPickup": false,
+  "initialMinute": 660,
+  "finalMinute": 1380,
   "deliveryFee": 0,
   "minimumOrderValue": 0,
+  "freeShippingThreshold": null,
+  "freeShippingToday": false,
+  "deliveryAreas": [],
   "averageRating": 0,
-  "totalReviews": 0
+  "totalReviews": 0,
+  "maxDeliveryRadiusKm": 8,
+  "lastImportedRadiusKm": null
 }
 ```
 
-> `storePath` é gerado automaticamente a partir do `name`: lowercase, replaces espaços por `_`, remove acentos. Ex: `"Burguer do Rafa"` → `"burguer_do_rafa"`. Usado na URL pública: `https://www.urbeat.com.br/{storePath}`
+`deliveryAreas[]` é uma lista de `StoreDeliveryAreaDto`:
+`{ id, neighborhood, neighborhoodId, deliveryFee, isActive, notes, distanceKm, distanceMethod }`.
 
 ### GET `/api/stores/my-store`
 Retorna a loja do vendedor autenticado.
@@ -302,9 +417,9 @@ Retorna a loja do vendedor autenticado.
 **Response 200:** `StoreResponseDto` (exemplo acima)
 
 ### PUT `/api/stores/{storeId}`
-Atualiza dados da loja. Se o `name` for alterado, o `storePath` é recalculado automaticamente.
+Atualiza dados da loja. O `slug` só muda se for enviado explicitamente.
 
-**Request:** mesmos campos de criação
+**Request:** mesmos campos de criação (`UpdateStoreRequestDto`)
 **Response 200:** `StoreResponseDto`
 
 ### GET `/api/stores/{storeId}/address`
@@ -335,26 +450,44 @@ Cria ou atualiza endereço da loja.
 ### GET `/api/stores/{storeId}/business-hours`
 Obtém horários de funcionamento.
 
-**Response 200:**
+**Response 200:** `StoreBusinessHoursResponseDto`
 ```json
 {
   "storeId": "guid...",
   "items": [
-    { "dayOfWeek": 0, "opensAt": "11:00", "closesAt": "23:00" },
-    { "dayOfWeek": 1, "opensAt": "11:00", "closesAt": "23:00" }
+    {
+      "dayOfWeek": 0,
+      "isOpen": true,
+      "shifts": [
+        { "id": null, "startTime": "11:00", "endTime": "15:00" },
+        { "id": null, "startTime": "18:00", "endTime": "23:00" }
+      ]
+    },
+    { "dayOfWeek": 1, "isOpen": false, "shifts": [] }
   ]
 }
 ```
 
-### PUT `/api/stores/{storeId}/business-hours`
-Cria ou atualiza horários.
+`dayOfWeek` segue `System.DayOfWeek` (0 = domingo). Cada dia tem um ou mais turnos; `isOpen:
+false` com `shifts: []` significa fechado. `id` vem nulo em turnos novos e é preservado nos
+turnos existentes.
 
-**Request:**
+### PUT `/api/stores/{storeId}/business-hours`
+Cria ou substitui os horários.
+
+**Request:** mesmo shape (`UpsertStoreBusinessHoursRequestDto`)
 ```json
 {
   "items": [
-    { "dayOfWeek": 0, "opensAt": "11:00", "closesAt": "23:00" },
-    { "dayOfWeek": 1, "opensAt": "11:00", "closesAt": "23:00" }
+    {
+      "dayOfWeek": 0,
+      "isOpen": true,
+      "shifts": [
+        { "id": null, "startTime": "11:00", "endTime": "15:00" },
+        { "id": null, "startTime": "18:00", "endTime": "23:00" }
+      ]
+    },
+    { "dayOfWeek": 1, "isOpen": false, "shifts": [] }
   ]
 }
 ```
@@ -370,19 +503,29 @@ Altera status aberto/fechado.
 **Response 200:** `StoreResponseDto`
 
 ### PATCH `/api/stores/{storeId}/delivery-config`
-Atualiza taxa de entrega e valor mínimo do pedido.
+Atualiza taxa de entrega, valor mínimo, frete grátis, raio e bairros atendidos.
 
-**Request:**
+**Request:** `UpdateStoreDeliveryConfigRequestDto`
 ```json
 {
   "deliveryFee": 5.90,
-  "minimumOrderValue": 15.00
+  "minimumOrderValue": 15.00,
+  "freeShippingThreshold": 40.00,
+  "freeShippingToday": false,
+  "maxDeliveryRadiusKm": 8,
+  "deliveryAreas": null
 }
 ```
+
+`deliveryAreas` nulo mantém os bairros atuais; uma lista substitui o conjunto. Quando a operação
+altera bairros, o endpoint publica o evento SignalR `DeliveryAreaUpdated` para o hub de
+notificações do cliente.
+
 **Response 200:** `StoreResponseDto`
 
 ### GET `/api/stores/{storeId}/payment-gateway`
-Obtém a configuração do gateway de pagamento da loja (Mercado Pago).
+Obtém a configuração do gateway de pagamento da loja. Retorna **`404`** quando a loja ainda não
+tem essa configuração — não há defaults implícitos.
 
 **Response 200:**
 ```json
@@ -432,15 +575,75 @@ Cria ou atualiza a configuração do gateway de pagamento da loja.
 **Status:** `200` | `400` | `403` | `404`
 
 ### DELETE `/api/stores/{storeId}/payment-gateway`
-Remove a configuração do gateway de pagamento da loja.
+Remove a configuração do gateway de pagamento da loja. `404` se não existir; `204` quando apaga.
+
+### DELETE `/api/stores/{storeId}`
+Exclui a loja. Exige `SellerOnly`.
 
 **Response:** 204 No Content
+
+### GET `/api/stores/{storeId}/cuisine-types`
+Lista os tipos de culinária vinculados à loja.
+
+### POST `/api/stores/{storeId}/cuisine-types`
+Vincula um tipo de culinária à loja. **Response 201.**
+
+### DELETE `/api/stores/{storeId}/cuisine-types/{cuisineTypeId}`
+Remove o vínculo. **Response 204.**
+
+### GET `/api/stores/delivery-times?storeId=`
+Lista as faixas de tempo de entrega ativas da loja (`DeliveryTimeResponseDto[]`).
+
+### POST `/api/stores/delivery-times`
+Cria uma faixa.
+
+**Request:** `CreateDeliveryTimeRequestDto`
+```json
+{ "storeId": "guid...", "minTimeMinutes": 30, "maxTimeMinutes": 45 }
+```
+`400` para faixa inválida, `404` loja inexistente, `409` faixa duplicada. **Response 201:**
+`DeliveryTimeResponseDto`.
+
+### GET `/api/stores/delivery-neighborhoods?city=`
+Lista bairros de entrega ativos da cidade.
+
+### GET `/api/stores/delivery-neighborhoods-by-store?storeId=&radiusKm=`
+Lista os bairros cobertos pela loja, opcionalmente filtrados por raio (km). `radiusKm` precisa
+ser finito e maior que zero.
+
+### POST `/api/stores/delivery-neighborhoods`
+Cadastra um bairro para a loja do vendedor autenticado. Exige `SellerOnly`.
+
+**Request:** `CreateDeliveryNeighborhoodRequestDto`
+```json
+{ "neighborhood": "Pinheiros", "city": "São Paulo" }
+```
+`400` quando a loja não tem cidade no endereço; `409` quando já existe bairro com esse nome na
+cidade; `404` loja inexistente. **Response 201:** `DeliveryNeighborhoodResponseDto`.
+
+### POST `/api/stores/upload-image?type=`
+Upload de imagem da loja (multipart/form-data, campo `file`, limite de 50 MB — igual ao
+`client_max_body_size` do Nginx). `type` aceita `store-media` (padrão) e os demais tipos de
+mídia suportados; valor explícito em branco é rejeitado.
+
+**Response 200:** `{ ...StoreResponseDto }`
+
+### GET `/api/stores/{storeId}/publish/summary`
+Resumo dos requisitos de publicação da loja. Exige `StoreAccess`.
+
+**Response 200:** `StorePublishSummaryDto`
+
+### POST `/api/stores/{storeId}/publish`
+Publica a loja. Exige `StoreAccess` **e** que o serviço confirme `CanPublish`.
+
+`400 { "message": "Store does not meet requirements to be published yet" }` quando a loja ainda
+não cumpre os requisitos. **Response 200** sem corpo em caso de sucesso.
 
 ---
 
 ## 3. Produtos (Vendedor)
 
-Todas as rotas exigem `[SellerOnly]`.
+Todas as rotas exigem a policy `StoreAccess` (Seller ou Admin com `X-Admin-Store-Context`).
 
 ### GET `/api/stores/{storeId}/products`
 Lista produtos da loja (incluindo inativos/indisponíveis).
@@ -456,31 +659,59 @@ Lista produtos da loja (incluindo inativos/indisponíveis).
     "name": "Smash Burguer",
     "description": "Pão brioche, smash de 120g...",
     "price": 28.90,
+    "promotionalPrice": null,
     "imageUrl": "https://placehold.co/400x400",
     "isAvailable": true,
-    "isFeatured": true,
+    "specialClassification": "BestSeller",
     "displayOrder": 1,
-    "createdAtUtc": "2026-05-27T10:00:00Z"
+    "stockEnabled": false,
+    "stockQuantity": 0,
+    "tagPriority": "",
+    "saleMode": "single",
+    "createdAtUtc": "2026-05-27T10:00:00Z",
+    "additionals": [],
+    "choiceOptions": [],
+    "variations": [],
+    "optionGroups": [],
+    "weightConfig": null
   }
 ]
 ```
 
+`specialClassification` é opcional e único — `"Offers"`, `"BestSeller"` ou `"New"` (enum
+serializado como string), ou `null`. Não existe `isFeatured` em produto; `isFeatured` continua
+existindo apenas em **categoria**.
+
 ### POST `/api/stores/{storeId}/products`
 Cria um produto.
 
-**Request:**
+**Request:** `CreateProductRequestDto`
 ```json
 {
   "categoryId": "guid...",
   "name": "Smash Burguer",
   "description": "Pão brioche, smash de 120g...",
   "price": 28.90,
+  "promotionalPrice": null,
   "imageUrl": "https://placehold.co/400x400",
-  "isFeatured": true,
-  "displayOrder": 1
+  "isAvailable": true,
+  "specialClassification": "BestSeller",
+  "displayOrder": 1,
+  "stockEnabled": false,
+  "stockQuantity": 0,
+  "tagPriority": "",
+  "saleMode": "single",
+  "weightConfig": null,
+  "additionals": [],
+  "choiceOptions": [],
+  "variations": [],
+  "optionGroups": []
 }
 ```
 **Response 201:** `ProductResponseDto`
+
+`additionals`/`choiceOptions`/`variations`/`optionGroups` são gravados junto com o produto, e
+`additionalIds` (lista de GUIDs) vincula adicionais já existentes da loja.
 
 ### PUT `/api/stores/{storeId}/products/{productId}`
 Atualiza produto.
@@ -497,7 +728,7 @@ Altera disponibilidade.
 ```
 **Response 200:** `ProductResponseDto`
 
-### DELETE `/api/stores/{storeId}/products/{productId}**
+### DELETE `/api/stores/{storeId}/products/{productId}`
 Exclui produto. **Response:** 204 No Content
 
 ### POST `/api/stores/{storeId}/products/{productId}/images`
@@ -506,11 +737,48 @@ Upload de imagem do produto (multipart/form-data, max 1MB; AVIF, PNG, SVG, WEBP,
 **Request:** `IFormFile` (campo: `file`)
 **Response 200:** `ProductResponseDto`
 
+### GET `/api/stores/{storeId}/products/option-groups`
+Lista os templates de grupos de opções já usados pela loja, para reutilização no editor de produto.
+
+**Response 200:** `IReadOnlyCollection<ProductOptionGroupTemplateDto>`
+
+### POST `/api/stores/{storeId}/products/batch`
+**Substitui o catálogo inteiro da loja.** É destrutivo por definição.
+
+**Request:** `BatchUpsertProductsRequestDto`
+```json
+{
+  "items": [
+    {
+      "id": "guid...",
+      "categoryId": "guid...",
+      "name": "Smash Burguer",
+      "description": "Pão brioche, smash de 120g",
+      "price": 28.90,
+      "imageUrl": "https://res.cloudinary.com/...",
+      "isAvailable": true,
+      "displayOrder": 1,
+      "specialClassification": "BestSeller"
+    }
+  ]
+}
+```
+
+| Regra | Detalhe |
+|---|---|
+| `items` | obrigatório; ausente ou `null` é rejeitado com `400` antes de qualquer escrita |
+| `items: []` | válido e **limpa** o catálogo |
+| `id` | ausente cria produto novo; presente atualiza o existente |
+| `specialClassification` | enviar o valor atual para preservá-lo; `null` remove |
+
+**Response 201:** `IReadOnlyCollection<ProductResponseDto>` · **400** validação · **403** loja de
+outro vendedor · **404** loja inexistente.
+
 ---
 
 ## 4. Categorias (Vendedor)
 
-Todas as rotas exigem `[SellerOnly]`.
+Todas as rotas exigem a policy `StoreAccess` (Seller ou Admin com `X-Admin-Store-Context`).
 
 ### GET `/api/stores/{storeId}/categories`
 Lista categorias da loja.
@@ -556,44 +824,132 @@ Atualiza categoria.
 ```
 **Response 200:** `ProductCategoryResponseDto`
 
-### DELETE `/api/stores/{storeId}/categories/{categoryId}**
-Exclui categoria. **Response:** 204 No Content
+### PUT `/api/stores/{storeId}/categories/reorder`
+Reordena as categorias da loja em lote.
+
+**Request:** `ReorderStoreCategoriesRequestDto` — a lista completa, cada categoria uma única vez,
+com posições consecutivas:
+```json
+[ { "categoryId": "guid-1", "displayOrder": 1 }, { "categoryId": "guid-2", "displayOrder": 2 } ]
+```
+
+`400` para lista vazia ou fora do contrato. **Response 204.**
+
+### DELETE `/api/stores/{storeId}/categories/{categoryId}?reassignCategoryId=`
+Exclui categoria. Quando ela tem produtos, é obrigatório informar `reassignCategoryId` para
+movê-los, senão a resposta é `409 { "detail": "A categoria possui produtos associados." }`.
+
+**Response:** 204 No Content
 
 ---
 
 ## 5. Checkout
 
-### POST `/api/checkout/preview`
-**Pública** (`AllowAnonymous`). Calcula resumo do pedido sem criar no banco.
+O servidor é autoritativo: **nenhum preço vem do cliente**. Os itens são identificados por
+`productId` (mais variação/adicionais/grupos de opção/peso) e o backend recalcula subtotal,
+desconto, taxa de entrega e total.
 
-**Request:**
+### POST `/api/checkout/customer-verification/start`
+**Pública** (`AllowAnonymous`). Inicia a verificação do telefone do cliente por código antes do
+checkout, criando conta e endereço se necessário.
+
+**Request:** `StartCustomerVerificationRequestDto`
+```json
+{
+  "storeId": "guid...",
+  "customer": { "fullName": "João Silva", "email": "joao@email.com", "phoneNumber": "(11) 99999-8888" },
+  "address": {
+    "cep": "01304-001", "street": "Rua Augusta", "number": "1500",
+    "neighborhood": "Consolação", "city": "São Paulo", "state": "SP",
+    "reference": "Próximo ao metrô", "latitude": -23.5505, "longitude": -46.6333
+  }
+}
+```
+
+**Response 200:** `StartCustomerVerificationResponseDto`
+```json
+{
+  "verificationId": "guid...",
+  "expiresAtUtc": "2026-11-27T12:10:00Z",
+  "resendAvailableAtUtc": "2026-11-27T12:01:00Z",
+  "maskedPhone": "(11) *****-8888"
+}
+```
+`400` quando o envio não pode ser feito (mensagem em `error`).
+
+### POST `/api/checkout/customer-verification/confirm`
+**Pública**. Confirma o código e devolve um token de cliente. Também define o cookie de refresh.
+
+**Request:** `ConfirmCustomerVerificationRequestDto`
+```json
+{ "verificationId": "guid...", "code": "123456" }
+```
+
+**Response 200:** `ConfirmCustomerVerificationResponseDto`
+```json
+{
+  "succeeded": true,
+  "errorCode": null,
+  "error": null,
+  "accessToken": "eyJhbGciOiJIUzI1NiIs...",
+  "expiresAtUtc": "2026-11-27T12:15:00Z",
+  "customerAddressId": "guid..."
+}
+```
+Falha de código retorna `400` com o mesmo shape e `succeeded: false`.
+
+### POST `/api/checkout/customer-verification/resend`
+**Pública**. Reenvia o código.
+
+**Request:** `{ "verificationId": "guid..." }`
+
+**Response 200:** `ResendCustomerVerificationResponseDto`
+`{ succeeded, errorCode, error, expiresAtUtc, resendAvailableAtUtc }`; `400` quando o reenvio não
+é permitido (cooldown ou verificação expirada).
+
+### POST `/api/checkout/customer-session`
+**Pública**. Atalho que cria sessão de cliente sem OTP — para clientes já verificados. Mesmo
+`StartCustomerVerificationRequestDto` e a mesma resposta de `customer-verification/confirm`,
+também definindo o cookie de refresh.
+
+### POST `/api/checkout/preview`
+**Pública** (`AllowAnonymous`). Calcula resumo do pedido sem criar nada no banco.
+
+**Request:** `CheckoutRequestDto`
 ```json
 {
   "storeId": "guid...",
   "fulfillmentType": 1,
   "customerAddressId": "guid...",
+  "neighborhoodId": "guid...",
   "paymentMethod": 3,
-  "notes": "Sem cebola, por favor",
+  "expectedTotal": 69.60,
+  "cashWithoutChange": true,
   "items": [
     {
-      "productName": "Smash Burguer",
+      "productId": "guid...",
       "quantity": 2,
-      "unitPrice": 28.90
-    },
-    {
-      "productName": "Coca-Cola Lata",
-      "quantity": 1,
-      "unitPrice": 5.90
+      "notes": "Sem cebola",
+      "variationId": null,
+      "choiceOptionId": null,
+      "weightGrams": null,
+      "additionalIds": ["guid..."],
+      "optionGroups": [ { "groupId": "guid...", "itemIds": ["guid..."] } ]
     }
   ]
 }
 ```
 
-> `fulfillmentType`: 1 = Delivery, 2 = Retirada (PickUp)\
-> `paymentMethod`: 1 = PixOnline, 2 = CardOnline, 3 = CashOnDelivery, 4 = CardOnDelivery\
-> `customerAddressId`: obrigatório apenas para Delivery
+| Campo | Regra |
+|---|---|
+| `fulfillmentType` | `1` = Delivery, `2` = Retirada (PickUp) |
+| `customerAddressId` | obrigatório apenas para Delivery |
+| `neighborhoodId` | bairro canônico escolhido; validado contra as áreas ativas da loja. Ausente → o backend usa o bairro do endereço (compatibilidade) |
+| `paymentMethod` | ver enum `PaymentMethod`; só as formas pay-on-delivery são aceitas em pedido novo |
+| `expectedTotal` | total mostrado no preview que o cliente aceitou. Divergência → `409` |
+| `cashWithoutChange` | obrigatório quando `paymentMethod` é dinheiro, e `null` nas demais. `false` exige `cashChangeForAmount` |
 
-**Response 200:**
+**Response 200:** `CheckoutSummaryResponseDto`
 ```json
 {
   "storeId": "guid...",
@@ -603,24 +959,22 @@ Exclui categoria. **Response:** 204 No Content
   "subtotal": 63.70,
   "deliveryFee": 5.90,
   "minimumOrderValue": 15.00,
+  "freeShippingThreshold": 80.00,
+  "freeShippingApplied": false,
   "total": 69.60,
+  "cashWithoutChange": true,
+  "cashChangeForAmount": null,
   "storeIsOpen": true
 }
 ```
 
 > Para retirada, `deliveryFee` = 0 e `minimumOrderValue` = 0.
 
-**Response 409 (loja fechada):**
-```json
-{ "error": "Store is closed." }
-```
-
 ### POST `/api/checkout/confirm`
-**Autenticado** (`[CustomerOnly]`). Confirma o checkout e cria o pedido.
+**Autenticado** (`[CustomerOnly]`). Confirma o checkout e cria o pedido. **Request:** mesmo
+`CheckoutRequestDto`.
 
-**Request:** mesmo `CheckoutRequestDto`
-
-**Response 201:**
+**Response 201:** `CheckoutConfirmResponseDto`
 ```json
 {
   "orderId": "guid...",
@@ -633,14 +987,43 @@ Exclui categoria. **Response:** 204 No Content
 }
 ```
 
-> `status`: 3 = Received (para CashOnDelivery/CardOnDelivery), 2 = PendingPayment (PixOnline/CardOnline)
+> Todo pedido novo entra sempre como `status: 3` (`Received`). Formas online são recusadas na
+> criação do pedido — só Pix/dinheiro/cartão **na entrega** são aceitos.
+
+### Erros do checkout (preview e confirm)
+
+| Status | Corpo | Situação |
+|---|---|---|
+| `409` | `{ error, total, summary }` | o total mudou depois do preview — mostre `total` e o `summary` atualizados |
+| `404` | `{ error: "Store not found." }` | loja inexistente |
+| `404` | `{ error }` de `PickupStoreAddressMissing` | retirada sem endereço da loja |
+| `404` | `{ error: "Endereço de entrega não informado." }` | entrega sem endereço |
+| `409` | `{ error: "Store is closed." }` | loja fechada |
+| `409` | `{ error: "Store is blocked due to subscription delinquency." }` | assinatura bloqueada |
+| `400` | `{ error: "Ainda nao entregamos no seu bairro." }` | bairro fora da área de entrega |
+| `400` | `{ error }` | itens inválidos (`ItemError`) |
+| `400` | `{ error }` | forma de pagamento não permitida ou troco inválido |
+| `400` | `{ error: "", summary }` | abaixo do valor mínimo — mostre o `summary` |
 
 ---
 
 ## 6. Pedidos
 
+Todas as rotas de loja exigem `StoreAccess` (Seller ou Admin delegado). As rotas de cliente
+exigem `CustomerOnly`. Exceção: `store/customers*` e `store/deliveries` exigem `SellerOnly`.
+
 ### GET `/api/orders/store/report`
-**`[SellerOnly]`** — Relatório simples de pedidos.
+**`StoreAccess`** — Relatório simples de pedidos.
+
+**Query params:** `startDateUtc`, `endDateUtc`
+
+### GET `/api/orders/store/analytics`
+**`StoreAccess`** — Métricas agregadas de pedidos da loja.
+
+**Query params:** `startDateUtc`, `endDateUtc`
+
+### GET `/api/orders/store/sales`
+**`StoreAccess`** — Série de vendas da loja.
 
 **Query params:** `startDateUtc`, `endDateUtc`
 
@@ -653,16 +1036,37 @@ Exclui categoria. **Response:** 204 No Content
 ### GET `/api/orders/my`
 **`[CustomerOnly]`** — Lista pedidos do cliente.
 
-**Response 200:**
+**Response 200:** lista de `OrderSummaryResponseDto`
 ```json
 [
   {
     "id": "guid...",
     "code": "HAP-X7K9M2P1",
     "storeId": "guid...",
+    "customerName": "João Silva",
+    "customerPhoneNumber": "(11) 99999-8888",
+    "fulfillmentType": 1,
     "status": 4,
+    "paymentMethod": 3,
+    "addressSummary": "Rua Augusta, 1500 - Consolação",
+    "itemsSummary": "2x Smash Burguer, 1x Coca-Cola Lata",
+    "subtotal": 63.70,
+    "deliveryFee": 5.90,
     "total": 69.60,
-    "createdAtUtc": "2026-05-27T12:00:00Z"
+    "cashWithoutChange": true,
+    "cashChangeForAmount": null,
+    "cashReceivedAmount": null,
+    "cashChangeAmount": null,
+    "paymentConfirmedAtUtc": "2026-05-27T12:01:00Z",
+    "createdAtUtc": "2026-05-27T12:00:00Z",
+    "deliveryConfirmedAtUtc": null,
+    "sellerCompletedAtUtc": null,
+    "deliveryDriverId": null,
+    "deliveryDriverName": null,
+    "deliveryStartedAtUtc": null,
+    "deliveryPinConfirmedAtUtc": null,
+    "deliveryRouteId": null,
+    "deliveryRouteStatus": null
   }
 ]
 ```
@@ -716,7 +1120,7 @@ Exclui categoria. **Response:** 204 No Content
 > Campos `address*` serão `null` para pedidos de retirada (`fulfillmentType = 2`).
 
 ### GET `/api/orders/store`
-**`[SellerOnly]`** — Lista pedidos da loja (paginado).
+**`StoreAccess`** — Lista pedidos da loja (paginado).
 
 **Query params:** `page`, `pageSize`, `startDateUtc`, `endDateUtc`, `status`
 
@@ -732,32 +1136,77 @@ Exclui categoria. **Response:** 204 No Content
 ```
 
 ### GET `/api/orders/store/{orderId}`
-**`[SellerOnly]`** — Detalhe de um pedido da loja. Response: `OrderDetailsResponseDto`
+**`StoreAccess`** — Detalhe de um pedido da loja. Response: `OrderDetailsResponseDto`
+
+### GET `/api/orders/store/customers`
+**`[SellerOnly]`** — Lista os clientes que já compraram na loja.
+
+### PUT `/api/orders/store/customers/{customerUserId}`
+**`[SellerOnly]`** — Atualiza os dados de contato do cliente no cadastro da loja.
+
+### PATCH `/api/orders/store/customers/{customerUserId}/status`
+**`[SellerOnly]`** — Habilita/bloqueia o cliente na loja.
+
+### GET `/api/orders/store/deliveries`
+**`[SellerOnly]`** — Lista as entregas da loja.
+
+### PUT `/api/orders/store/{orderId}/delivery-driver`
+**`StoreAccess`** — Vincula um entregador da loja a um pedido.
+
+**Request:** `{ "deliveryDriverId": "guid..." }` (`StoreDeliveryDriver.Id`)
+
+### DELETE `/api/orders/store/{orderId}/delivery-driver`
+**`StoreAccess`** — Remove o vínculo do entregador com o pedido.
+
+### POST `/api/orders/store/{orderId}/delivery-link`
+**`StoreAccess`** — Gera o link de acompanhamento de entrega para o cliente.
+
+### POST `/api/orders/{orderId}/cancel`
+**`StoreAccess`** — Cancelamento pelo vendedor. É o **único** caminho para `Cancelled`.
+
+**Request:** `CancelOrderRequestDto`
+```json
+{ "reason": "Produto esgotado" }
+```
+
+O motivo é obrigatório, de 5 a 500 caracteres. Só pedidos em `Received` (3) ou `Preparing` (4)
+podem ser cancelados; fora disso, `409`. **Response 200:** `OrderDetailsResponseDto`.
 
 ### PATCH `/api/orders/{orderId}/status`
-**`[SellerOnly]`** — Atualiza status do pedido.
+**`StoreAccess`** — Atualiza status do pedido. Não aceita `Cancelled` — use
+`POST /api/orders/{orderId}/cancel`.
 
-**Request:**
+**Request:** `UpdateOrderStatusRequestDto`
 ```json
 {
   "newStatus": 4,
-  "notes": "Iniciando preparo"
+  "notes": "Iniciando preparo",
+  "deliveryDriverId": null
 }
 ```
+
+`deliveryDriverId` é obrigatório quando `newStatus` é `OnDelivery` (6) e ignorado nos demais
+casos.
 
 **Transições válidas:**
 | Status Atual | Próximos Status |
 |---|---|
-| Created (1) | Received, Cancelled |
-| PendingPayment (2) | Received, Cancelled |
-| Received (3) | Preparing, Cancelled |
-| Preparing (4) | Ready, Cancelled |
-| Ready (5) | OnDelivery, Delivered, Cancelled |
-| OnDelivery (6) | Delivered, Cancelled |
+| Created (1) | Received |
+| PendingPayment (2) | Received |
+| Received (3) | Preparing |
+| Preparing (4) | Ready |
+| Ready (5) | OnDelivery, Delivered |
+| OnDelivery (6) | Delivered |
 | Delivered (7) | — |
 | Cancelled (8) | — |
 
 **Response 200:** `OrderDetailsResponseDto`
+
+### POST `/api/orders/{orderId}/delivery-confirmation`
+**`[CustomerOnly]`** — Cliente confirma o recebimento da entrega (PIN).
+
+### POST `/api/orders/{orderId}/complete`
+**`StoreAccess`** — Vendedor conclui o pedido.
 
 ---
 
@@ -788,13 +1237,27 @@ Inicia pagamento no gateway (Mercado Pago). Válido apenas para pedidos com stat
   "amount": 69.60,
   "createdAtUtc": "2026-05-27T12:00:00Z",
   "updatedAtUtc": null,
+  "expiresAtUtc": "2026-05-27T12:30:00Z",
   "history": []
 }
 ```
 
 > `status: 1` = Pending\
 > `gateway: 1` = MercadoPago\
-> Retorna `400` para métodos sem checkout online (CashOnDelivery, CardOnDelivery). Retorna `409` se o pedido não estiver em `PendingPayment`.
+> `expiresAtUtc` só vem preenchido no Pix mock (`PaymentGateway:Mock`): é o prazo do pagamento
+> pendente. No Mercado Pago real o campo é `null`.
+
+**Erros:**
+
+| Situação | Status | Body |
+|---|---|---|
+| Pedido não encontrado para o cliente | 404 | — |
+| Método sem checkout online | 400 | `{ "error": "Payment method does not require online checkout." }` |
+| Pedido fora de `PendingPayment` | 409 | `{ "error": "Order is not in pending payment state." }` |
+
+Só `PixOnline` (1) e `CardOnline` (2) têm estratégia de gateway. Os cinco métodos de pagamento na
+entrega (`CashOnDelivery`, `CardOnDelivery`, `PixOnDelivery`, `DebitOnDelivery`,
+`CreditOnDelivery`) caem no `400` acima.
 
 ### GET `/api/payments/order/{orderId}`
 Dados do pagamento. Response: `OrderPaymentResponseDto`
@@ -828,10 +1291,13 @@ Recebe notificações de pagamento do Mercado Pago.
 **Response 200:** `{ "received": true }`
 
 ### POST `/api/webhooks/asaas`
-Recebe notificações de assinatura do Asaas. Valida header `asaas-access-token`.
+Recebe notificações de assinatura do Asaas. Valida o header `asaas-access-token` contra o token
+configurado **antes** de ler o corpo.
 
-**Request:** raw JSON body + header
+**Request:** raw JSON body + header `asaas-access-token: <token>`
 **Response 200:** `{ "received": true }`
+**Response 401:** header ausente ou diferente do token configurado, ou integração sem token
+configurado (`AsaasWebhookOptions.Token` vazio) — nesse caso todos os POSTs são recusados.
 
 ### GET `/api/webhooks/whatsapp`
 Verifica a assinatura do webhook da Meta. Exige `hub.mode=subscribe`, `hub.verify_token`
@@ -934,7 +1400,7 @@ Lista paginada dos planos de assinatura. `page` começa em 1 e `pageSize` é lim
 
 **Query:** `?page=1&pageSize=20`
 
-**Response 200:**
+**Response 200:** `PagedPlanResponseDto`
 ```json
 {
   "page": 1,
@@ -946,35 +1412,59 @@ Lista paginada dos planos de assinatura. `page` começa em 1 e `pageSize` é lim
       "id": "guid...",
       "name": "Plano Básico",
       "amount": 49.90,
+      "monthlyAmount": 49.90,
+      "annualAmount": 539.00,
+      "annualDiscountPercent": 10,
+      "monthlyEnabled": true,
+      "annualEnabled": true,
       "description": "Ideal para pequenos negócios.",
       "isActive": true,
       "trialDays": 15,
-      "benefits": ["Cardápio digital", "Pedidos no WhatsApp"]
+      "benefits": ["Cardápio digital", "Pedidos no WhatsApp"],
+      "level": 1
     }
   ]
 }
 ```
 
 ### POST `/api/admin/plans`
-Cria plano.
+Cria plano. **Request:** `CreatePlanRequestDto`
 
-**Request:**
 ```json
 {
   "name": "Plano Premium",
+  "monthlyAmount": 99.90,
   "amount": 99.90,
   "description": "Taxa zero por pedido.",
   "isActive": true,
   "trialDays": 15,
-  "benefits": ["Relatórios de vendas", "Usuários e permissões"]
+  "benefits": ["Relatórios de vendas", "Usuários e permissões"],
+  "monthlyEnabled": true,
+  "annualEnabled": true,
+  "annualDiscountPercent": 10,
+  "level": 2
 }
 ```
+
+| Campo | Regra |
+|---|---|
+| `monthlyAmount` | preço mensal autoritativo; prevalece sobre `amount` |
+| `amount` | campo legado (preço mensal); nunca sobrepõe `monthlyAmount` |
+| `monthlyEnabled` | ausente assume `true` |
+| `annualEnabled` | ausente assume `false` |
+| `annualDiscountPercent` | ausente assume `0`; o valor anual é calculado pelo servidor |
+| `trialDays` | ausente usa o padrão do sistema |
+| `benefits` | ausente cria sem benefícios |
+| `level` | nível administrativo; ausente assume `0` (maior = superior) |
+
 **Response 201:** `PlanResponseDto`
 
 ### PUT `/api/admin/plans/{planId}`
-Atualiza plano.
+Atualiza plano. **Request:** `UpdatePlanRequestDto`
 
-**Request:** `UpdatePlanRequestDto` (mesmos campos)
+Mesmos campos de `CreatePlanRequestDto`, com semântica de preservação: campo omitido mantém o
+valor atual (`monthlyAmount`, `trialDays`, `benefits`, `monthlyEnabled`, `annualEnabled`,
+`annualDiscountPercent`, `level`); lista `benefits` vazia remove os benefícios.
 **Response 200:** `PlanResponseDto`
 
 ### PATCH `/api/admin/plans/{planId}/status`
@@ -984,7 +1474,45 @@ Ativa/desativa plano.
 ```json
 { "isActive": false }
 ```
-**Response 200:** `PlanResponseDto`
+**Response 200:** `PlanResponseDto` · **404** se o plano não existir.
+
+### GET `/api/admin/plans/{planId}/gateway-configuration`
+Configuração de gateway de cobrança do plano. **Nunca** retorna segredos: apenas indica se um
+segredo já está configurado.
+
+**Response 200:** `GatewayConfigurationResponseDto`
+```json
+{
+  "id": "guid...",
+  "planId": "guid...",
+  "provider": "Asaas",
+  "environment": "Sandbox",
+  "apiBaseUrl": "https://sandbox.asaas.com/api/v3",
+  "webhookUrl": "https://api.urbeat.com.br/api/webhooks/asaas",
+  "hasApiKey": true,
+  "hasWebhookSecret": true,
+  "isEnabled": false,
+  "updatedAtUtc": "2026-05-27T12:00:00Z"
+}
+```
+
+### PUT `/api/admin/plans/{planId}/gateway-configuration`
+**Request:** `UpdateGatewayConfigurationRequestDto`
+
+```json
+{
+  "provider": "Asaas",
+  "environment": "Sandbox",
+  "apiBaseUrl": "https://sandbox.asaas.com/api/v3",
+  "webhookUrl": "https://api.urbeat.com.br/api/webhooks/asaas",
+  "apiKeySecretReference": "urbeat/asaas/api-key",
+  "webhookSecretReference": "urbeat/asaas/webhook-secret",
+  "isEnabled": false
+}
+```
+`apiKeySecretReference` e `webhookSecretReference` são referências ao segredo no Vault, não o
+segredo. Ausente preserva a referência atual; string vazia remove. **Response 200:**
+`GatewayConfigurationResponseDto`; **400** validação; **404** plano inexistente.
 
 ### POST `/api/admin/subscriptions/status`
 Insere/atualiza status de assinatura manualmente.
@@ -1142,9 +1670,15 @@ Rate limit: bucket `email-resend`.
     "expiresAtUtc": "2026-11-14T14:20:00Z",
     "emailSentAtUtc": null,
     "createdAtUtc": "2026-11-13T14:20:00Z"
-  }
+  },
+  "emailQueued": true,
+  "emailDeliveryPending": true
 }
 ```
+`emailQueued` diz se o job de envio foi aceito pela fila; `emailDeliveryPending` é `true` enquanto
+`invitation.emailSentAtUtc` for `null`. O convite é durável mesmo com o enqueue falhando: a
+invitação fica pendente e pode ser reenviada — a UI deve avisar, não afirmar que o e-mail saiu.
+
 Erros: `400` e-mail inválido, `409 EMAIL_ALREADY_IN_USE`, `429`.
 
 #### PUT `/api/admin/administrators/{id}/email`
@@ -1159,7 +1693,7 @@ Erros: `400`, `404 ADMIN_NOT_FOUND`, `409 EMAIL_ALREADY_IN_USE`, `429`.
 Reenvia o convite sem invalidar um link pendente já entregue; um link expirado é substituído por um
 novo. **202 Accepted**:
 ```json
-{ "invitationId": "guid...", "expiresAtUtc": "2026-11-14T14:20:00Z", "emailDeliveryPending": true }
+{ "invitationId": "guid...", "expiresAtUtc": "2026-11-14T14:20:00Z", "emailDeliveryPending": true, "emailQueued": true }
 ```
 Erros: `404`, `409 INVITATION_NOT_PENDING`, `429`.
 
@@ -1205,9 +1739,12 @@ Inválido/expirado/consumido/revogado/substituído: `{ "valid": false, "message"
 Define a senha, confirma o e-mail, limpa o lockout e consome o link.
 Erros: `400 WEAK_PASSWORD`, `400 INVALID_OR_EXPIRED_TOKEN`, `409 TOKEN_ALREADY_USED`, `429`.
 
-#### POST `/api/auth/admin-account/password-reset/validate` e `/password-reset/confirm`
-Mesmo shape, com `purpose = "PasswordReset"`. O `confirm` aplica a senha, revoga sessões e **não**
-desbloqueia uma conta bloqueada. Mensagem de sucesso: `"Senha atualizada. Entre com a nova senha."`.
+#### POST `/api/auth/admin-account/password-reset/validate`
+Mesmo shape de `invitation/validate`, com `purpose = "PasswordReset"`.
+
+#### POST `/api/auth/admin-account/password-reset/confirm`
+Mesmo shape de `invitation/accept`. Aplica a senha, revoga sessões e **não** desbloqueia uma conta
+bloqueada. Mensagem de sucesso: `"Senha atualizada. Entre com a nova senha."`.
 
 Login de administrador bloqueado responde **423 Locked** com `code = "ADMIN_BLOCKED"`.
 
@@ -1334,12 +1871,44 @@ gravam `UserId = administrador`, `ActorUserId`, `SubjectUserId = proprietário` 
 
 ## 10. Cliente
 
+Todas as rotas exigem `[CustomerOnly]`.
+
 ### GET `/api/customer/home`
-**`[CustomerOnly]`** — Ping de verificação.
+Ping de verificação.
 
 ```json
 { "area": "customer", "message": "Customer authorized." }
 ```
+
+### GET `/api/customer/me`
+Perfil do cliente autenticado.
+
+**Response 200:**
+```json
+{
+  "fullName": "Maria Silva",
+  "email": "maria@exemplo.com",
+  "phoneNumber": "+5511999999999",
+  "primaryAddressId": "guid..."
+}
+```
+`fullName` vem do claim `FullName`; sem o claim, cai para o e-mail. `primaryAddressId` é o endereço
+marcado como principal mais recente, ou `null`.
+
+### PUT `/api/customer/me`
+Atualiza nome, e-mail e telefone. **Request:** `UpdateCustomerProfileRequestDto`
+
+```json
+{
+  "fullName": "Maria Silva",
+  "email": "maria@exemplo.com",
+  "phoneNumber": "+5511999999999"
+}
+```
+E-mail, username e telefone são gravados juntos numa única transação relacional, junto com o claim
+`FullName`. **Response 200** com o perfil atualizado.
+
+Erros: `400` validação; `409` `{ "error": "Este e-mail já está em uso." }`.
 
 ---
 
@@ -1394,7 +1963,7 @@ Cria novo endereço (máx. 3).
 ### PUT `/api/customer/addresses/{addressId}`
 Atualiza endereço. **Request:** `UpsertCustomerAddressRequestDto`. **Response 200.**
 
-### DELETE `/api/customer/addresses/{addressId}**
+### DELETE `/api/customer/addresses/{addressId}`
 Exclui endereço. **Response:** 204 No Content
 
 ---
@@ -1411,12 +1980,37 @@ Exclui endereço. **Response:** 204 No Content
 
 ## 13. Vendedor
 
+Todas as rotas exigem `[SellerOnly]`.
+
 ### GET `/api/seller/panel`
-**`[SellerOnly]`** — Ping de verificação.
+Ping de verificação.
 
 ```json
 { "area": "seller", "message": "Seller authorized." }
 ```
+
+### GET `/api/seller/profile`
+Perfil do vendedor autenticado.
+
+**Response 200:**
+```json
+{
+  "fullName": "João Souza",
+  "document": "12345678901",
+  "phoneNumber": "+5511988888888",
+  "email": "joao@exemplo.com"
+}
+```
+`document` vem do claim `Document`; `fullName` do claim `FullName`. **404** se o usuário do token não
+existir mais.
+
+### PUT `/api/seller/profile`
+Atualiza o nome do vendedor. **Request:** `UpdateSellerProfileRequestDto`
+
+```json
+{ "fullName": "João Souza" }
+```
+**Response 200** com o perfil atualizado. **400** validação.
 
 ---
 
@@ -1430,10 +2024,12 @@ Exclui endereço. **Response:** 204 No Content
 
 ---
 
-## 15. Busca de CEP
+## 15. Busca de CEP e Logradouros
+
+Rotas `[AllowAnonymous]`.
 
 ### GET `/api/address-lookup/cep/{cep}`
-**`[AllowAnonymous]`** — Busca endereço por CEP (ViaCEP).
+Busca endereço por CEP (ViaCEP).
 
 **Exemplo:** `GET /api/address-lookup/cep/01304001`
 
@@ -1448,30 +2044,50 @@ Exclui endereço. **Response:** 204 No Content
 }
 ```
 
+### GET `/api/address-lookup/streets`
+Busca por prefixo de logradouro dentro de **um** município ou de uma UF. Varreduras nacionais em
+texto livre são recusadas.
+
+**Query:** `?cityId=guid&uf=SP&q=Augusta&limit=20`
+
+| Parâmetro | Regra |
+|---|---|
+| `cityId` | GUID do município; ao menos um entre `cityId` e `uf` é obrigatório |
+| `uf` | sigla da UF; usado quando não há `cityId` |
+| `q` | prefixo do logradouro |
+| `limit` | 1–50, padrão 20 (o servidor faz clamp) |
+
+**Response 200:** lista de logradouros (CEP, nome, bairro, cidade, UF).
+**Response 400:** `Problem` com `title: "Scope required"` quando faltam `cityId` e `uf`.
+
 ---
 
 ## 16. Lojas Públicas
 
-Todas as rotas são `[AllowAnonymous]`.
+Todas as rotas são `[AllowAnonymous]`. O identificador canônico de rota é `slug`.
 
 ### GET `/api/public/stores`
 Lista lojas ativas (não bloqueadas por assinatura).
 
 **Query params:** `cuisineType` (opcional)
 
-**Response 200:**
+**Response 200:** `IReadOnlyCollection<StorePublicListItemDto>`
 ```json
 [
   {
     "id": "guid...",
     "name": "Burguer do Rafa",
     "slug": "burguer-do-rafa",
-    "storePath": "burguer_do_rafa",
     "cuisineType": "Lanches",
     "isOpen": true,
     "logoUrl": "https://images.com/logo.jpg",
     "deliveryFee": 5.90,
     "minimumOrderValue": 15.00,
+    "freeShippingThreshold": 60.00,
+    "freeShippingToday": false,
+    "deliveryAreas": [
+      { "neighborhood": "Centro", "deliveryFee": 5.90 }
+    ],
     "averageRating": 4.5,
     "totalReviews": 42
   }
@@ -1481,28 +2097,39 @@ Lista lojas ativas (não bloqueadas por assinatura).
 ### GET `/api/public/stores/{storeId}`
 Detalhes públicos de uma loja por ID.
 
-**Response 200:**
+**Response 200:** `StorePublicDetailsDto`
 ```json
 {
   "id": "guid...",
   "name": "Burguer do Rafa",
   "slug": "burguer-do-rafa",
-  "storePath": "burguer_do_rafa",
   "phoneNumber": "(11) 99999-0001",
-  "description": "Hambúrgueres artesanais",
   "cuisineType": "Lanches",
   "bannerUrl": "https://images.com/banner.jpg",
   "logoUrl": "https://images.com/logo.jpg",
-  "tawkToPropertyId": "abc123",
   "isOpen": true,
+  "isOpenNow": true,
+  "nextOpeningAt": null,
+  "nextStatusChangeAt": "2026-05-27T23:00:00-03:00",
+  "closedMessage": null,
+  "supportsDelivery": true,
+  "supportsPickup": true,
   "deliveryFee": 5.90,
   "minimumOrderValue": 15.00,
+  "freeShippingThreshold": 60.00,
+  "freeShippingToday": false,
+  "initialMinute": null,
+  "finalMinute": null,
   "address": { ... },
   "businessHours": [ ... ],
   "averageRating": 4.5,
   "totalReviews": 42
 }
 ```
+`isOpen` é o interruptor manual do vendedor; `isOpenNow` é o resultado do horário de funcionamento
+naquele instante; `closedMessage` explica o fechamento quando houver.
+
+**Status:** `200` | `404`
 
 ### GET `/api/public/stores/by-slug/{slug}`
 Detalhes públicos de uma loja por slug.
@@ -1512,35 +2139,26 @@ Detalhes públicos de uma loja por slug.
 **Response 200:** `StorePublicDetailsDto` (mesmo formato acima)
 
 ### GET `/api/public/stores/by-path/{storePath}`
-Detalhes públicos de uma loja pelo `storePath` (URL amigável).  
-Endpoint usado pelo frontend para carregar a loja a partir da URL: `https://www.urbeat.com.br/{storePath}`
+Alias legado de `by-slug`: o parâmetro `storePath` é resolvido **contra a coluna `Slug`**, não existe
+coluna `storePath`. Usado quando o frontend carrega a loja a partir da URL
+`https://www.urbeat.com.br/{slug}`.
 
-**Exemplo:** `GET /api/public/stores/by-path/burguer_do_rafa`
+**Exemplo:** `GET /api/public/stores/by-path/burguer-do-rafa`
+
+**Response 200:** `StorePublicDetailsDto` · **404** se nenhuma loja com aquele slug existir ou se ela
+estiver bloqueada por assinatura.
+
+### GET `/api/public/stores/{storeId}/delivery-check`
+Verifica se um bairro é atendido pela loja e qual a taxa.
+
+**Query:** `?neighborhood=Centro`
 
 **Response 200:**
 ```json
-{
-  "id": "guid...",
-  "name": "Burguer do Rafa",
-  "slug": "burguer-do-rafa",
-  "storePath": "burguer_do_rafa",
-  "phoneNumber": "(11) 99999-0001",
-  "description": "Hambúrgueres artesanais",
-  "cuisineType": "Lanches",
-  "bannerUrl": "https://images.com/banner.jpg",
-  "logoUrl": "https://images.com/logo.jpg",
-  "tawkToPropertyId": "abc123",
-  "isOpen": true,
-  "deliveryFee": 5.90,
-  "minimumOrderValue": 15.00,
-  "address": { ... },
-  "businessHours": [ ... ],
-  "averageRating": 4.5,
-  "totalReviews": 42
-}
+{ "covered": true, "deliveryFee": 5.90 }
 ```
-
-**Status:** `200` | `404`
+`covered: false` (com `deliveryFee: 0`) quando o bairro não está nas áreas de entrega da loja.
+A comparação é feita sobre o bairro normalizado. **404** se a loja não existir.
 
 ---
 
@@ -1551,13 +2169,14 @@ Todas as rotas são `[AllowAnonymous]`.
 ### GET `/api/public/stores/{storeId}/catalog/categories`
 Lista categorias ativas de uma loja.
 
-**Response 200:**
+**Response 200:** `IReadOnlyCollection<ProductCategoryResponseDto>`
 ```json
 [
   {
     "id": "guid...",
     "storeId": "guid...",
     "name": "Hambúrgueres",
+    "description": null,
     "displayOrder": 1,
     "isActive": true,
     "isFeatured": false
@@ -1568,7 +2187,7 @@ Lista categorias ativas de uma loja.
 ### GET `/api/public/stores/{storeId}/catalog/products`
 Lista produtos disponíveis de uma loja.
 
-**Response 200:**
+**Response 200:** `IReadOnlyCollection<ProductResponseDto>`
 ```json
 [
   {
@@ -1579,17 +2198,28 @@ Lista produtos disponíveis de uma loja.
     "name": "Smash Burguer",
     "description": "Pão brioche, smash de 120g...",
     "price": 28.90,
+    "promotionalPrice": null,
     "imageUrl": "https://placehold.co/400x400",
     "isAvailable": true,
-    "isFeatured": true,
+    "specialClassification": "BestSeller",
     "displayOrder": 1,
-    "createdAtUtc": "2026-05-27T12:00:00Z"
+    "stockEnabled": false,
+    "stockQuantity": 0,
+    "tagPriority": "",
+    "saleMode": "single",
+    "createdAtUtc": "2026-05-27T12:00:00Z",
+    "additionals": [],
+    "choiceOptions": [],
+    "variations": [],
+    "optionGroups": [],
+    "weightConfig": null
   }
 ]
 ```
 
 ### GET `/api/public/stores/{storeId}/catalog/products/featured`
-Lista apenas produtos em destaque (`isFeatured: true`).
+Endpoint legado cujo significado atual é **"Ofertas"**: retorna apenas produtos com
+`specialClassification == Offers`. Não é "produtos em destaque" genérico.
 
 **Response 200:** `IReadOnlyCollection<ProductResponseDto>`
 
@@ -1639,61 +2269,767 @@ Lista apenas produtos em destaque (`isFeatured: true`).
 ]
 ```
 
+### GET `/api/reviews/store`
+**`[SellerOnly]`** — Lista as avaliações da loja do vendedor autenticado. Mesmo shape de
+`StoreReviewResponseDto` do endpoint público. Não aceita `storeId`: a loja vem do token.
+
 ---
 
 ## 19. Assinaturas
 
-Todas as rotas exigem `[SellerOnly]`, exceto a oferta pública.
+`GET /api/public/plans` é anônima. `plans` e `contract` exigem `SellerOnly`; `my` e `my/charges`
+usam `StoreAccess` e resolvem a loja pelo contexto efetivo do vendedor (aceitando
+`X-Admin-Store-Context`).
 
 ### GET `/api/public/plans`
-Oferta pública anônima consumida pela landing page. Retorna apenas planos
-ativos (`id`, `name`, `amount`, `description`, `trialDays`, `benefits`), sem
-timestamps, status interno ou identificadores de gateway.
+Oferta pública anônima consumida pela landing page. Retorna apenas planos ativos, sem timestamps,
+status interno ou identificadores de gateway.
+
+**Response 200:** `PublicPlanOfferResponseDto`
+```json
+{
+  "plans": [
+    {
+      "id": "guid...",
+      "name": "Essencial",
+      "amount": 49.90,
+      "monthlyAmount": 49.90,
+      "annualAmount": 539.00,
+      "annualDiscountPercent": 10,
+      "monthlyEnabled": true,
+      "annualEnabled": true,
+      "description": "Para lojas que estão começando",
+      "trialDays": 14,
+      "benefits": ["Cardápio online", "Pedidos ilimitados"],
+      "level": 1
+    }
+  ]
+}
+```
+> `amount` é o campo legado do preço mensal e espelha `monthlyAmount`.
 
 ### GET `/api/subscriptions/plans`
 Lista planos de assinatura ativos.
 
-**Response 200:** `IReadOnlyList<PlanResponseDto>`
+**Response 200:** `IReadOnlyList<PlanResponseDto>` — mesmos campos da oferta pública, mais
+`isActive`. `amount` também espelha `monthlyAmount`.
 
 ### POST `/api/subscriptions/contract`
 Contrata um plano de assinatura.
 
-**Request:**
+**Request:** `ContractSellerSubscriptionRequestDto`
 ```json
 {
-  "planId": "guid..."
+  "storeId": "guid...",
+  "planId": "guid...",
+  "billingPeriod": 1,
+  "firstDueDateUtc": "0001-01-01T00:00:00Z"
 }
 ```
-O servidor calcula preço, trial e primeira cobrança a partir do plano ativo.
-`firstDueDateUtc` continua aceito por compatibilidade, mas é ignorado.
 
-**Response 201:**
+| Campo | Regra |
+|---|---|
+| `storeId` | obrigatório; o servidor valida o ownership da loja |
+| `planId` | obrigatório; precisa existir e estar ativo |
+| `billingPeriod` | `1` = Monthly, `2` = Annual; ausente assume mensal; o servidor valida se o plano oferece a periodicidade |
+| `firstDueDateUtc` | aceito por compatibilidade, **ignorado**; a primeira cobrança vem do trial do plano |
+
+**Response 201:** `ContractSellerSubscriptionResponseDto`
 ```json
 {
   "subscriptionId": "guid...",
+  "storeId": "guid...",
+  "sellerUserId": "guid...",
+  "planName": "Essencial",
+  "planDescription": "Para lojas que estão começando",
+  "planAmount": 49.90,
+  "billingPeriod": 1,
   "status": 1,
-  "nextBillingDateUtc": "2026-06-27T00:00:00Z"
+  "startDateUtc": "2026-05-27T00:00:00Z",
+  "trialEndsAtUtc": "2026-06-10T00:00:00Z",
+  "nextBillingDateUtc": "2026-06-27T00:00:00Z",
+  "gatewayCustomerId": "",
+  "gatewaySubscriptionId": "",
+  "awaitingGateway": true
 }
 ```
 
+**Erros:**
+
+| Situação | Status | Body |
+|---|---|---|
+| Loja/plano não encontrado | 404 | — |
+| Loja de outro vendedor | 403 | — |
+| Plano inativo | 400 | `{ "error": "Plan is invalid or inactive." }` |
+| Periodicidade não oferecida pelo plano | 400 | `{ "error": "The selected plan does not support this billing period." }` |
+| Mudança de plano para nível inferior | 409 | `{ "error": "Plan changes are upgrade-only." }` |
+| Loja já tem assinatura contratada | 409 | `{ "error": "Store already has a contracted subscription." }` |
+
+`awaitingGateway: true` indica cobrança stub criada localmente; `gatewayCustomerId` e
+`gatewaySubscriptionId` ficam vazios até a integração de gateway.
+
 ### GET `/api/subscriptions/my`
-Dados da assinatura do vendedor.
+Dados da assinatura do vendedor. **Response 200:** `SellerSubscriptionMyResponseDto`
+
+Campos: `hasSubscription`, `storeId`, `planId`, `planName`, `planDescription`, `planAmount`,
+`billingPeriod`, `planLevel`, `nextChargeAmount`, `trialDays`, `trialEndsAtUtc`, `isTrialActive`,
+`hasGatewaySubscription`, `hasPendingGatewayCharge`, `pendingChargeAmount`,
+`pendingChargeDueDateUtc`, `pendingChargeStatus` (default `"Boleto aguardando integração"`),
+`billingStatus`, `nextDueDateUtc`, `lastChargeStatus` (default `"Nao contratado"`), `storeBlocked`,
+`regularizationMessage`. Todos os campos de plano são nulos quando `hasSubscription` é `false`.
 
 ### GET `/api/subscriptions/my/charges`
-Histórico de cobranças.
+Histórico de cobranças. **Response 200:** `IReadOnlyList<SellerSubscriptionChargeHistoryItemDto>`
 
-**Response 200:**
 ```json
 [
   {
-    "chargeId": "guid...",
-    "amount": 49.90,
-    "status": 1,
+    "gatewayChargeId": "",
+    "gatewayStatus": "",
+    "billingStatus": 1,
     "dueDateUtc": "2026-05-27T00:00:00Z",
-    "paidAtUtc": "2026-05-27T10:00:00Z"
+    "billingPeriodStartUtc": "2026-05-27T00:00:00Z",
+    "billingPeriodEndUtc": "2026-06-27T00:00:00Z",
+    "paidAtUtc": null,
+    "amount": 49.90,
+    "externalReference": null,
+    "isGatewayPending": true,
+    "createdAtUtc": "2026-05-27T00:00:00Z"
   }
 ]
 ```
+> `isGatewayPending: true` = cobrança stub sem boleto, PDF, linha digitável ou pagamento.
+> `createdAtUtc` existe apenas para ordenação estável do histórico.
+
+---
+
+## 20. Entregas (Motoboys e Rotas)
+
+O motoboy **não tem conta, senha nem sessão**. A loja cadastra nome/telefone, atribui pedidos e
+compartilha um link público com token. O token é a única credencial do motoboy; links inválidos,
+expirados ou revogados nunca expõem dados de rota ou pedido.
+
+Todas as rotas de vendedor abaixo usam `SellerOnly` e resolvem a loja a partir do claim `sub` do
+próprio token. Elas **não** aceitam `X-Admin-Store-Context`: contexto administrativo delegado não se
+aplica a entregas.
+
+Os links expiram em `DeliveryRoute:ExpirationHours` (padrão **12 h**, limitado a
+`MinExpirationHours`–`MaxExpirationHours`, padrão 1–48 h). Cada `share`/`update` renova
+`expiresAtUtc`. O link é montado como `Email:FrontendBaseUrl` + `DeliveryRoute:PublicPath`
+(padrão `/rota`) para rotas e `DeliveryRoute:IndividualPublicPath` (padrão `/entrega`) para o link
+individual.
+
+`SellerDeliveryDriverResponseDto`:
+```json
+{
+  "id": "guid (StoreDeliveryDriver.Id — use este em atribuições e rotas)",
+  "deliveryDriverId": "guid (id global do motorista)",
+  "name": "João Motoboy",
+  "phoneNumber": "(21) 99999-0000",
+  "whatsAppPhoneNumber": "(21) 99999-0000",
+  "isActive": true,
+  "status": 2,
+  "acceptedAtUtc": null,
+  "revokedAtUtc": null
+}
+```
+
+`DeliveryRouteResponseDto`:
+```json
+{
+  "id": "guid",
+  "deliveryDriverId": "guid",
+  "driverName": "João Motoboy",
+  "driverWhatsAppPhoneNumber": "(21) 99999-0000",
+  "status": 1,
+  "createdAtUtc": "2026-05-27T18:00:00Z",
+  "expiresAtUtc": "2026-05-28T06:00:00Z",
+  "revokedAtUtc": null,
+  "completedAtUtc": null,
+  "totalStops": 3,
+  "deliveredStops": 1,
+  "orders": [
+    {
+      "orderId": "guid",
+      "sequence": 1,
+      "code": "A1B2C3",
+      "customerName": "Maria",
+      "addressSummary": "Rua X, 10 — Centro",
+      "status": 6,
+      "deliveryConfirmedAtUtc": null,
+      "isDelivered": false,
+      "canDeliver": true
+    }
+  ]
+}
+```
+
+### Motoboys
+
+#### GET `/api/delivery-drivers/store`
+**200:** `IReadOnlyCollection<SellerDeliveryDriverResponseDto>`.
+
+#### POST `/api/delivery-drivers`
+Corpo `UpsertStoreDeliveryDriverRequestDto`:
+
+| Campo | Regra |
+| --- | --- |
+| `name` | obrigatório, 3–120 caracteres |
+| `phoneNumber` | obrigatório, celular brasileiro com DDD, máx. 20 |
+| `whatsAppPhoneNumber` | opcional; quando informado, celular com DDD, máx. 20 |
+| `isActive` | padrão `true` |
+
+**Response 201:** `SellerDeliveryDriverResponseDto`. **400** validação (`ValidationProblemDetails`),
+**403** quando o usuário não é dono da loja.
+
+#### POST `/api/delivery-drivers/store`
+Alias de compatibilidade com o mesmo comportamento de `POST /api/delivery-drivers`. Aceita
+`CreateStoreDeliveryDriverRequestDto` (`name` ou `fullName`, `phoneNumber`, `whatsAppPhoneNumber`,
+`isActive`) e converte para o payload acima. Campos de e-mail/convite não existem mais.
+
+#### PUT `/api/delivery-drivers/{storeDriverId}`
+Mesmo corpo de `UpsertStoreDeliveryDriverRequestDto`. **200** `SellerDeliveryDriverResponseDto`;
+**400/403/404/409** (`409` = `{ "error": "..." }`).
+
+#### PATCH `/api/delivery-drivers/{storeDriverId}/status`
+Corpo `{ "isActive": false }`. **200** `SellerDeliveryDriverResponseDto`; **403/404/409**.
+
+#### DELETE `/api/delivery-drivers/{storeDriverId}`
+**204**; **403/404**; **409** `{ "error": "..." }` quando o motoboy ainda tem vínculo ativo.
+
+### Rotas
+
+#### GET `/api/delivery-routes/store`
+**200:** `IReadOnlyCollection<DeliveryRouteResponseDto>`.
+
+#### GET `/api/delivery-routes/store/{routeId}`
+**200:** `DeliveryRouteResponseDto`; **403/404**.
+
+#### POST `/api/delivery-routes/store`
+Corpo `CreateDeliveryRouteRequestDto`:
+```json
+{ "deliveryDriverId": "guid (StoreDeliveryDriver.Id)", "orderIds": ["guid", "guid"] }
+```
+`orderIds` é obrigatório, não vazio e sem duplicatas. A ordem enviada é a sequência das paradas.
+
+**Response 201:** `DeliveryRouteOperationResultDto` — `{ notFound, forbidden, invalidState,
+driverNotAvailable, orderNotEligible, conflict, error, shareUrl, route }`. Os booleanos vêm todos
+`false` em sucesso; o payload útil é `route` (+ `shareUrl` quando aplicável).
+
+**Erros:** `400` validação; `400` motoboy indisponível/inativo/de outra loja; `400` pedido não
+entregável; `403`; `409` `{ "error": "..." }` conflito de estado/rota ativa.
+
+#### POST `/api/delivery-routes/store/send`
+Envia vários pedidos de uma vez. O **servidor agrupa os pedidos pela atribuição autoritativa** e
+cria/reaproveita uma rota por motoboy; o chamador nunca envia `driverId`. Retorna um link absoluto e
+uma mensagem de WhatsApp por grupo — o vendedor ainda confirma manualmente cada mensagem.
+
+Corpo `SendDeliveryRoutesRequestDto`:
+```json
+{ "orderIds": ["guid", "guid"], "physicalConfirmation": true }
+```
+`orderIds` obrigatório, sem duplicatas. `physicalConfirmation` precisa ser exatamente `true` — é uma
+declaração operacional, não prova de segurança, e o servidor exige o campo para impedir que uma
+chamada direta pule a conferência.
+
+**Response 200:** `SendDeliveryRoutesResultDto`
+```json
+{
+  "forbidden": false,
+  "physicalConfirmationRequired": false,
+  "orderNotEligible": false,
+  "driverNotAvailable": false,
+  "conflict": false,
+  "error": null,
+  "groups": [
+    {
+      "storeDeliveryDriverId": "guid",
+      "deliveryDriverId": "guid",
+      "driverName": "João Motoboy",
+      "whatsAppPhoneNumber": "(21) 99999-0000",
+      "whatsAppUrl": "https://wa.me/5521999990000?text=...",
+      "shareUrl": "https://www.urbeat.com.br/rota/<token>",
+      "message": "texto pronto",
+      "orderCount": 2,
+      "totalStops": 5,
+      "route": { }
+    }
+  ]
+}
+```
+> `orderCount` = pedidos novos incluídos neste envio; `totalStops` = paradas totais do link público,
+> incluindo pedidos já compartilhados antes.
+
+**Erros:** `400` sem `physicalConfirmation`; `400` motoboy indisponível/inativo; `400` pedido não
+entregável; `403`; `409` `{ "error": "..." }` conflito com rota ativa.
+
+#### PUT `/api/delivery-routes/store/{routeId}`
+Corpo `UpdateDeliveryRouteRequestDto` (`deliveryDriverId`, `orderIds` — mesmas regras do create).
+**200** `DeliveryRouteOperationResultDto`; **400/403/404/409**.
+
+#### POST `/api/delivery-routes/store/{routeId}/share`
+Gera/renova o link público. **200** `DeliveryRouteOperationResultDto` com `shareUrl` e `route`.
+**403/404**; `409` quando a rota não está em estado compartilhável.
+
+#### POST `/api/delivery-routes/store/{routeId}/revoke`
+Revoga o link público. **200** `DeliveryRouteOperationResultDto` com `route`; **403/404**; `409`.
+
+### Links públicos (motoboy)
+
+Rotas `[AllowAnonymous]` com rate limit `public-route`.
+
+#### GET `/api/public/delivery-routes/{token}`
+**200:** `PublicDeliveryRouteResponseDto`
+```json
+{
+  "storeName": "Loja X",
+  "driverName": "João Motoboy",
+  "status": 1,
+  "expiresAtUtc": "2026-05-28T06:00:00Z",
+  "completedAtUtc": null,
+  "originLatitude": -22.9,
+  "originLongitude": -43.2,
+  "nextSequence": 2,
+  "totalStops": 3,
+  "deliveredStops": 1,
+  "stops": [
+    {
+      "sequence": 1,
+      "orderCode": "A1B2C3",
+      "status": 6,
+      "isNext": true,
+      "canDeliver": true,
+      "paymentMethod": 3,
+      "requiresHandoverConfirmation": true,
+      "cashWithoutChange": false,
+      "cashChangeForAmount": null,
+      "cashReceivedAmount": null,
+      "cashChangeAmount": null,
+      "total": 89.9,
+      "handoverConfirmedAtUtc": null,
+      "paymentConfirmedAtUtc": null,
+      "customerName": "Maria",
+      "customerPhoneNumber": "(21) 98888-0000",
+      "addressCep": "20000-000",
+      "addressStreet": "Rua X",
+      "addressNumber": "10",
+      "addressNeighborhood": "Centro",
+      "addressCity": "Rio de Janeiro",
+      "addressState": "RJ",
+      "addressComplement": null,
+      "addressReference": null,
+      "addressSummary": "Rua X, 10 — Centro",
+      "destinationLatitude": -22.91,
+      "destinationLongitude": -43.18,
+      "notes": null,
+      "deliveryConfirmedAtUtc": null
+    }
+  ]
+}
+```
+> A parada usa `sequence` como identificador opaco; o `orderId` nunca é exposto publicamente.
+
+**404** token inexistente; **410** `{ "error": "Este link de rota expirou ou foi revogado." }`.
+
+#### POST `/api/public/delivery-routes/{token}/stops/{sequence}/deliver`
+Corpo `ConfirmDeliveryPinRequestDto`:
+```json
+{ "pin": "1234", "handoverConfirmed": true, "cashReceivedAmount": 100.00 }
+```
+| Campo | Regra |
+| --- | --- |
+| `pin` | obrigatório, exatamente 4 dígitos |
+| `handoverConfirmed` | obrigatório (`true`) quando o pedido exige conferência de recebimento/pagamento |
+| `cashReceivedAmount` | opcional; > 0, até 2 casas decimais, ≤ limite de dinheiro. Só o valor recebido é enviado — o troco é calculado pelo servidor |
+
+**200:** `PublicDeliveryRoutePinResultDto` com `succeeded`, `paymentConfirmedAtUtc`,
+`cashReceivedAmount`, `cashChangeAmount`, `remainingAttempts`, `orderStatus`,
+`deliveryConfirmedAtUtc` e a `route` atualizada.
+
+| Situação | Status | Corpo |
+| --- | --- | --- |
+| Token inexistente | 404 | — |
+| Link expirado/revogado | 410 | `{ "error": "Este link de rota expirou ou foi revogado." }` |
+| Corpo inválido (PIN ≠ 4 dígitos etc.) | 400 | `ValidationProblemDetails` |
+| PIN incorreto | 400 | `{ "error": "PIN incorreto. Tentativas restantes: N.", "remainingAttempts": N }` |
+| Valor recebido inválido | 400 | `{ "error": "<PaymentError ou 'Valor recebido inválido.'>" }` |
+| Conferência de recebimento ausente | 409 | `{ "error": "Confirme o recebimento e a forma de pagamento antes do PIN." }` |
+| Pedido sem PIN de entrega | 409 | `{ "error": "Este pedido não possui PIN de entrega." }` |
+| Não é a próxima parada / pedido ainda não saiu | 409 | `{ "error": "Esta entrega não é a próxima da rota ou o pedido ainda não saiu para entrega." }` |
+| Outra confirmação simultânea | 409 | `{ "error": "Outra confirmação aconteceu ao mesmo tempo. Atualize a rota e confira o próximo cliente.", "remainingAttempts": N }` |
+| Limite de tentativas do PIN atingido | 423 | `{ "error": "Limite de tentativas do PIN atingido. Peça ajuda à loja.", "remainingAttempts": 0 }` |
+
+O PIN aceita **5 tentativas**; depois disso a entrega fica bloqueada por **15 minutos** a partir da
+última tentativa.
+
+#### GET `/api/public/deliveries/{token}`
+Link individual (quando a loja não cria rota). **200:** `PublicDeliveryRouteResponseDto` com uma
+única parada. **404**; **410** `{ "error": "Este link de entrega expirou ou foi revogado." }`.
+
+#### POST `/api/public/deliveries/{token}/deliver`
+Mesmo corpo e mesmos códigos do link de rota, com um detalhe: o `409` de estado inválido devolve
+`{ "error": "O pedido ainda não saiu para entrega ou a entrega já foi encerrada." }` e o `409` de
+concorrência devolve `"...Atualize a entrega antes de tentar novamente."`.
+
+---
+
+## 21. Adicionais (Vendedor)
+
+Complementos de produto por loja. Todas as rotas usam `StoreAccess` (`SellerOnly` ou `Admin` com
+`X-Admin-Store-Context` válido para a loja) e resolvem o dono no servidor — um `storeId` de outra
+loja devolve `403`.
+
+`StoreAdditionalDto`:
+```json
+{
+  "id": "guid",
+  "storeId": "guid",
+  "groupId": "guid",
+  "groupName": "Extras",
+  "name": "Bacon extra",
+  "description": "Fatias crocantes",
+  "price": 5.00,
+  "isActive": true,
+  "displayOrder": 0,
+  "productCount": 3
+}
+```
+
+### GET `/api/stores/{storeId}/additionals`
+**200:** `IReadOnlyCollection<StoreAdditionalDto>`; **401** sem identidade; **403**.
+
+### GET `/api/stores/{storeId}/additionals/groups`
+**200:** `IReadOnlyCollection<StoreAdditionalGroupDto>` — `{ id, name, isActive }`. Os grupos são
+derivados dos `optionGroups` dos produtos da loja (mais o grupo legado `Extras`, quando existir
+adicional antigo sem vínculo); grupos novos são criados automaticamente na primeira listagem.
+
+### POST `/api/stores/{storeId}/additionals`
+Corpo `StoreAdditionalRequestDto`:
+
+| Campo | Regra |
+| --- | --- |
+| `name` | obrigatório, máx. 100 |
+| `description` | opcional, máx. 300 |
+| `groupId` | obrigatório (`GET .../groups` para obter) |
+| `price` | ≥ 0, até 2 casas decimais |
+| `isActive` | padrão `true` |
+| `displayOrder` | ≥ 0 |
+
+**Response 201:** `StoreAdditionalDto` com `Location` para a listagem; **400** validação
+(`ValidationProblemDetails`); **401**; **403/404**.
+
+### PUT `/api/stores/{storeId}/additionals/{additionalId}`
+Mesmo corpo e regras. **200** `StoreAdditionalDto`; **400/401/403/404**.
+
+### PATCH `/api/stores/{storeId}/additionals/{additionalId}/status`
+Corpo `{ "isActive": false }`. **200** `StoreAdditionalDto`; **401/403/404**.
+
+### DELETE `/api/stores/{storeId}/additionals/{additionalId}`
+**204**; **401/403/404**; **409** `{ "error": "Não é possível excluir um adicional associado a produtos." }`
+quando ainda existem produtos vinculados.
+
+---
+
+## 22. Impressão (Vendedor e Agente)
+
+O agente de impressão desktop consulta a fila de trabalhos de impressão do próprio vendedor. Não há
+conta de agente: a autenticação é a do vendedor (`SellerOnly`) e a loja vem do claim `sub`.
+
+### GET `/api/printer-config/presets`
+**200:** `IReadOnlyCollection<PrinterPresetResponseDto>` — `{ id, name, manufacturer, connectionType,
+paperWidth, commandSet, adapterId, description, isActive }`.
+
+### GET `/api/printer-config/store`
+**200:** `StorePrinterConfigResponseDto`; **204** `No Content` quando a loja ainda não configurou
+impressora. Isso é ausência de configuração, **não** erro.
+
+### PUT `/api/printer-config/store`
+Corpo `StorePrinterConfigRequestDto`:
+
+| Campo | Regra |
+| --- | --- |
+| `printerPresetId` | obrigatório |
+| `printerName` | máx. 120 |
+| `macAddress` | máx. 50 — MAC Bluetooth |
+| `wifiIpAddress` | máx. 45; IPv4 de rede local (`10.*`, `172.16–31.*`, `192.168.*`) ou nulo quando não usa Wi-Fi |
+| `wifiPort` | 1–65535, padrão 9100 |
+| `copies` | 1–5, padrão 1 |
+| `autoPrint` / `autoCut` | bool |
+| `printKitchenCopy` / `printCounterCopy` | padrão `true` |
+| `printCustomerReceipt` / `printLogo` | padrão `false` |
+| `highlightOrderNumber` | padrão `true` |
+| `printPhoneNumber` / `printAddress` / `printOrderNotes` / `printDeliveryDriver` | conteúdo do cupom, padrão `true` |
+| `printItemOptions` | opções e adicionais do item, padrão `true` (a observação do item é sempre impressa) |
+| `itemPriceLayout` | `auto` ou `two-lines`, padrão `auto` |
+| `paperWidth` | `58mm` (32 colunas) ou `80mm` (48 colunas), padrão `58mm` |
+| `printerCatalogId` | máx. 80 — id do catálogo do frontend quando o preset não é um id de catálogo |
+| `footerText` | máx. 200 |
+
+**200:** `StorePrinterConfigResponseDto` (inclui `id` e `storeId`, com os mesmos campos de volta).
+**400:** mensagem de validação do ModelState (por exemplo `wifiPort` fora de 1–65535, `paperWidth`
+diferente de `58mm`/`80mm`, `itemPriceLayout` diferente de `auto`/`two-lines`) ou
+`"Informe um IP de rede local valido para o Wi-Fi."`.
+
+`paperWidth` é autoritativo para o layout: o preset apenas o pré-seleciona na tela, porque uma
+impressora instalada pode ser 58mm ou 80mm independentemente do modelo.
+
+### POST `/api/printer-config/wifi-print`
+Envia bytes ESC/POS crus direto para uma impressora de rede local.
+
+```json
+{ "ipAddress": "192.168.0.50", "port": 9100, "base64Data": "<escpos em base64>" }
+```
+
+Só IPs privados (`10.*`, `172.16–31.*`, `192.168.*`) são aceitos. `port` cai para `9100` quando
+ausente ou `0`. O frontend envia o `wifiPort` salvo em `PUT /store`; o fallback 9100 existe para
+clientes antigos que não enviavam a porta. Porta negativa ou acima de `65535` é rejeitada — nunca
+cai silenciosamente no padrão.
+
+**200:** `{ "ok": true, "message": "Enviado para a impressora Wi-Fi." }`
+
+**400:** `application/problem+json` — o texto da rejeição chega em `detail` (o
+`ProblemDetailsMiddleware` reescreve todo 4xx; o frontend lê `detail`).
+
+```json
+{ "status": 400, "type": "https://httpstatuses.com/400", "title": "Bad Request",
+  "detail": "Apenas IPs de rede local sao permitidos.", "instance": "/api/printer-config/wifi-print",
+  "traceId": "..." }
+```
+
+| `detail` | Quando |
+| --- | --- |
+| `"IP e dados sao obrigatorios."` | `ipAddress` ou `base64Data` vazio |
+| `"Apenas IPs de rede local sao permitidos."` | IP público, hostname ou IPv6 |
+| `"Porta invalida."` | `port < 0` ou `port > 65535` |
+| `"Dados da impressao em base64 invalidos."` | `base64Data` que não decodifica |
+| `"Falha ao conectar na impressora: ..."` | TCP recusado/timeout após as validações |
+
+### GET `/api/seller/printing/jobs`
+Fila de impressão pendente do vendedor, paginada por cursor.
+
+| Query | Padrão |
+| --- | --- |
+| `afterCursor` | `0` |
+| `limit` | `50` |
+
+**200:** `PendingPrintJobsResponseDto`
+```json
+{
+  "items": [
+    {
+      "cursor": 120,
+      "orderId": "guid",
+      "storeId": "guid",
+      "orderCode": "A1B2C3",
+      "acceptanceSequence": 42,
+      "acceptedAtUtc": "2026-05-27T18:00:00Z",
+      "status": "pending",
+      "attemptCount": 0,
+      "lastError": null
+    }
+  ],
+  "nextCursor": 120,
+  "hasMore": false
+}
+```
+
+### POST `/api/seller/printing/jobs/{orderId}/result`
+Corpo `RecordPrintJobResultRequestDto`:
+```json
+{ "success": true, "ambiguous": false, "operationKey": "guid-op", "message": null }
+```
+> `ambiguous: true` é para quando o agente **não sabe** se o spooler aceitou os bytes.
+
+**200:** `RecordPrintJobResultResponseDto` (`notFound`, `job`); **404** quando o pedido não pertence
+à loja ou não está na fila.
+
+---
+
+## 23. Bairros e Cidades
+
+`NeighborhoodSearchResultDto`:
+```json
+{
+  "id": "guid",
+  "name": "Centro",
+  "displayName": null,
+  "latitude": -22.9,
+  "longitude": -43.2,
+  "isActive": true,
+  "freightRate": { }
+}
+```
+
+### GET `/api/neighborhoods/cities`
+**200:** `IReadOnlyCollection<CityResponseDto>` — `{ id, name, uf }`. `StoreAccess`.
+
+### GET `/api/neighborhoods/cities/{cityId}/search`
+`StoreAccess`. Query: `storeId` (opcional, para calcular frete), `search` (texto livre),
+`activeOnly` (padrão `true`). **200:** `IReadOnlyCollection<NeighborhoodSearchResultDto>`.
+
+### GET `/api/neighborhoods/cities/{cityId}/map`
+`StoreAccess`. Query: `storeId` (opcional). **200:** `NeighborhoodMapResponseDto` — `city`,
+`items` (`neighborhoodId`, `name`, `displayName`, `latitude`, `longitude`, `rate`,
+`estimatedDeliveryTimeMinutes`, `active`) e `withoutCoordinates` (`neighborhoodId`, `name`,
+`displayName`).
+
+### POST `/api/neighborhoods/import-by-city`
+`SellerOnly` — importação de dados operacionais globais, não exposta no dashboard delegado.
+Corpo `ImportNeighborhoodsByCityRequestDto`:
+```json
+{ "city": "Rio de Janeiro", "uf": "RJ", "storeId": null }
+```
+`city` e `uf` obrigatórios; **400** sem corpo quando faltam.
+
+**200:** `ImportNeighborhoodsResultDto` — `{ city, uf, found, created, updated, ignored }`.
+
+---
+
+## 24. Landing Page (Conteúdo)
+
+Rotas sob `api/landingpagecontent` (rota por `[controller]`, minúscula, sem hífen).
+
+`LandingPageContentResponseDto`:
+```json
+{
+  "id": "guid",
+  "section": "hero",
+  "key": "title",
+  "value": "Venda pelo WhatsApp",
+  "displayOrder": 0,
+  "isActive": true,
+  "description": null,
+  "createdAt": "2026-05-27T18:00:00Z",
+  "updatedAt": "2026-05-27T18:00:00Z"
+}
+```
+> `createdAt`/`updatedAt` não têm sufixo `Utc`.
+
+### GET `/api/landingpagecontent`
+Anônimo. **200:** `LandingPageContentResponseDto[]`.
+
+### GET `/api/landingpagecontent/section/{section}`
+Anônimo. **200:** `LandingPageContentResponseDto[]` da seção indicada.
+
+### GET `/api/landingpagecontent/{id}`
+`AdminOnly`. **200**; **404**.
+
+### POST `/api/landingpagecontent`
+`AdminOnly`. Corpo `LandingPageContentRequestDto`:
+
+| Campo | Regra |
+| --- | --- |
+| `section` | obrigatório, máx. 80 |
+| `key` | obrigatório, máx. 120 |
+| `value` | obrigatório |
+| `displayOrder` | inteiro, padrão 0 |
+| `isActive` | padrão `true` |
+| `description` | opcional, máx. 500 |
+
+**Response 201** com `Location` para `GET /{id}`; **400** validação.
+
+### PUT `/api/landingpagecontent/{id}`
+`AdminOnly`, mesmo corpo. **200**; **400**; **404** (`KeyNotFoundException` é traduzido).
+
+### DELETE `/api/landingpagecontent/{id}`
+`AdminOnly`. **204**; **404**.
+
+---
+
+## 25. Operações e Manutenção (Admin)
+
+Todas as rotas desta seção exigem `AdminOnly`.
+
+### GET `/api/admin/operations/outbox`
+Snapshot operacional do Outbox. **200:** `OutboxOperationsResponse`
+```json
+{
+  "generatedAtUtc": "2026-05-27T18:00:00Z",
+  "status": "healthy",
+  "backlogThreshold": 100,
+  "totals": { "pending": 0, "processing": 0, "processed": 120, "failed": 1,
+              "oldestBacklogAtUtc": null, "oldestBacklogAgeSeconds": null },
+  "business": { "channel": "business", "pending": 0, "processing": 0, "processed": 80,
+                "failed": 0, "oldestBacklogAtUtc": null, "oldestBacklogAgeSeconds": null },
+  "communications": { "channel": "communications", "pending": 0, "processing": 0, "processed": 40,
+                      "failed": 1, "oldestBacklogAtUtc": "2026-05-27T17:00:00Z",
+                      "oldestBacklogAgeSeconds": 3600 },
+  "messages": { "pending": 0, "processing": 0, "processed": 120, "failed": 1,
+                "oldestBacklogAtUtc": null, "oldestBacklogAgeSeconds": null },
+  "workers": { "available": true, "status": "healthy", "message": null,
+               "workers": [ { "role": "Business", "queues": ["business"],
+                              "lastHeartbeatUtc": "2026-05-27T17:59:50Z",
+                              "heartbeatAgeSeconds": 10, "status": "healthy",
+                              "source": "heartbeat" } ] },
+  "dependencies": [ { "name": "postgres", "status": "healthy", "durationMs": 3, "message": null } ]
+}
+```
+Valores de `status`: `healthy`, `degraded`, `unhealthy`, `unknown`, `not_configured`. A resposta nunca
+inclui mensagens de exceção, payloads ou dados de conexão.
+
+### Rotas de outbox (`api/outbox`)
+Conjunto legado mantido para dashboards existentes; a visão autoritativa por handler é a de
+`/api/admin/operations/outbox`.
+
+#### GET `/api/outbox/summary`
+**200:** contadores por mensagem (`pending`, `processing`, `processed`, `failed`) e `deliveries` com
+`business`/`communications`, cada um com os mesmos quatro contadores por entrega de handler.
+
+#### GET `/api/outbox/failed`
+Query `page` (padrão 1, mínimo 1) e `pageSize` (padrão 20, máximo 100). **200:**
+`{ page, pageSize, totalItems, totalPages, items }`, ordenado por `occurredAtUtc` decrescente.
+Cada item: `{ id, type, aggregateId, aggregateType, occurredAtUtc, attemptCount, lastError }` com o
+erro higienizado (`OutboxErrorSanitizer`).
+
+#### POST `/api/outbox/{id}/retry`
+Reenfileira **apenas** as entregas de handler com `Failed` e devolve a mensagem para `Pending`;
+entregas já processadas não são reenviadas.
+
+**204**; **404** id inexistente; **400** `{ "error": "Only failed messages can be retried." }`.
+
+### GET `/api/admin/cloudinary/orphan-images`
+Dry-run: lista candidatos a órfãos sob `stores/`, nunca apaga. Query `maximumAssets` e
+`minimumAgeMinutes` (ambos limitados ao máximo configurado).
+
+**200:** `StoreImageOrphanScanResultDto` — `prefix`, `minimumAgeMinutes`, `scannedCount`,
+`referencedCount`, `recentCount`, `unknownAgeCount`, `outsidePrefixCount`,
+`orphans` (`publicId`, `createdAtUtc`, `ageMinutes`, `isPending`) e `truncated`.
+
+### POST `/api/admin/cloudinary/orphan-images/cleanup`
+Corpo `StoreImageOrphanCleanupRequestDto`:
+```json
+{ "confirm": true, "maximumAssets": null, "minimumAgeMinutes": null, "maximumDeletions": null }
+```
+Sem `confirm: true` nada é apagado: **400**
+`{ "error": "Confirmation required. Resend the request with confirm=true to delete orphan images.", "requiresConfirmation": true, "prefix": "stores/" }`.
+
+**200:** `StoreImageOrphanCleanupResultDto` — `prefix`, `minimumAgeMinutes`,
+`confirmationRequired`, `scannedCount`, `orphanCount`, `deletedCount`, `failedCount`, `truncated`,
+`deletedPublicIds`, `failures` (`publicId`, `error`).
+
+### POST `/api/admin/migrate-images`
+Migração one-shot de imagens legadas para o layout `stores/{slug}/products/` e
+`stores/{slug}/store-media/`. **200:** `{ totalMoved, errors[], details[] }`, com `details`
+limitado a 50 itens. Operação idempotente por tentativa: imagens já migradas falham no rename e
+aparecem em `errors`.
+
+### POST `/api/admin/import-neighborhoods-rj`
+Enfileira (Hangfire) a importação OSM para as 92 cidades do RJ. **200:**
+`{ "message": "Importacao OSM iniciada para 92 cidades do RJ", "cities": 92 }`.
+
+### POST `/api/admin/import-neighborhoods-google?uf=RJ`
+Enfileira (Hangfire) o importador Google Places (New) para a UF informada (`RJ` por padrão).
+**200:** `{ "message": "Importacao Google Places (New) iniciada para <uf>" }`.
+
+### POST `/api/admin/delivery-neighborhoods`
+Cria bairro de entrega global (dado de referência compartilhado por todas as lojas da cidade).
+Vendedores só conseguem adicionar bairro à **própria** cidade via
+`POST /api/stores/delivery-neighborhoods`; criação livre para qualquer cidade é exclusiva do admin.
+
+Corpo `CreateDeliveryNeighborhoodRequestDto`: `{ "neighborhood": "Centro", "city": "Rio de Janeiro" }`.
+
+**201:** `DeliveryNeighborhoodResponseDto`; **409**
+`{ "error": "Já existe um bairro com esse nome nesta cidade." }`.
 
 ---
 
@@ -1714,10 +3050,15 @@ Histórico de cobranças.
 ### PaymentMethod
 | Valor | Nome |
 |---|---|
-| 1 | PixOnline |
-| 2 | CardOnline |
+| 1 | PixOnline (legado; não aceito em pedido novo) |
+| 2 | CardOnline (legado; não aceito em pedido novo) |
 | 3 | CashOnDelivery (dinheiro na entrega) |
-| 4 | CardOnDelivery (máquina cartão na entrega) |
+| 4 | CardOnDelivery (cartão genérico na entrega; legado) |
+| 5 | PixOnDelivery (Pix na maquininha na entrega) |
+| 6 | DebitOnDelivery (débito na maquininha na entrega) |
+| 7 | CreditOnDelivery (crédito na maquininha na entrega) |
+
+Os valores são persistidos como inteiros e nunca são renumerados.
 
 ### FulfillmentType
 | Valor | Nome |
@@ -1738,6 +3079,7 @@ Histórico de cobranças.
 | Valor | Nome |
 |---|---|
 | 1 | MercadoPago |
+| 2 | Mock (Pix simulado, prazo em `expiresAtUtc`) |
 
 ### SellerSubscriptionBillingStatus
 | Valor | Nome |
@@ -1745,6 +3087,29 @@ Histórico de cobranças.
 | 1 | Active |
 | 2 | Overdue |
 | 3 | Blocked |
+
+### SubscriptionBillingPeriod
+| Valor | Nome |
+|---|---|
+| 1 | Monthly |
+| 2 | Annual |
+
+### StoreDeliveryDriverStatus
+| Valor | Nome |
+|---|---|
+| 1 | Pending |
+| 2 | Active |
+| 3 | Revoked |
+
+### DeliveryRouteStatus
+| Valor | Nome |
+|---|---|
+| 1 | Active |
+| 2 | Completed |
+| 3 | Revoked |
+| 4 | Expired |
+
+> `Expired` é derivado de `expiresAtUtc` no momento da leitura; não é persistido.
 
 ---
 
@@ -1755,6 +3120,11 @@ Histórico de cobranças.
 | `CustomerOnly` | Customer |
 | `SellerOnly` | Seller |
 | `AdminOnly` | Admin |
+| `StoreAccess` | Seller **ou** Admin com o header `X-Admin-Store-Context` válido e correspondente à loja |
+
+`StoreAccess` é a policy da maioria das rotas `/api/stores/{storeId}/...`: o vendedor mantém o
+comportamento histórico de dono da loja; o administrador só passa quando anexa um contexto de loja
+válido no header, validado no servidor.
 
 O token JWT deve conter os claims:
 - `sub` ou `ClaimTypes.NameIdentifier`: GUID do usuário

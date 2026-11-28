@@ -1,7 +1,8 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 171 ações expostas pelos controllers da WebApi do urbeat, incluindo os 2
-webhooks, organizadas em 14 features funcionais e 43 subpastas de fluxo.
+Coleção de homologação manual da API REST do urbeat. Cobre as 205 ações expostas
+pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
+features funcionais e 46 subpastas de fluxo.
 
 ## 1. Escopo e o que a coleção não é
 
@@ -36,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 43 subpastas e 171 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 46 subpastas e 205 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -44,15 +45,15 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 171 |
-| Anônimas (`No Auth`) | 40 |
-| `sellerToken` (`SellerOnly` + `Role:Seller`) | 89 |
-| `customerToken` (`CustomerOnly` + `[Authorize]`) | 19 |
-| `adminToken` | 23 |
-| `read` | 75 |
-| `write` | 38 |
-| `destructive` | 56 |
-| `webhook` | 2 |
+| Ações REST + webhooks | 205 |
+| Anônimas (`No Auth`) | 49 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 91 |
+| `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
+| `adminToken` | 45 |
+| `read` | 86 |
+| `write` | 40 |
+| `destructive` | 76 |
+| `webhook` | 3 |
 
 ## 4. Ambiente (somente OCI)
 
@@ -84,7 +85,7 @@ host da API que for usar — `https://api.urbeat.com.br` na OCI, ou o host local
 seção anterior. O valor fica criptografado no Vault local e nunca é versionado.
 
 Sem a variável no Vault, o Postman envia a URL literal e a requisição falha; as
-outras 170 requisições continuam funcionando somente com `baseUrl`.
+outras 204 requisições continuam funcionando somente com `baseUrl`.
 
 A URL OCI da API é `https://api.urbeat.com.br`, host publicado pelo nginx da
 infraestrutura (`scripts/criarDeployOracleCloud/05-configure-nginx.ps1` cria o vhost
@@ -108,6 +109,15 @@ do frontend. `webBaseUrl` continua `https://urbeat.com.br` porque aponta para o 
   sessão.
   A chave é de uso único; após o `204`, desabilite a feature e remova/rotacione a chave.
   Troca de secret, reinício e deploy são manuais. Nunca versione esses valores.
+- Contas administrativas adicionais nascem por convite: `POST /api/admin/administrators`
+  com `adminToken` responde `201` e dispara o e-mail; o link traz
+  `adminAccountToken`, que alimenta `admin-account/invitation/validate` e
+  `admin-account/invitation/accept` (essas duas são anônimas e recebem o token no
+  corpo). O token viaja só no fragmento `#token=...` do link e nunca é devolvido pela
+  API; com `Email:LogOnly=true` o log registra apenas tipo, destinatário e assunto, sem
+  o link. Configure SMTP real (ou um catcher local como smtp4dev) para receber o
+  convite. Sem `Email:Smtp:Host` e com `LogOnly=false`, o job falha fechado, o convite
+  continua pendente e o Hangfire reexecuta.
 - Cliente e vendedor podem vir de `POST /api/auth/register/*` (exigem confirmação
   de e-mail) ou de contas previamente confirmadas.
 - O motoboy não possui conta, senha ou login. Cadastre-o pela loja (nome/telefone) e use os links públicos de rota/entrega.
@@ -119,13 +129,16 @@ coleção:
 
 - `POST /api/auth/register/*` retorna `userId`, `emailConfirmationPending` e, às
   vezes, `emailChangeChallenge`; não retorna token de acesso.
-- Com `Email:LogOnly=true` ou SMTP vazio, o envio é apenas registrado como
-  ignorado e o link não aparece na resposta.
+- Com `Email:LogOnly=true`, o envio é registrado como ignorado
+  (`EMAIL_LOG_ONLY`, sem corpo nem link) e o link não aparece na resposta. Com SMTP
+  vazio e `LogOnly=false`, o envio falha fechado (`EMAIL_SMTP_NOT_CONFIGURED`, o job
+  lança `InvalidOperationException` e não marca a mensagem como enviada).
 - O OTP do checkout usa provedor fake em Development e registra o código no log da
   API.
 
-Alternativas: configurar SMTP local, consultar o log da API ou usar contas já
-confirmadas. A coleção não inventa códigos.
+Alternativas: configurar SMTP local (o link do e-mail não é logado em nenhum modo),
+ler o código do OTP fake no log da API ou usar contas já confirmadas. A coleção não
+inventa códigos.
 
 Diferença importante:
 
@@ -197,10 +210,10 @@ Todas as variáveis são de **ambiente**, nunca de coleção. Catálogo:
 | --- | --- |
 | Controle | `runMode`, `allowWebhooks`, `lastLoginRole` |
 | URLs/dados públicos | `baseUrl`, `webBaseUrl`, `webhookPublicUrl`, `cep`, `neighborhood`, `cuisineType`, `storePath`, `storeSlug`, `landingSection`, `cityId`, `printerPresetId` |
-| Credenciais (secret) | `customerEmail`, `newCustomerEmail`, `customerPassword`, `sellerEmail`, `sellerPassword`, `adminEmail`, `adminPassword` |
+| Credenciais (secret) | `customerEmail`, `newCustomerEmail`, `customerPassword`, `newCustomerPassword`, `sellerEmail`, `sellerPassword`, `adminEmail`, `adminPassword`, `adminRecoveryKey`, `newAdminPassword`, `newAdminPasswordConfirm`, `newAdminEmail` |
 | Tokens (secret) | `customerToken`, `sellerToken`, `adminToken` |
-| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `planId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence` |
-| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `asaasWebhookToken`, `paymentGatewayAccessToken`, `printerBase64Data` |
+| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `administratorId`, `planId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence` |
+| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `whatsappVerifyToken`, `asaasWebhookToken`, `paymentGatewayAccessToken`, `adminAccountToken`, `rolePromotionToken`, `storeContextToken`, `printerBase64Data` |
 
 Notas de captura:
 
@@ -209,6 +222,14 @@ Notas de captura:
 - `POST /api/auth/logout` limpa `lastLoginRole`; faça login novamente para renovar
   um papel específico.
 - Notificações e outbox capturam `items[0].id` (não `[0].id`).
+- `administratorId` alimenta as ações de `12 · Administração > Contas administrativas`; `newAdminEmail` é o e-mail do convite e `newAdminPassword` a senha definida em `admin-account/invitation/accept` ou `admin-account/password-reset/confirm`.
+- `adminAccountToken` e `rolePromotionToken` são tokens de link, não de sessão: não substituem `adminToken` como bearer. `/api/auth/admin-account/*` e `POST /api/auth/role-promotion/confirm` são anônimas e recebem o token no corpo, por isso aparecem como `No Auth`.
+- `storeContextToken` alimenta o header `X-Admin-Store-Context` do contexto
+  administrativo delegado. `POST /api/admin/stores/{storeId}/access-context` com
+  `adminToken` devolve o token uma única vez e o script grava em
+  `storeContextToken`; `GET` e `DELETE .../access-context` enviam o header a partir
+  dessa variável. Nenhuma outra requisição usa o header — as demais ações
+  `StoreAccess` da coleção rodam com `sellerToken` (seção 16).
 - `deliveryRouteToken` e `individualDeliveryToken` são credenciais bearer dos links
   públicos, embora a especificação original os listasse entre IDs. O motoboy não
   possui bearer de sessão.
@@ -262,9 +283,11 @@ banco local com `docker compose down -v` em vez de "limpar" registros à mão.
 | `POST /api/stores/upload-image` | `file` | `type=store-media` | `docs/BoxSuaSacolaCarrinho.jpeg` (82.812 B) |
 | `POST /api/stores/{storeId}/products/{productId}/images` | `file` | — | `docs/BoxSuaSacolaCarrinho.jpeg` (82.812 B) |
 
-Limites: 2 MB logo, 5 MB banner, 6 MB demais; request de 50 MB. Formatos:
-`.avif`, `.jpg`, `.jpeg`, `.png`, `.svg`, `.webp`. O backend valida extensão, MIME
-declarado, tamanho e conteúdo real.
+Limites: 1 MiB para todas as categorias (`StoreMediaUploadValidator.MaxBytes`,
+usado por logo, banner, produto e store-media); o limite de 50 MB do request
+inteiro (nginx `client_max_body_size` e `[RequestSizeLimit]` nas ações de upload)
+não substitui o limite por arquivo. Formatos: `.avif`, `.jpg`, `.jpeg`, `.png`,
+`.svg`, `.webp`. O backend valida extensão, MIME declarado, tamanho e conteúdo real.
 
 O Postman **não incorpora os bytes** no JSON da coleção. Ao importar em outra
 máquina, selecione o arquivo novamente no campo `file`. No Newman, use
@@ -296,6 +319,24 @@ repositório.
   valor. Configure um token local e preencha `asaasWebhookToken` na sessão.
 - Para testar o `401`, use um valor divergente.
 
+### WhatsApp
+
+- `GET /api/webhooks/whatsapp` é o handshake de verificação do WhatsApp Cloud API:
+  exige `hub.mode=subscribe`, `hub.challenge` e `hub.verify_token` idêntico a
+  `WhatsApp:WebhookVerifyToken`; o controller devolve o próprio challenge em texto
+  puro e responde `403` quando modo, challenge ou token divergem. Preencha
+  `whatsappVerifyToken` na sessão com o mesmo valor do servidor. É a única das
+  quatro rotas de webhook classificada como `read`, então roda em `read-only` — mas
+  continua sendo handshake de produção e não deve ser executada contra a OCI.
+- `POST /api/webhooks/whatsapp` valida `X-Hub-Signature-256` (HMAC-SHA256 do corpo
+  com o `AppSecret`). O corpo e o cabeçalho precisam combinar, então a coleção não
+  consegue montar a assinatura sozinha: o exemplo envia um envelope vazio
+  (`entry: []`) sem assinatura e serve para conferir a recusa (`401`) até você
+  preencher manualmente assinatura e corpo coerentes. Corpo válido sem `entry`
+  tratável responde `400`.
+- Sem `AppSecret` configurado no servidor, a validação falha fechada e todo `POST`
+  recebe `401`. Não desative a verificação para "facilitar" o teste.
+
 Webhooks nunca participam de Runner padrão. Só executam com
 `runMode=destructive` **e** `allowWebhooks=true`, e nunca na OCI.
 
@@ -316,10 +357,11 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 - Login sucessivo em papéis diferentes sobrescreve o cookie de refresh; os access
   tokens anteriores continuam válidos até expirarem.
 
-## 13. OCI (produção)
+## 13. OCI (homologação compartilhada)
 
 - O ambiente OCI é o único distribuído e serve para conferir URLs, importação e
-  leitura pública.
+  leitura pública. O host OCI é ambiente compartilhado de desenvolvimento; o
+  sistema ainda não está em produção para clientes.
 - O `baseUrl` OCI padrão é `https://api.urbeat.com.br`, o host da API publicado
   pelo deployment (`DEPLOY.md` e `scripts/criarDeployOracleCloud/05-configure-nginx.ps1`).
   O `docker/nginx` versionado ainda declara HTTPS apenas para
@@ -339,7 +381,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (171 ações, 14 features, 43 subpastas)
+# Cobertura: controllers -> mapa -> coleção (205 ações, 14 features, 46 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -357,7 +399,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 171 requisições em `read-only`, `write`, `destructive`,
+as 205 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -429,7 +471,9 @@ Asserts dos GETs públicos:
 
 ## 16. Manutenção
 
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 170 ações e
+- Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
+  esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 205 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.
@@ -439,9 +483,30 @@ Asserts dos GETs públicos:
 - Variável nova entra apenas no ambiente OCI, com valor vazio quando for segredo ou
   ID. Não recrie um ambiente local versionado; `Test-PostmanCollection.ps1` valida
   só o OCI.
-- O agente `.opencode/agents/postman-sync.md` mantém a coleção, roda os dois
-  verificadores e reporta adições/remoções/movimentações. Ele não executa OCI,
-  não executa destrutivas/webhooks e não commita.
+- O agente `postman-sync` (`.claude/agents/postman-sync.md` e
+  `.opencode/agents/postman-sync.md`) mantém a coleção, roda os dois verificadores e
+  reporta adições/remoções/movimentações. Ele não executa OCI, não executa
+  destrutivas/webhooks e não commita. O README entra no escopo dele: contagens e
+  tabelas desatualizadas são divergência como qualquer outra.
+- `AuthorizationPolicies.StoreAccess` não é `[Authorize]` puro: sem contexto
+  delegado a policy exige papel `Seller`, e o admin só passa com
+  `X-Admin-Store-Context` válido. Por isso as 52 ações com essa policy usam
+  `sellerToken` — rotulá-las `customerToken` faz a coleção devolver `403` em toda a
+  operação de loja. `Test-PostmanCoverage.ps1` reconhece a policy explicitamente;
+  não deixe cair no fallback `authenticated`.
+- O fluxo delegado de admin é exercitado apenas em
+  `12 · Administração > Lojas e contexto`: `POST .../access-context` com
+  `adminToken` devolve `201` com o `token` de contexto e o script grava em
+  `storeContextToken`; `GET` e `DELETE` reenviam esse valor em
+  `X-Admin-Store-Context`. O token é opaco, expira e não reaparece em resposta
+  alguma, então uma nova execução do `POST` é o que o repõe.
+- As 52 ações com policy `StoreAccess` (fora as três `access-context`, que são
+  `AdminOnly`) não enviam o header de propósito: sem header a policy cai no papel
+  `Seller` e o `sellerToken` passa; com `storeContextToken` preenchido o middleware
+  passaria a validar o contexto e a sessão `sellerToken` seria recusada. Para
+  exercer a delegação numa rota de loja, troque o bearer para `adminToken` e deixe o
+  `storeContextToken` capturado — o middleware só age em `/api/stores/`,
+  `/api/orders/`, `/api/neighborhoods/` e `/api/subscriptions/`.
 - Divergências encontradas na implementação, conferidas contra o código:
   - `GET /api/stores/delivery-times` exige o query `storeId`; o plano não o listava.
   - `GET`/`DELETE /api/stores/{storeId}/payment-gateway` aceitam `gateway`
@@ -456,6 +521,38 @@ Asserts dos GETs públicos:
     separados; `emailConfirmationToken` separado do short code; normalização
     fail-closed de `runMode`; token Asaas não versionado; verificação determinística
     do guard; permissão de delegação do `arquiteto`; `cuisine-types` sem `PUT`.
+  - Os três booleanos de vitrine (`isFeatured`, `isBestSeller`, `isNew`) viraram um
+    enum único `specialClassification` (`Offers`/`BestSeller`/`New`, serializado
+    pelo nome via `JsonStringEnumConverter`), opcional e substituível por `null` no
+    update. Produtos antigos com mais de um sinalizador precisam de escolha manual.
+  - `POST /api/admin/administrators` responde `201` com o convite, não `200`;
+    convite, reenvio, reset de senha, bloqueio e remoção vivem em
+    `AdminAccountsController` (`/api/admin/administrators`) e não em `AdminController`.
+  - As quatro ações de plano (listar, criar, editar, mudar status) saíram de
+    `AdminController` para `AdminPlansController` (`/api/admin/plans`), que também
+    expõe `{planId}/gateway-configuration` (GET/PUT); `GET /api/public/plans` é a
+    leitura pública.
+  - `PUT /api/admin/system-parameters/business/{key}` separa parâmetro somente
+    leitura (sempre `400`) de parâmetro restrito: restrito sem
+    `confirmRestrictedChange=true` responde `400` com `requiresConfirmation=true` e
+    não aplica nada.
+  - `POST /api/admin/cloudinary/orphan-images/cleanup` exige `confirm=true` no
+    corpo; sem a flag responde `400` com `requiresConfirmation=true`. O `GET`
+    irmão é apenas diagnóstico e nunca apaga nada.
+  - `GET /api/address-lookup/streets` é `[FromQuery]` e exige `cityId` ou `uf`;
+    sem os dois a resposta é `400`.
+  - `POST /api/auth/change-password` usa `newCustomerPassword` e exige a senha
+    atual; o token de sessão continua sendo `customerToken`.
+  - `POST /api/auth/role-promotion/confirm` e as quatro rotas de
+    `/api/auth/admin-account/*` usam tokens de link (`rolePromotionToken`,
+    `adminAccountToken`), não bearer de sessão.
+  - `POST /api/printer-config/wifi-print` é o único endpoint com exemplos de
+    resposta salvos hoje (`200` e os cinco `400` reais). O controller responde
+    `{ ok = false, message }`, mas o `ProblemDetailsMiddleware` reescreve todo 4xx
+    para `application/problem+json` e move o texto para `detail` — exemplos e
+    descrição seguem o contrato real, não o shape do controller. `port` é validado
+    antes de abrir o socket (`< 0` ou `> 65535` → `"Porta invalida."`; `0` ou
+    ausente → `9100`) e base64 malformado responde `400`, não `500`.
 
 ## 17. Segurança
 

@@ -1,6 +1,6 @@
 # Correção de schema drift em `Cities`
 
-Em 14/11/2026, a produção possuía a migration
+Em 14/11/2026, o ambiente OCI de desenvolvimento/homologação possuía a migration
 `20261114025008_AddCnefeGeographicBase` aplicada, mas a tabela `Cities` não
 continha `Latitude` e `Longitude`, embora essas propriedades já fizessem parte
 da entidade `City`. Consultas que materializavam cidades, incluindo a

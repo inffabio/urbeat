@@ -11,7 +11,7 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 - `frontend/` is Angular 20 standalone + Ionic 8 + Capacitor 8; bootstrap is `frontend/src/main.ts`, routes are `frontend/src/app/app.routes.ts`, CLI config is `frontend/angular.json`, and Capacitor `webDir` is `dist/frontend/browser`.
 - `print-agent/` and `oci-mcp-server/` are separate projects; do not change them for normal Urbeat application work.
 - Capacitor Android/iOS resources under `frontend/` are separate from Angular routes and web assets.
-- `docker/` holds the deployment Compose/nginx stack; root `docker-compose.yml` is for local development.
+- `docker/` holds a self-hosted reference Compose/nginx stack (13 services, container names with underscores, API on `8080` published as `5001`/`5002`); root `docker-compose.yml` is for local development. Neither is what the OCI pipeline deploys — `scripts/criarDeployOracleCloud/04-deploy-application.ps1` generates the 9-service compose it uploads to `/opt/urbeat/docker-compose.yml`.
 
 ## Commands
 
@@ -42,10 +42,18 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 - If a dependency is CommonJS, add it to `allowedCommonJsDependencies` in `frontend/angular.json`.
 - User-facing brand copy is lowercase `urbeat`; `frontend/src/app/branding-consistency.spec.ts` enforces this and covers Capacitor/PWA files too.
 
+## Postman and HTTP contract sync
+
+- Any create, change, or removal of an HTTP route, request/response DTO, or webhook in `backend/` must update `postman/` (collection, `postman/feature-map.json`, `postman/README.md`) and `backend/API.md` in the same task. This is part of the change, not a follow-up.
+- Delegate to the `postman-sync` agent (`.claude/agents/postman-sync.md` / `.opencode/agents/postman-sync.md`) after the backend build and tests pass, and before QA sign-off.
+- Validate with `scripts/postman/Test-PostmanCoverage.ps1` and `scripts/postman/Test-PostmanCollection.ps1 -VerifyGuard`; a task touching the HTTP surface is not done while either fails.
+- Never recreate `postman/urbeat.local.postman_environment.json` (ignored, not versioned) and keep `baseUrl=http://localhost:5000`.
+
 ## Local stack and deployment
 
-- The OCI host (`136.248.115.135`, `docker/` stack) is the shared development/homologation environment. The system is not in production yet; do not treat it as a customer-facing deployment.
-- `docker compose up --build` from the repository root starts PostgreSQL 16 on `5432`, Redis 7 on `6379`, and WebApi on host `5000`. Its `frontend` service only builds/copies assets and runs no HTTP server; use `npx ng serve` for `4200`. The deployed `docker/` stack runs nginx on `80/443` and maps WebApi `5000:8080`.
+- The OCI host (`136.248.115.135`) is the shared development/homologation environment. The system is not in production yet; do not treat it as a customer-facing deployment.
+- `docker compose up --build` from the repository root starts PostgreSQL 16 on `5432`, Redis 7 on `6379`, and WebApi on host `5000`. Its `frontend` service only builds/copies assets and runs no HTTP server; use `npx ng serve` for `4200`.
+- The OCI deployment is 9 services under `/opt/urbeat/` (`backend`/`urbeat-backend` and `backend-replica-2`/`urbeat-backend-2` on `127.0.0.1:5001`/`:5002` → `5000`, `worker-business`, `worker-communications`, `frontend` run-once build, `postgres`, `redis`, `prometheus`, `grafana`). nginx is **not** containerized there: it runs on the host with upstream `urbeat_api` → `127.0.0.1:5001`/`:5002`, TLS via `certbot --nginx` and `certbot.timer`. Full topology is in `DEPLOY.md`.
 - The WebApi Docker image defaults to container port `8080`; root Compose sets `ASPNETCORE_URLS=http://+:5000`. Standalone `dotnet run` uses `http://localhost:5281` and `https://localhost:7274`.
 - Do not run an OCI deployment unless the user explicitly requests it. Validate first with the local, non-destructive `scripts/criarDeployOracleCloud/validate-pipeline.ps1`; the `deploy-all.ps1 -Step all` order is `prerequisites -> vault -> docker -> environment -> application -> nginx -> ssl -> verify`. Do not reorder it or use `01-cleanup-secrets.ps1` for normal deploys (it schedules Vault secrets for deletion).
 - Before OCI SSH/SCP, run `scripts/criarDeployOracleCloud/port-knock.ps1` in order: `1230/tcp`, `5688/udp`, `9112/tcp`. Defaults are SSH user `dexter`, port `2208`; use `-ExpectedCommit` to pin the deployed commit. Dirty sources are blocked unless `-AllowDirty` is explicit; `deploy-all.ps1` forwards both only to the `application` step.

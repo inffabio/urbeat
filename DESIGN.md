@@ -1,5 +1,5 @@
 ﻿---
-name: Urbeat
+name: urbeat
 description: A local-first delivery marketplace that makes small merchants look big.
 colors:
   primary: "#D54A51"
@@ -22,27 +22,44 @@ colors:
   border-light: "#eadfd6"
   border-medium: "#d6d0cc"
   brown: "#6c4634"
+  error: "#D32F2F"
+  error-soft: "#fef2f2"
+  error-border: "#fecaca"
+  onboarding-green: "#6eaf4a"
+  onboarding-green-dark: "#5fa13d"
+  onboarding-green-soft: "#e8f5e9"
+  dashboard-primary: "#6d5df2"
+  dashboard-orange: "#ff4b1f"
+  dashboard-text: "#111426"
+  dashboard-muted: "#7d8298"
+  dashboard-line: "#e7e9f3"
+  dashboard-green: "#19b86a"
+  admin-green-950: "#0b2016"
+  admin-green-800: "#163f2b"
+  admin-green-600: "#2f7a4e"
+  admin-ink: "#14211a"
+  admin-canvas: "#f3f7f3"
 typography:
   body:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
-    fontSize: "15px"
+    fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
+    fontSize: "16px"
     fontWeight: 400
     lineHeight: 1.5
     letterSpacing: "normal"
   headline:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif"
-    fontSize: "22px"
-    fontWeight: 700
+    fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "29px"
+    fontWeight: 800
     lineHeight: 1.2
-    letterSpacing: "normal"
+    letterSpacing: "-0.04em"
   title:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif"
-    fontSize: "17px"
+    fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif"
+    fontSize: "16px"
     fontWeight: 700
     lineHeight: 1.3
-    letterSpacing: "normal"
+    letterSpacing: "0.3px"
   label:
-    fontFamily: "Inter, -apple-system, BlinkMacSystemFont, sans-serif"
+    fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif"
     fontSize: "12px"
     fontWeight: 600
     lineHeight: 1.2
@@ -90,379 +107,232 @@ components:
     rounded: "{rounded.lg}"
     padding: "14px 16px"
   chip-category:
-    backgroundColor: "{colors.surface}"
+    backgroundColor: "transparent"
+    textColor: "{colors.ink}"
     rounded: "{rounded.full}"
-    padding: "8px 16px"
+    padding: "0 10px"
   chip-category-active:
     backgroundColor: "{colors.primary}"
     textColor: "{colors.surface}"
 ---
 
-# Design System: Urbeat
+# Design System: urbeat
 
-## 1. Overview
+> **Este documento descreve o código.** A fonte da verdade é `frontend/src`; se o CSS divergir daqui, o CSS está certo e o documento deve ser atualizado. As dívidas visuais conhecidas estão listadas no final, não escondidas em regras.
 
-**Creative North Star: "The Well-Kept Storefront"**
+## 1. Mapa das superfícies
 
-Urbeat dresses small local merchants in a storefront they could never afford to build themselves — meticulously maintained, every detail intentional. The system's job is to disappear into *the merchant's* brand while quietly guaranteeing that every store feels credible, warm, and safe to hand your card to. The mood is a well-lit neighborhood shop at dusk: warm cream walls (`#ede9e3`), a single confident bordeaux sign (`#D54A51`), everything in its place. Warmth carries through the cream surface and bordeaux accent; the premium feeling comes from restraint, generous spacing, and rounded-but-not-cartoonish geometry — never from more color or more decoration.
+O app tem **cinco sistemas visuais distintos**, não um. Cada um tem escopo próprio e não deve vazar para o outro.
 
-This is a **mobile-first product** first and a marketing surface second. Most surfaces (storefront, cart, checkout, order tracking, seller config) are transactional and must feel fast, obvious, and trustworthy under a thumb. The seller-recruitment landing page and the seller onboarding flow (login, cadastro, wizard `configurar-loja`) use a deliberate marketing variant — **UrBeat Green** (see "UrBeat Green variant" below) — not the bordeaux product system documented here.
+| Superfície | Escopo | Tokens | Paleta |
+|---|---|---|---|
+| **Produto** (loja, produto, carrinho, checkout, acompanhamento, conta) | `.app-shell` | `--app-*` em `src/theme/variables.scss` | bordô + creme quente |
+| **Onboarding verde** (landing, login/cadastro do lojista, wizard `/configurar-loja`, confirmação de e-mail, login admin) | `.urbeat-onboarding` | sobrescreve `--app-*` em `src/theme/onboarding-green.scss` | verde `#6eaf4a` + neutros frios |
+| **Dashboard do lojista** (`/app/**`) | `.seller-shell` | `--dash-*` em `src/styles/seller-dashboard-bootstrap.scss` | índigo `#6d5df2` + laranja `#ff4b1f` |
+| **Admin** (`/admin/**`, `/painel/**`) | `.admin-shell` | `--admin-*` em `admin-shell.component.scss` | rampa verde `#0b2016` → `#3d9460` |
+| **Landing page** | `.urbeat-onboarding` | zinc hardcoded + `--green-*` | zinc `#18181b` + verde `#6eaf4a` |
 
-### UrBeat Green variant (landing + seller onboarding)
+`onboarding-green.scss` define `--green-50/100/500/600/700`, `--surface-alt`, `--ink-dark` usados pela landing. As telas de convite/reset de senha do admin usam `--auth-green-700` / `--auth-green-600` próprios, com os mesmos valores.
 
-The landing page and the lojista onboarding flow (login `/login-vendedor`, cadastro `/cadastro`, wizard `/configurar-loja/*`) are scoped with the `.urbeat-onboarding` class (partial `frontend/src/theme/onboarding-green.scss`), which redefines the brand tokens inside that subtree only. The product UI outside this scope stays bordeaux.
+## 2. Cores
 
-- **Green Signal** (`#6EAF4A`): primary CTAs, badges, icons, price value. Replaces bordeaux inside the scope (`--app-brand`).
-- **Green Deep** (`#5fa13d`): hover/pressed for green elements (`--app-brand-dark`).
-- **Green Wash** (`#E8F5E9`): badge fills, icon chips, hero circles, pricing header (`--app-brand-soft`).
-- **Pale Green** (`#E6F4EA`): feature icon circles on the landing page.
-- **Dark Green Text** (`#2E7D32`): label text over Green Wash.
-- **Neutrals**: white and `#F9FAFB` section backgrounds, zinc-900 (`#18181b`) for dark cards/CTA, zinc scale for text (700/600/500/400).
-- **Shadows**: soft green-tinted (`rgba(110,175,74,.16–.4)`) on green CTAs and the pricing card; neutral soft shadows elsewhere.
-- **Geometry**: pill buttons (`999px`), cards at 24px radius, hero phone frame 32px, final CTA panel 32–40px.
-- **Typography**: Plus Jakarta Sans (`var(--app-font)`) only — the prototype's Inter is replaced app-wide. Weights up to 800/900 reserved for landing headings (marketing surface only).
-- **Motion**: `float` keyframes on hero floating cards, pulse on live dots, toast-style menu reveal; all disabled under `prefers-reduced-motion`.
-- **CMS**: hero title/subtitle/badge and the 6 feature descriptions are editable by the admin via `LandingPageService` (fallbacks ship the prototype copy).
+### 2.1 Produto (bordô)
 
-The system explicitly rejects three things: the **loud, ad-saturated big-delivery-app look** (iFood/Uber Eats density and banner-stacking), the **cheap templated-marketplace feel** (default-widget storefronts), and **sterile corporate-SaaS blandness** (cold gray dashboards) — even on the seller-facing config screens.
+Definidas em `src/theme/variables.scss` como `:root`. Sempre use o token; o hex só aparece como fallback (`var(--app-brand, #D54A51)`).
 
-**Key Characteristics:**
-- Warm cream canvas, single bordeaux accent used sparingly (≤10% of any screen).
-- Mobile-first: thumb-reachable actions, ≥44px touch targets, pill CTAs, `env(safe-area-inset-bottom)` everywhere.
-- Rounded geometry: containers capped at 26px (radius-xl); actions and chips go full pill (`999px`).
-- Flat-by-default surfaces; shadows are soft, diffuse, warm-toned, and never paired with a hard border.
-- Premium through space, hierarchy, and typographic care — not through more color or more decoration.
-- Skeleton loaders for content, pastel toasts for feedback, error banners with clear retry affordances.
+- **Bordô** (`--app-brand` `#D54A51`): CTA primário, chip ativo, preço, barra de carrinho, foco. `--app-brand-rgb` existe para compor `rgba()`.
+- **Bordô profundo** (`--app-brand-dark` `#B63A41`): estado pressionado.
+- **Bordô claro** (`--app-brand-soft` `#FDECEE`): hover de cards, fundo de seleção. `--app-brand-shadow` (`rgba(213,74,81,.18)`) é o anel de foco e o glow.
+- **Verde de status** (`--app-success-green` `#119441`): somente status (loja aberta, economia, confirmado). `--app-success-soft` `#dcfce7` para fundos.
+- **Fundo** `--app-bg` `#ede9e3`; **fundo quente** `--app-bg-warm` `#fbf7f2`; **shell gradiente** `--app-shell-bg` (`#fffdf9 → #fbf6ef`).
+- **Superfícies** `--app-surface` `#ffffff`, `--app-surface-soft` `#fff8f0`.
+- **Texto**: `--app-ink` `#161616` (títulos globais), `--app-text-primary` `#171717`, `--app-ink-soft` `#3a3632`, `--app-slate-warm` `#565049`, `--app-text-secondary` `#5a5a63`, `--app-muted-strong` `#6f6f6f`, `--app-text-muted` `#767680` (só metadado terciário), `--app-muted-warm` `#b5a89e` (desabilitado).
+- **Bordas** `--app-line` e `--app-border-light` (mesmo valor `#eadfd6`), `--app-border-medium` `#d6d0cc`, `--app-hairline-warm` `#f3efe9`.
+- **Erro** `--app-error` `#D32F2F`, `--app-error-soft`/`--app-error-bg` `#fef2f2`, `--app-error-border` `#fecaca`.
+- **Marrom** `--app-brown` `#6c4634`: ícones inativos.
 
-## 2. Colors
+### 2.2 Onboarding verde
 
-A warm cream-and-bordeaux palette: one saturated brand hue against a warm neutral canvas, with functional green reserved for status only.
+- `--app-brand` `#6eaf4a`, `--app-brand-dark` `#5fa13d`, `--app-brand-soft` `#e8f5e9`, `--app-brand-shadow` `rgba(110,175,74,.22)`.
+- Fundos: `--app-bg` e `--app-bg-warm` viram `#f9fafb`; `--app-surface-soft` `#f2faf0`; `--app-wizard-bg` `#f5f6fb`.
+- `--ion-background-color` vira branco puro.
+- `--app-accent-red` é remapeado para o verde, então qualquer uso legado de "accent red" no escopo fica verde de propósito.
 
-### Primary
-- **Bordeaux Signal** (`#D54A51`): The brand's one voice. Primary CTA fills, active chip states, floating cart bar, selected radio indicators, focus accents, the theme color. On a warm cream field it reads as confident and refined, not alarming.
-- **Bordeaux Deep** (`#B63A41`): Pressed/active state for bordeaux elements. Appears in response to touch, never at rest.
-- **Bordeaux Wash** (`#FDECEE`): Tinted fill behind selected cards, warning banners, delivery icons, and hover states on product cards, chips, and quantity controls.
+### 2.3 Dashboard do lojista
 
-### Secondary
-- **Success Green** (`#119441`): Discounts, savings labels, free-shipping indicators, confirmed-order checkmarks, and completed timeline steps. Green is a status language, never a decoration.
+Definidas em `.seller-shell` (`seller-dashboard-bootstrap.scss`):
 
-### Neutral
+| Token | Valor | Uso |
+|---|---|---|
+| `--dash-bg` | `#f5f6fb` | canvas |
+| `--dash-surface` | `#fff` | cards |
+| `--dash-text` | `#111426` | texto principal |
+| `--dash-muted` | `#7d8298` | texto secundário |
+| `--dash-muted-strong` | `#565b70` | texto terciário |
+| `--dash-line` | `#e7e9f3` | bordas |
+| `--dash-primary` | `#6d5df2` | ação primária |
+| `--dash-primary-strong` | `#5b4de2` | hover/pressed |
+| `--dash-primary-soft` | `#eeeaff` | fundo de seleção |
+| `--dash-orange` | `#ff4b1f` | destaque/laranja |
+| `--dash-orange-2` | `#ff763f` | gradiente do laranja |
+| `--dash-orange-strong` | `#c2410c` | laranja pressionado |
+| `--dash-green` | `#19b86a` | status positivo |
+| `--dash-green-soft` | `#e8f8ef` | fundo do status |
 
-The neutral ramp is **warm** end to end — every grey carries a faint red/brown cast so nothing on a Urbeat screen reads as cold "enterprise SaaS" grey.
+`body:has(.seller-shell)` recebe `background: #f5f6fb` e o shell ocupa a tela toda (`max-width: none`, `border-radius: 0`).
 
-- **Warm Cream** (`#ede9e3`): The primary page background across the entire product (`--app-bg`). Every surface floats on this.
-- **Warm Background** (`#fbf7f2`): Secondary warm background for nested panels and the app-shell gradient.
-- **Pure Surface** (`#ffffff`): Cards, sheets, inputs, modals, product cards, and all elevated containers.
-- **Soft Surface** (`#fff8f0`): Barely-warm surface for selected or accent-tinted panels (active receive cards, active payment options).
-- **Warm Hairline** (`#f3efe9`): Subtle fill for inactive chips, ghost backgrounds, and skeleton shimmer gradients.
-- **Ink** (`#161616`): Primary text. Near-black, not pure black. Page titles, section headers, store names.
-- **Primary Text** (`#171717`): Product names, strong labels, headings, emphasis.
-- **Ink Soft** (`#3a3632`): Warm dark grey for secondary headings and structural type.
-- **Slate Warm** (`#565049`): Warm mid grey for tertiary structure and metadata labels.
-- **Secondary Text** (`#6f6f76`): Supporting labels, descriptions, secondary copy.
-- **Muted Strong** (`#6f6f6f`): AA-safe tertiary text — the floor for visible copy. Never go below this for body text.
-- **Muted Text** (`#8c8c91`): Input placeholders and purely decorative hints. Never used for readable content.
-- **Muted Warm** (`#b5a89e`): Warm light grey for disabled states, inactive icon fills.
-- **Border Light** (`#eadfd6`): Dividers, input strokes, card borders, subtle separators.
-- **Border Medium** (`#d6d0cc`): Stronger borders for emphasis, disabled button fills.
-- **Brown** (`#6c4634`): Inactive icons, tertiary icon accents on unselected receive/payment cards.
+Cores de apoio que aparecem no dashboard sem token: azul `#3478ff` sobre `#edf4ff` (ícone padrão do `metric-card`), laranja `#fff1ea`/`#c2410c`, amarelo `#fff5df`/`#f6a500`, verde `#e8f8ef`/`#19b86a`, vermelho `#feecec`/`#ef4444` e neutro `#f3f4f8`.
 
-### Named Rules
-**The One Bordeaux Rule.** Bordeaux Signal (`#D54A51`) appears on ≤10% of any screen — the CTA, the active state, the selected chip, the floating cart. Its scarcity is what makes it read as premium. Two bordeaux things competing for attention on one screen is a bug.
+### 2.4 Admin
 
-**The Status-Only Rule.** Green is a status language, not a palette color. Green means "saved/confirmed/free." Never use it to decorate or as a secondary accent.
+`:host` de `.admin-shell` define a rampa: `--admin-green-950` `#0b2016`, `900` `#113023`, `800` `#163f2b`, `700` `#1f5138`, `600` `#2f7a4e`, `500` `#3d9460`, `100` `#e6f2e9`, `50` `#f1f8f3`; `--admin-ink` `#14211a`, `--admin-muted` `#5d6f63`, `--admin-line` `#dbe6de`, `--admin-surface` `#fff`, `--admin-canvas` `#f3f7f3`. Sidebar: `linear-gradient(180deg, var(--admin-green-800), var(--admin-green-950))` com texto `#eaf5ed`.
 
-**The Solid-Fill Rule.** Primary buttons use a solid Bordeaux Signal fill. The global `.btn-primary` class currently ships a linear gradient; treat that as a legacy exception to be phased out in favor of the solid-fill canonical style used by floating-cart bars, continue buttons, and category chips.
+### 2.5 Landing
 
-## 3. Typography
+Zinc hardcoded: `#18181b`, `#27272a`, `#3f3f46`, `#52525b`, `#71717a`, `#e4e4e7`, `#f4f4f5`, `#fafafa`, `#f9fafb`; acentos via `--green-500/600/700` e `--green-50/100`. Toasts/pills pastel usam `#fffbeb`, `#fff1f2`, `#eff6ff`, `#e11d48`, `#d97706`.
 
-**Product Font:** Inter (with `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif`) — the entire product UI. Loaded via Google Fonts at weights 400, 500, 600, 700, 800.
+## 3. Tipografia
 
-**Landing Font:** Poppins — seller-recruitment landing page only. Never enters the product UI.
+**Fonte única:** Plus Jakarta Sans (`--app-font`), carregada em `theme/global.scss` nos pesos 400–800. `ion-font-family` também aponta para ela.
 
-**Mono Font:** JetBrains Mono (with `ui-monospace, monospace`) — landing accents and order codes. In the product, order numbers use Inter 600.
+- **Títulos globais** (`h1`–`h5` em `global.scss`): peso 800, `letter-spacing: -0.04em`, cor `--app-ink`.
+- **`.page-title h1`**: 29px / 800 / -0.04em.
+- **Dashboard**: base 14px, escala em uso 10–13px para apoio e 16–28px para títulos; pesos 600/650/700/800 dominantes.
+- **Landing**: Plus Jakarta Sans também (não há Poppins no CSS).
+- **Fallback**: `-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif`.
 
-**Character:** Inter runs from 400 (body) through 800 (headings) with tight letter-spacing on large type. The pairing is single-sans: one family in multiple weights is enough. Poppins is reserved for the marketing voice.
+Pesos efetivamente usados no CSS: 400, 500, 600, 650, 700, 750, 800, 850, 900. A escala canônica é **400/500/600/700/800**; 650/750/850/900 existem em código legado (ver §6).
 
-### Hierarchy
-- **Headline** (Inter 700, 22px, lh 1.2): Page titles, section headers, store name on the store page. Uses `font-weight: 800` at the largest sizes (29px+ page titles).
-- **Title** (Inter 700, 17px, lh 1.3): Card titles, product names, list-item headers, payment-option labels.
-- **Body** (Inter 400, 15px, lh 1.5): Descriptions, running copy. Cap prose at 65–75ch. `text-wrap: pretty` on long blocks.
-- **Label** (Inter 600, 12px, tracking 0.3px): Metadata, cart-item text, prices' supporting text, small captions, timeline step labels.
-- **Mono** (JetBrains Mono 500, 13px): Landing technical accents and order codes. Product UI uses Inter for numeric data.
+`index.html` ainda carrega **Poppins** e **JetBrains Mono**, que o CSS não usa.
 
-**Font-weight ceiling:** 800 is the absolute maximum across the entire system. Weight 850 appears in legacy code (`.page-title h1` in `global.scss:188`) — this is a bug; cap at 800.
+## 4. Elevação, raios e espaçamento
 
-**Letter-spacing floor:** −0.04em. Never go tighter. Headings use −0.035em to −0.04em tracking.
+### Tokens
 
-### Named Rules
-**The Two-Voices Rule.** The landing page and the seller onboarding flow (`.urbeat-onboarding` scope) use the UrBeat Green variant documented in the Overview; the product UI (storefront, checkout, seller dashboard) uses the bordeaux system documented here. Never bring UrBeat Green into the product UI or bordeaux into the onboarding/landing scope.
+- `--shadow-sm` `0 8px 22px rgba(33,20,8,.07)` — cards, headers.
+- `--shadow-md` `0 14px 34px rgba(33,20,8,.09)` — quase não usado (1 ocorrência).
+- `--shadow-lg` `0 30px 90px rgba(0,0,0,.18)` — shell desktop, sheets.
+- `--shadow-none` `0 0 0 transparent`.
+- Auxiliares: `--shadow-panel` `0 -10px 26px rgba(0,0,0,.04)`, `--shadow-logo` `0 12px 26px rgba(0,0,0,.14)`, `--shadow-search` `0 7px 20px rgba(0,0,0,.03)`.
+- Dashboard usa sombras próprias: `0 14px 34px rgba(40,44,80,.04–.07)` e glow índigo `0 0 0 3px` com 15% de opacidade.
 
-**The Placeholder-Is-Not-Body Rule.** The codebase overrides browser-default placeholder opacity: `input::placeholder { color: var(--app-text-secondary) }` — secondary text, not muted. This is correct. Muted (`#8c8c91`) is reserved for tertiary metadata only. Real body text uses Primary Text or Secondary Text to hold AA contrast.
+### Raios
 
-## 4. Elevation
+Escala canônica (`variables.scss`): `--radius-sm` 10, `--radius-md` 14, `--radius-lg` 18, `--radius-xl` 26, `--radius-2xl` 34, `--radius-full` 999.
 
-Flat-by-default with soft, diffuse shadows for genuine elevation only. Depth comes primarily from the cream-vs-white tonal contrast (white surfaces float on `#ede9e3`), not from heavy shadows. Borders and shadows are never paired on the same element — choose one.
+Na prática também aparecem 8, 11, 12, 13, 16, 22, 28, 32 e 40px em componentes específicos (sheet de produto 28px, cards do dashboard 22px, store panel 34px).
 
-### Shadow Vocabulary
-- **Small** (`--shadow-sm: 0 8px 22px rgba(33, 20, 8, .07)`): Cards, product cards, receive/address cards, category metric bars at rest.
-- **Medium** (`--shadow-md: 0 14px 34px rgba(33, 20, 8, .09)`): Interactive surfaces, sticky headers, hovered cards (not actively used in current code; available).
-- **Large** (`--shadow-lg: 0 30px 90px rgba(0, 0, 0, .18)`): Bottom sheets, modals, the app-shell on desktop breakpoints.
-- **None** (`--shadow-none: 0 0 0 transparent`): The explicit "no shadow" reset, used to clear inherited shadows.
+### Espaçamento
 
-**Bordeaux glow** is used for interactive elevation on the floating cart bar (`0 10px 26px var(--app-brand-shadow)`) and active timeline dots (`box-shadow: 0 0 0 4px var(--app-brand-shadow)`). This is a purposeful identity signal, not generic depth.
+`--space-1..8` = 4, 8, 12, 16, 20, 24, 32, 40. Telas do produto usam gutter lateral de 18–22px; o dashboard usa 24px.
 
-### Named Rules
-**The Soft-And-Wide Rule.** Shadow blur is always ≥ the vertical offset and opacity stays ≤0.18. If a shadow looks like a hard line under a card, it's wrong. Never pair a 1px border with a drop shadow on the same element — pick tonal separation OR one shadow.
+### Shell
 
-**The Tonal-First Rule.** The primary depth mechanism is the cream background under white surfaces. Shadows are secondary. A card without a shadow on the cream canvas still reads as elevated.
+- Mobile: `.app-shell` largura 100%, fundo `--app-shell-bg`.
+- Desktop (`min-width: 900px`): `body` com padding vertical 28px; `.app-shell` com `60vw`, `max-width: 620px` (720px em `≥1400px`), `border-radius: 34px`, `--shadow-lg`.
+- O dashboard ignora isso: `.seller-shell.app-shell` volta a `width: 100%`, sem raio nem sombra.
 
-## 5. Components
+## 5. Componentes
 
-Every interactive component ships all seven states: default, hover, focus-visible, active, disabled, loading (skeleton), and error. No half-shipped components.
+Todos os interativos devem ter default, hover, focus-visible, active, disabled; estados de carregamento usam skeleton e de erro banner inline.
 
-### 5.1 Buttons
+### 5.1 Botões (produto)
 
-All actions are pill-shaped (`999px`). This is a brand signature — rectangular buttons do not exist in the product UI.
+- **`.btn-primary`** (`global.scss`): largura 100%, padding `16px 20px`, fill sólido `--app-brand`, texto branco 16px/700, `letter-spacing: .3px`, pill (`--radius-full`), transition `background .15s / opacity .15s / transform .05s`. Active → `--app-brand-dark` + `scale(.98)`. Disabled → fill `--app-border-medium`, `not-allowed`.
+- **`.btn-secondary`**: transparente, texto `--app-brand` 16px/700, padding 12px, active → `--app-brand-dark`.
+- **`.circle-btn`**: 54×54, 50%, `rgba(255,255,255,.96)`, `--shadow-sm`, active `scale(.95)`.
+- **`.ghost-btn`**: sem borda, sem fundo, herda cor.
+- No onboarding verde, `.btn-primary` ganha borda 1px verde e hover `--app-brand-dark`.
+- Anel de foco: `box-shadow: 0 0 0 3px var(--app-brand-shadow)`.
 
-- **Primary (`btn-primary`):** Bordeaux Signal solid fill (`#D54A51`), white text, Inter 700 16px, padding `16px 20px`, full-width on mobile, `letter-spacing: 0.3px`. Canonical style is solid fill. The existing class uses a linear gradient (brand → brand-dark); that is a legacy exception to be phased out.
-- **Pressed:** Fills to Bordeaux Deep (`#B63A41`), scales to 0.98. No hover-lift on touch.
-- **Disabled:** Replaces fill with border-medium (`#d6d0cc`), `cursor: not-allowed`, no shadow.
-- **Secondary (`btn-secondary`):** Transparent, bordeaux text, no border, Inter 700 16px, padding `12px`. Presses to bordeaux-deep.
-- **Ghost (`ghost-btn`):** Borderless, transparent background, inherits text color. For icon-only actions: remove, close, back.
-- **Circle (`circle-btn`):** 54px × 54px, `border-radius: 50%`, near-white (`rgba(255,255,255,.96)`), shadow-sm. Used for back chevrons in hero overlays. Presses to scale 0.95.
-- **Cart Button (`cart-btn` - product detail):** Full pill, 58px height, brand solid fill, white text, icon + two-line label (`13px` body / `15px` strong total). Flex layout, gap 10px. Disabled: `opacity: 0.5`, `cursor: not-allowed`.
-- **Retry (`btn-retry` - error banners):** Pilled, white surface, border-light stroke, bordeaux text, 13px weight 600, padding `8px 16px`. Hover shifts border to brand.
-- **Focus-visible:** All buttons get a ring: primary uses `box-shadow: 0 0 0 3px var(--app-brand-shadow)`.
+### 5.2 Loja (storefront)
 
-All button transitions: `opacity 0.15s` / `transform 0.05s` (press), `border-color 0.15s` (hover). No spring or bounce curves.
+- **Hero**: 286px, fundo `--app-ink` com imagem `object-fit: cover`, overlay `linear-gradient(180deg, rgba(0,0,0,.2), rgba(0,0,0,.05) 42%, rgba(0,0,0,.44))`.
+- **Painel**: `margin-top: -58px`, `border-radius: 34px 34px 0 0`, fundo branco, `padding: 146px 18px 0`, `z-index: 8`, `box-shadow: 0 -10px 26px rgba(0,0,0,.04)`.
+- **Logo**: 144×144 com imagem 132×132, anel branco de 6px, `top: -26px` centralizado, `box-shadow: var(--shadow-logo)`.
+- **Título**: `clamp(1.3rem, 3.5vw, 1.55rem)`, peso 700, -0.04em, centralizado. **Subtítulo**: 14px `--app-text-secondary`.
+- **Métricas** (`store-metrics`): grid 3 colunas, borda 1px `--app-border-light`, raio 18px, `padding: 12px 6px`, divisores verticais; ícone 16px, valor 13px/700, label 10px `--app-text-muted`. Status aberto em `--app-success-green`.
+- **Abas de categoria** (`category-tabs`): sticky no topo com `env(safe-area-inset-top)`, scroll horizontal, `gap: 8px`, `touch-action: pan-x`, `overscroll-behavior-x: contain`; aba com `min-height: 44px`, radius 999, 11px/700; no desktop ganha scrollbar fina de 4px em `rgba(213,74,81,.35)`.
+- **Product card** (`product-card`): grid `minmax(0,1fr) 78px`, `padding: 9px 0`, **sem borda em volta** — só `border-bottom: 1px solid var(--app-border-light)`, raio 0; imagem 78px; nome 14px/700; descrição 12px em 2 linhas; preço 13px/700 `--app-brand`. Hover: `color-mix(brand-soft 45%, #fff)`. Active: `scale(.985)`. Abaixo de 400px a coluna vira 88px, a mídia 88×80 e os textos sobem 1px.
+- **Barra de carrinho flutuante** (`floating-cart`): 48px de altura, `border-radius: 8px`, fill `--app-brand`, grid `54px 1fr 1px auto`, `padding: 0 18px`, `box-shadow: 0 4px 16px rgba(213,74,81,.3)`. Badge `.cart-count` branco de 19px, `border: 2px solid var(--app-brand)`, texto bordô 10px/800, `top: -4px; right: -6px`.
+- **Sem busca por texto**: a vitrine não tem campo de busca nem botão de filtro. A navegação é feita pelas abas de categoria e pelas prateleiras especiais, com estado em `StoreFilterStateService`.
+- **Erro**: `.error-banner` em `--app-error-soft`/`--app-error-border`; `.btn-retry` pill branco com borda `--app-border-light` e texto bordô.
+- **Skeletons**: `skeleton-hero/panel/logo/title/sub/metrics/tabs/card` com shimmer em `--app-border-light`/`--app-hairline-warm`.
 
-### 5.2 Quantity Control (product detail + cart)
+### 5.3 Produto (detail)
 
-Used on the product-detail sticky bar and inside cart product cards.
+- Bottom sheet com `border-radius: 28px 28px 0 0`, `max-width: 620px`, `box-shadow: 0 -12px 32px rgba(0,0,0,.14)`, handle de 4px.
+- Opções: botões `min-height: 56px`, 10px de raio, borda `--app-border-light`; ativo → borda `--app-brand` + fundo `--app-brand-soft`; badge de check 22px no canto.
+- Labels de obrigatório: 11px/700, pill, fundo `--app-brand-soft`.
+- A barra de ação inferior é sticky e usa o padrão `sticky-action-bar`; o comentário no componente referencia o estado disabled do `DESIGN.md` (`border-medium`, sem sombra).
 
-- **Product-detail variant (`qty`):** 58px height, `border-radius: 18px`, `1.5px solid border-light`, white fill. Three equal zones: minus button (40px circle, brand text, hover → bordeaux-wash bg) / value (weight 800, ink, centered) / plus button (same as minus).
-- **Cart variant (`cart-qty-pill`):** 46px height, `border-radius: 16px`, three-zone grid (30px / 36px / 30px), border-light stroke, white fill, `inset 0 0 0 1px rgba(255,255,255,.55)` inner highlight. Hover → bordeaux-wash bg; active → brand fill with white icon.
-- **Minus/Plus buttons:** 30px circle, borderless, transparent, brand text. Font-size 15–17px.
+### 5.4 Carrinho
 
-### 5.3 Chips (category filters)
+- `.cart-qty-pill`: 40px de altura, radius 16px, grid `28px 36px 28px`, borda `rgba(234,223,214,.9)`, `inset 0 0 0 1px rgba(255,255,255,.55)`; botões 30px circulares em `--app-brand`. No breakpoint estreito vira 38px/94px.
+- `.cart-product-card`, `.summary-card`, `.cart-remove` e o estado vazio seguem os tokens do produto.
+- `color: #141414` em `.cart-remove` é o único hex fora de token na tela.
 
-- **Style:** Pill (`999px`), white surface, `1px solid border-light`, padding `0 18px`, height 46px. Inter 15px weight 700.
-- **Active:** Fills Bordeaux Signal, white text, weight 800.
-- **Hover:** Fills Bordeaux Wash, border shifts to brand-shadow, text turns bordeaux. Active chips stay brand-filled on hover.
-- **Layout:** Horizontal scroll row (`flex`, `nowrap`), no scrollbar, `overscroll-behavior-x: contain`, `touch-action: pan-x`. Right-edge fade via a 22px `::after` pseudo-element. Rendered inside a `<nav role="tablist">`.
+### 5.5 Checkout
 
-### 5.4 Cards / Containers
+- `.option-card` de pagamento/entrega: `min-height: 78px`, grid `24px 56px 1fr 24px`, `padding: 14px`, `border-radius: var(--radius-lg)`, `1px solid var(--app-line)` + `--shadow-sm`; ativo → borda `--app-brand` + `--app-surface-soft`; rádio customizado de 22px com borda 2px; foco via `:has(.payment-input:focus-visible)` com `outline: 3px solid var(--app-brand-shadow)`.
+- OTP (`sms-verification`): `.otp-grid`, inputs separados, `.verification-error` com tokens de erro.
+- **Exceção conhecida**: `.account-save-btn` (`checkout/customer-page.component.scss:323`) usa o laranja do dashboard (`#ff4b1f` / hover `#ff763f` / active `#e24119`). Está listado em §6.
 
-- **Default card (`card`):** `border-radius: 18px` (`--radius-lg`), white surface, `1px solid border-light`, shadow-sm, padding `16px`. Never pair border and shadow on the same element.
-- **Store panel sheet:** `border-radius: 34px 34px 0 0` (`--radius-2xl`), white surface, `margin-top: -58px`, `padding: 146px 18px 0`, z-index 8, `box-shadow: 0 -10px 26px rgba(0,0,0,.04)`. Pulled up 58px over the hero; the overhang creates depth. The 146px top padding keeps identity content below the logo.
-- **Product detail sheet:** `border-radius: 32px 32px 0 0`, white surface, `margin-top: -38px`, `padding: 28px 24px calc(22px + env(safe-area-inset-bottom))`, z-index 8.
-- **Configuration card (option groups):** `border-radius: 16px`, white surface, `1px solid border-light`, shadow-sm, padding `15px 16px 14px`, `margin-bottom: 14px`. Houses variation/choice grids, flavor grids, check lists, and compact options.
+### 5.6 Inputs
 
-### 5.5 Store-specific patterns
-
-These patterns form the merchant storefront — the primary customer surface.
-
-#### Store Hero
-- **Dimensions:** 286px tall, full width. Background is ink (`#161616`) with an `<img>` filling `object-fit: cover`.
-- **Overlay:** `linear-gradient(180deg, rgba(0,0,0,.2), rgba(0,0,0,.05) 42%, rgba(0,0,0,.44))`. Darker at bottom to transition into the pulled-up panel.
-- **Hero actions:** Absolutely positioned, `left/right: 22px`, `top: calc(52px + env(safe-area-inset-top))`. Contains the circle back button.
-
-#### Store Logo
-- **Dimensions:** 144px × 144px outer disc, `border-radius: 50%`, white ring surface, `box-shadow: 0 12px 26px rgba(0,0,0,.14)`.
-- **Position:** Absolute to the store panel, `top: -14px`, `left: 50%`, `transform: translateX(-50%)`. Because the panel is pulled `-58px` over the hero, the disc's center lands exactly on the hero bottom edge: 72px of the logo sits above it (in the 286px hero) and 72px hangs below it over the panel. Identity content begins only below the logo.
-- **Inner image:** 132px × 132px, `border-radius: 50%`, `object-fit: contain`; the surrounding 6px stays white to form the ring.
-
-#### Store Title & Subtitle
-- **Title:** Inter 800, 34px, `letter-spacing: -0.04em`, ink color, `margin: 0`. No clamp — fixed size for consistent identity.
-- **Subtitle:** Inter, 20px, secondary text, `margin: 2px 0 22px`. Typically cuisine type.
-
-#### Store Metrics Bar
-- **Container:** `display: grid`, 3 equal columns, `1px solid border-light`, `border-radius: 18px` (radius-lg), white surface, shadow-sm, `padding: 14px 8px`, `margin-bottom: 22px`.
-- **Metric item:** Flex row, centered, `gap: 8px`, `padding: 0 8px`, `border-right: 1px solid border-light` (last child has none).
-  - **Icon:** Ionic icon, 17px, secondary text. Green (`#119441`) when store is open.
-  - **Strong:** 15px, weight 800, ink. Green when status is "Aberta".
-  - **Span:** 11px, muted text (`#8c8c91`), the metric label.
-
-#### Search Box
-- **Container:** `display: flex`, `gap: 14px`, centers the search pill and optional filter button.
-- **Pill:** 62px height, `border-radius: 999px`, white fill, `1px solid border-light`, `padding: 0 18px`, shadow-sm (`0 7px 20px rgba(0,0,0,.03)`). Search icon (22px, muted) + borderless `<input type="search">` (16px, primary text).
-- **Filter button (hidden by default):** 58px circle, border-light stroke, white fill, brand icon (24px), shadow-sm. Displayed when filters are active.
-
-#### Product Card
-- **Layout:** 3-column grid (`112px 1fr 42px`), `gap: 14px`, `align-items: center`, `padding: 12px`, white surface, `1px solid border-light`, `border-radius: 18px` (radius-lg), no shadow at rest.
-- **Image:** 112×96px, `border-radius: 14px`, `object-fit: cover`.
-- **Info column:** `min-width: 0` for text truncation.
-  - **Name (h3):** Inter 800, 18px, `line-height: 1.12`, `letter-spacing: -0.035em`, primary text.
-  - **Description (p):** Inter 400, 14px, secondary text, `line-height: 1.28`, clamped to 2 lines (`-webkit-line-clamp: 2`).
-  - **Price (.price):** Inter 800, 17px, bordeaux, `letter-spacing: -0.02em`, `margin-top: 6px`.
-- **Add button (.add-btn):** 36px circle, `border: 1.5px solid brand`, brand icon color, white fill, `justify-self: end`. Acts as a visual ">" affordance; actual navigation is on the whole card.
-- **Hover:** Fills Bordeaux Wash (`#FDECEE`), border shifts to brand-shadow.
-- **Active:** Scales to 0.985.
-- **Focus-visible:** Same as hover; `outline: none`.
-
-#### Floating Cart Bar
-- **Position:** `position: sticky`, `bottom: calc(84px + env(safe-area-inset-bottom))`, `z-index: 25`.
-- **Style:** 62px height, Bordeaux Signal fill, `border-radius: 999px`, white text, `box-shadow: 0 10px 26px var(--app-brand-shadow)`.
-- **Grid:** Four columns: bag icon zone (with count badge) / item count / vertical rule (1px × 28px, `rgba(255,255,255,.35)`) / total price.
-- **Badge:** White circle, 18px, brand text, positioned at top-right of bag icon.
-
-#### Category Section Header
-- **Style:** Flex, `padding: 18px 4px 2px`, `scroll-margin-top: 18px` for anchor scrolling.
-- **h2:** Inter 800, 20px, `letter-spacing: -0.035em`, ink.
-
-### 5.6 Product detail patterns
-
-These patterns form the product detail page — variations, choices, additionals, and the add-to-cart flow.
-
-#### Product Hero
-- **Dimensions:** 340px tall (280px on ≤400px), ink background, product image `object-fit: cover`.
-- **Overlay:** `linear-gradient(180deg, rgba(0,0,0,.12), transparent 52%, rgba(0,0,0,.38))`. Lighter than the store hero for product clarity.
-- **Hero actions:** Same pattern as store hero: circle back button at `top: 52px`.
-
-#### Title + Price Row
-- **Layout:** Flex between, `gap: 14px`, `align-items: flex-start`.
-- **Title (h1):** Inter 800, 33px, `letter-spacing: -0.06em`, `line-height: 1.1`, ink.
-- **Price:** Inter 800, 30px, brand, `letter-spacing: -0.04em`, `white-space: nowrap`.
-
-#### Product Description
-- Inter, 17px, `line-height: 1.45`, muted-strong (`#6f6f6f`), `margin: 16px 0 28px`.
-
-#### Section Title (variations, choices, additionals)
-- **Layout:** Flex between, `margin-bottom: 16px`.
-- **Heading (h2):** Inter 800, 27px, `letter-spacing: -0.04em`, ink.
-- **Subtitle (span):** 16px, brand, right-aligned. Typically "Escolha 1 opção".
-
-#### Required Label Badge
-- Pill (`999px`), Bordeaux Wash bg, bordeaux text, 11px weight 800, `padding: 4px 9px`, `min-height: 22px`. Appears next to option group names to indicate mandatory selection.
-
-#### Flavor Note
-- 12px, `line-height: 1.35`, with weight 800 strong in `#1b1b1f`. Explains pricing mode ("O valor será o item mais caro").
-
-#### Variation / Choice Buttons (`og-buttons`)
-- **Grid:** 3 columns (`repeat(3, minmax(0, 1fr))`), `gap: 12px`. Falls to 2 or 1 on narrow screens.
-- **Button (`og-btn`):** `min-height: 62px`, `border-radius: 10px`, `1px solid border-light`, white fill, `box-shadow: 0 6px 15px rgba(33,20,8,.035)`. Flex-column, centered text.
-  - **Name (strong):** 12px weight 700, ink.
-  - **Price (small):** 10px, `#7a7a80`, weight 500.
-- **Active:** Border shifts to brand, bg → Bordeaux Wash, shadow → `0 8px 18px var(--app-brand-shadow)`.
-- **Check badge:** 22px circle, brand fill, white checkmark, `position: absolute`, `top: -8px`, `right: -8px`, `border: 2px solid white`, `box-shadow: 0 6px 14px var(--app-brand-shadow)`. Only visible on `.active`.
-
-#### Flavor Grid (`displayStyle: buttons`)
-- **Grid:** 2 columns (`repeat(2, minmax(0, 1fr))`), `gap: 10px`.
-- **Card (`flavor-card`):** `min-height: 58px`, `border-radius: 13px`, `1px solid border-light`, white fill, padding `13px 14px`. Hidden `<input type="checkbox">` inside.
-  - **Name (strong):** 13px weight 800, ink block.
-  - **Price (span):** 12px weight 800, ink block.
-- **Active:** Same as variation button: brand border, Bordeaux Wash bg, check badge appears.
-- **Hover:** Brand border + Bordeaux Wash.
-
-#### Chip Grid (`displayStyle: chips`)
-- **Layout:** `flex-wrap`, `gap: 10px`.
-- **Chip (`acai-chip`):** Inline flex, `min-height: 42px`, `border-radius: 12px`, `1px solid border-light`, white fill, `padding: 8px 12px`, Inter 14px.
-  - **Checkbox (`chip-box`):** 22px, `border-radius: 6px`, `1.6px solid #cfcfd3`. Checked → brand fill + brand border.
-  - **Name:** Text, color `#222`.
-  - **Price (small):** 12px weight 600, brand.
-- **Checked state:** Brand border, Bordeaux Wash bg.
-
-#### Check List (`displayStyle: list` + additionals)
-- **Layout:** Vertical grid, no gap.
-- **Row (`check-row`):** Flex between, `padding: 14px 0`, `border-bottom: 1px solid border-light`, Inter 18px. Hidden `<input>` inside for accessibility.
-  - **Checkbox (`box`):** 24px, `border-radius: 7px`, `2px solid border-medium`. Checked → brand fill + brand border, white checkmark icon (14px).
-  - **Label (`check-name`):** Flex, `gap: 14px`, ink.
-  - **Price:** Brand, weight 700, 15px.
-- **Hover:** `rgba(253,236,238,.3)` background.
-- **Last row:** No bottom border.
-
-#### Compact Options (`displayStyle: checkbox`)
-- **Grid:** 2 columns (`repeat(2, minmax(0, 1fr))`), `gap: 8px`.
-- **Option (`compact-option`):** `min-height: 48px`, `border-radius: 9px`, `1px solid border-light`, white fill, `padding: 8px 10px`, Inter 11px. Hidden `<input type="checkbox">`.
-  - **Checkbox (`compact-box`):** 18px, `border-radius: 5px`, `1.5px solid #d2d2d6`.
-  - **Name (strong):** 11px weight 800, block.
-  - **Price (small):** 10px, `#77777e`.
-- **Checked:** Brand border + Bordeaux Wash + brand-filled checkbox.
-- **Hover:** Brand border + Bordeaux Wash.
-
-#### Notes Input
-- **Style:** 54px height, `border-radius: 11px`, `1px solid border-medium`, white fill. Three-column grid: pencil icon (20px, `#777`) / `<input>` (16px, `#444`) / character counter (11px, right-aligned).
-- **Placeholder:** "Ex.: sem cebola, molho à parte..." — muted text color.
-
-#### Sticky Bottom Bar (product detail)
-- **Position:** `position: sticky`, `bottom: 84px`, `z-index: 26`. Two-column grid: quantity control (128px) / cart button (1fr), `gap: 12px`.
-- **Background:** `linear-gradient(180deg, transparent, white 32%)` to fade the sheet content behind it.
-
-#### Back to Menu Link
-- Centered, bordeaux text, 18px weight 800, `margin: 18px 22px 20px`, `cursor: pointer`. Hover underlines.
-
-### 5.7 Inputs / Fields
-- **Search pill:** Pill shape (`999px`), 62px height, white fill, border-light stroke, 18px horizontal padding. Icon + borderless input inside. Focus: no visible ring shift; the pill container carries the visual weight.
-- **Form fields:** `18px` radius (`--radius-lg`), white fill, border-light stroke, padding `14px 16px`. Focus shifts border to bordeaux.
-- **Placeholder:** Uses secondary text (`#6f6f76`), not muted — the global stylesheet enforces this explicitly via `input::placeholder, textarea::placeholder`.
-
-### 5.8 Navigation
-- **Page head:** Three-column grid (54px back button / 1fr title / 54px empty), `padding: 14px 22px 22px`. Title centered, Inter 800, 22–29px, `-0.03em` to `-0.04em` tracking.
-- **E-commerce bottom actions:** Full-width pill buttons with `env(safe-area-inset-bottom)` padding. Continue/checkout buttons use a three-column grid: icon / label+subtitle / chevron.
-
-### 5.9 Selectable Cards (receive, payment, address)
-- **Style:** White surface, border-light stroke, radius-lg, shadow-sm, padding 18–20px. Grid layout with icon, text, and status indicator.
-- **Active:** Border shifts to brand (`#D54A51`), background tints to surface-soft (`#fff8f0`), radio dot fills with brand concentric circles (24px dot, 2px border, checked → brand fill with white inset).
-- **Disabled:** Opacity 0.45, grayscale 0.6, `not-allowed` cursor, `pointer-events: none`.
-- **Hover:** Border shifts to border-medium on inactive cards.
-
-### 5.10 Toasts (Ionic)
-- **Shape:** 12px radius, soft shadow (`0 4px 16px rgba(0,0,0,0.10)`), compact (36–48px max-height).
-- **Variants:** Pastel semantic tones — error (`#fee2e2` bg / `#991b1b` text), success (`#dcfce7` bg / `#166534` text), warning (`#fef3c7` bg / `#92400e` text), info (`#dbeafe` bg / `#1e40af` text). Inter 500, 13px.
-- **Grouped variant:** Multi-line, taller, left-aligned for error lists. `line-height: 1.55`.
-- **Client-side toast (product detail):** White pill surface, shadow-lg, primary text, fixed at bottom-center. Used for inline "Item adicionado" feedback.
-
-### 5.11 Skeleton Loaders
-- **Pattern:** Shimmer gradient (`border-light → hairline-warm → border-light`) with `background-size: 200% 100%` animated across. 1.5s ease-in-out infinite.
-- **Shapes:** Image placeholders (same dimensions as real content, `border-radius: 18px`), title lines (20px height, 70% width), description lines (14px height, 90% width), price lines (18px height, 40% width), pill shapes (110px × 46px, `border-radius: 16px` for quantity controls), summary rows (60% width, 18px height).
-- **Reduced motion:** Fall back to a static `border-light` fill; no animation.
-
-### 5.12 Modal / Bottom Sheet
-- **Overlay:** `rgba(0,0,0,.45)` (cart/payment modals) or `rgba(0,0,0,.4)` (checkout bottom sheets), fixed, flex-centered.
-- **Sheet:** White surface, `radius-xl` top corners (`26px 26px 0 0`), max-height 80vh, overflow-y auto. Close button: 36px circle, `rgba(0,0,0,.05)` bg, positioned top-right.
-- **Actions:** Stacked buttons at the bottom, no footer bar on sheets.
-
-### 5.13 Error Banners
-- **Style:** Red-tinted background (`#fef2f2`), red border (`#fecaca`), `border-radius: 14px` (radius-md), padding `14px 16px`.
-- **Layout:** Icon (brand, 22px) + text block (strong title + secondary description) + optional retry button (pilled, white, border-light, brand text, 13px weight 600).
-- **Context:** Appears in-store (page-level errors), in cart, and during checkout. Not a toast; stays inline until dismissed or resolved.
-
-### 5.14 Empty States
-- **Store:** Centered `<p class="empty">` with secondary text, `padding: 32px`. Content: "Nenhum item encontrado." Appears when a search or filter returns no results.
-- **Cart:** Centered layout with large bag icon (64px, muted), heading (20px weight 800), description (secondary text), and a full-width primary button to return to the store.
-
-### 5.15 Danger Zone (seller store deletion)
-- **Placement:** A standalone card after the page content — never inside the information grid — and rendered only when the seller actually has a store (`existingStoreId`).
-- **Surface:** Error tokens only: `--app-error-soft` background, `--app-error-border` border, 4px left accent in `--app-error`, `border-radius: 18px`, padding `22px 24px`, `24px` above the previous card.
-- **Copy:** Says exactly what is destroyed, what is preserved (orders and reviews stay in the history), and that the action cannot be undone.
-- **Confirmation:** Two steps inline — the destructive button opens a panel and the final button stays disabled until the seller types `excluir` (case-insensitive, trimmed). No native `confirm()` and no modal: inline expansion keeps the flow accessible and testable.
-- **States:** loading (spinner plus disabled buttons), error (inline `role="alert"` plus toast, panel stays open for retry), success (toast plus navigation to the store creation wizard).
-- **Buttons:** `--app-error` solid fill, white text, `min-height: 44px`, full width below `720px`. Never reuse the primary bordeaux fill for a destructive action.
-
-## 6. Do's and Don'ts
-
-### Do:
-- **Do** keep Bordeaux Signal (`#D54A51`) to ≤10% of any screen — one CTA, one active state, one floating bar.
-- **Do** let the cream canvas (`#ede9e3`) and white surfaces carry depth; keep shadows soft and wide.
-- **Do** design for the thumb first: full-width pill CTAs, ≥44px touch targets, `env(safe-area-inset-bottom)`.
-- **Do** use Inter exclusively in the product UI; Poppins is for the landing page only.
-- **Do** reserve green strictly for status (savings, confirmation, free-shipping indicators).
-- **Do** cap font-weight at 800; use design tokens (`var(--app-*)`) for all colors.
-- **Do** use solid Bordeaux Signal fill for canonical primary buttons — the gradient is legacy.
-- **Do** include skeleton loaders for every async content area; never ship a blank screen with a spinner.
-- **Do** respect `prefers-reduced-motion` with instant transitions, static skeletons, and no animation.
-
-### Don't:
-- **Don't** build the **loud, ad-saturated big-delivery-app look** — no banner stacks, no dense promo grids, no aggressive upsell.
-- **Don't** ship a **cheap templated-marketplace** feel — every store should read as *that merchant's* place.
-- **Don't** let seller config screens turn into **sterile corporate SaaS** — keep the warmth through cream bg and brand accent.
-- **Don't** pair a `1px` border with a drop shadow on the same element.
-- **Don't** use font-weight 850 or 900 — 800 is the ceiling. Fix the `.page-title h1` 850-weight bug.
-- **Don't** introduce a second brand accent to compete with bordeaux.
-- **Don't** use gradient fills on buttons — solid color only. Phase out the `.btn-primary` gradient.
-- **Don't** use green (#119441) for decoration or as a non-status color. It means saved, confirmed, free — nothing else.
-- **Don't** use muted text (`#8c8c91`) for body copy or labels — it fails AA contrast on white. Use secondary text (`#6f6f76`) or muted-strong (`#6f6f6f`) at minimum.
-- **Don't** use Poppins in any product UI surface — product is Inter-only.
-- **Don't** default to a modal when inline expansion, a bottom sheet, or an inline state change would work. Exhaust alternatives first.
-- **Don't** use `box-shadow` values greater than `0.18` opacity or blur tighter than the vertical offset.
+- Não há estilo global de input; cada tela define o wrapper. O padrão do checkout (`.field`) é: `min-height: 56px`, fundo `--app-surface`, borda 1px `--app-border-light`, `border-radius: var(--radius-md)`, `padding: 14px 13px 5px`, `--shadow-sm`; `:focus-within` → borda `--app-brand`; inválido → borda `--app-error` e sombra removida, com label/ícone em `--app-error`.
+- O `input` interno é transparente, sem borda, 14px, `--app-ink`; o label flutua no padding superior.
+- `input::placeholder, textarea::placeholder` → `--app-text-secondary` com `opacity: 1` (AA). Nunca usar `--app-text-muted` para placeholder.
+
+### 5.7 Toasts
+
+`.urbeat-toast` base: raio 12px, `0 4px 16px rgba(0,0,0,.10)`, altura 36–48px, 13px/500, container `6px 12px`. Variantes pastel: error `#fee2e2`/`#991b1b`, success `#dcfce7`/`#166534`, warning `#fef3c7`/`#92400e`, info `#dbeafe`/`#1e40af`. A variante `-grouped` usa `white-space: pre-line`, `line-height: 1.55` e alinhamento à esquerda.
+
+### 5.8 Dashboard do lojista
+
+- Base 14px/1.5, Plus Jakarta Sans.
+- Cards: raio 22px, borda `--dash-line`, sombra `0 14px 34px rgba(40,44,80,.06–.07)`.
+- **`metric-card`** (componente compartilhado, `shared/components/metric-card`): `min-height: 112px`, grid `48px 1fr`, `border-radius: 22px`; barra lateral `::before` de 4px × 44px, `border-radius: 0 999px 999px 0`, gradiente `#ff763f → #ff4b1f`; ícone 46px com raio 16px; rótulo 11px/800 `#7d8298`; valor 26px/800 `#111426`. Variante `.seller-shell .metric-card` usa ícone 52px, `min-height: 132px` e **sem** a barra lateral.
+- Ações primárias em `--dash-primary`; foco com anel índigo de 3px a 15%.
+- Estados positivos em `--dash-green` com fundo `--dash-green-soft`.
+- Listas de pedidos usam 750/900; ver §6.
+
+### 5.9 Admin
+
+- Layout de duas colunas: sidebar 280px + conteúdo fluido, altura 100dvh.
+- Sidebar com gradiente verde escuro, links 12–13px; item ativo recebe fundo claro; `is-featured` usa destaque próprio.
+- Conteúdo em `--admin-canvas` com cards `--admin-surface`, borda `--admin-line`, textos `--admin-ink`/`--admin-muted`.
+- Telas de autenticação do admin (login, convite, reset) usam a variante verde: convite/reset definem `--auth-green-700` `#1f5138` e `--auth-green-600` `#2f7a4e`; o login herda `.urbeat-onboarding`, então seu fundo é `#f9fafb` com `radial-gradient(circle at 50% 0%, rgba(var(--app-brand-rgb), .12), transparent 34%)` — verde, porque `--app-brand-rgb` já foi remapeado no escopo.
+
+### 5.10 Landing
+
+- Seções em branco, `#f9fafb` e zinc-900 (`#18181b`) para blocos escuros.
+- CTAs e ícones em `--green-500`, hover `--green-600`, texto sobre `--green-50` em `--green-700`.
+- Cards e hero com raios de 24–40px; sombras neutras suaves.
+
+## 6. Dívidas visuais conhecidas
+
+Estas são inconsistências reais no código atual. Não são padrões a seguir — estão listadas para que o próximo trabalho corrija, não propague.
+
+1. **Laranja em superfície de cliente** — `checkout/customer-page.component.scss:323` usa `#ff4b1f`, cor do dashboard. Deveria ser `var(--app-brand)`.
+2. **Pesos acima de 800** — 12 ocorrências de `850` (`store-products.shared.scss` 10, `seller-shell` 2) e 4 de `900` (`recent-orders-list` 3, `landing-page` 1). Ceiling canônico é 800.
+3. **Tokens de raio inexistentes** — 6 usos de `var(--app-radius-md)` / `var(--app-radius-lg)`; os tokens definidos são `--radius-md`/`--radius-lg`. Funcionam hoje só pelo fallback.
+4. **Fallbacks desatualizados** — `store-metrics` usa `var(--app-text-secondary, #6f6f76)` e `var(--app-text-muted, #8c8c91)`; os tokens valem `#5a5a63` e `#767680`. O `#b42318` do estado fechado é hex cru.
+5. **Fallback de erro divergente** — páginas do admin usam `var(--app-error, #8a2c2c)`; o token global é `#D32F2F`.
+6. **Borda + sombra no mesmo elemento** — dezenas de blocos, incluindo `.card` global (`global.scss:147`), `.option-card` e os cards do dashboard. Escolher separação tonal **ou** sombra.
+7. **Fontes carregadas sem uso** — `index.html:71` carrega Poppins e JetBrains Mono; nenhum SCSS/HTML/TS as usa.
+8. **Nome enganoso** — `.link-orange` pinta bordô (`--app-brand`).
+9. **Anel de foco bordô dentro do dashboard** — `.metric-card:focus-visible` (`shared/components/metric-card`) usa `var(--app-brand-shadow)`, que no `.seller-shell` continua bordô. Deveria usar o anel índigo.
+10. **Cores sem token** — dashboard e admin expõem acentos próprios que não existem em `--dash-*`/`--admin-*` (azul `#3478ff`, amarelo `#f6a500`, vermelho `#ef4444`). Ou viram tokens, ou saem.
+11. **Três escalas de cor paralelas** — dashboard (`--dash-*`) e admin (`--admin-*`) não usam `--app-*`. Isso é intencional hoje; qualquer unificação precisa ser decidida antes de começar, não durante.
+
+## 7. Regras que o código segue
+
+- Use `var(--app-*)` em superfícies de produto; hex cru só como fallback dentro de `var()`.
+- Bordô é acento, não decoração: CTA, estado ativo, preço, barra de carrinho.
+- Verde de status (`#119441`) só significa aberto/confirmado/economia — nunca decoração.
+- Toque mínimo 44px; respeite `env(safe-area-inset-*)`.
+- Respeite `prefers-reduced-motion` (tratado globalmente em `global.scss`).
+- Skeleton para conteúdo assíncrono; erro inline com retry; toast para feedback transitório.
+- Mobile-first; desktop do produto é um shell centralizado de 620–720px.
+- Marca em texto voltado ao usuário é sempre minúscula (`urbeat`).

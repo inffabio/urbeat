@@ -73,8 +73,8 @@ scenario deliberately avoids that path for new identities:
 2. `POST /api/auth/register/seller` is then used as a **role promotion** for that already-confirmed
    identity, authenticating with the customer access token as ownership proof. It adds the Seller
    role and credential; it does not queue a confirmation e-mail because the identity is confirmed.
-3. The script asserts the promotion response has `emailConfirmationPending === false`. If that
-   contract ever changes, it fails closed before creating more accounts.
+3. The script fails closed if the promotion response reports `emailConfirmationPending === true`. If
+   that contract ever changes, it aborts before creating more accounts.
 
 The bootstrap relies on the anonymous `/api/checkout/customer-session` endpoint, which creates
 confirmed customer identities by design for the guest checkout flow. Confirm that endpoint is
@@ -153,8 +153,9 @@ pwsh ./scripts/load/run-urbeat-business-load.ps1 `
   -Duration 30s
 ```
 
-This creates one anchor store in `setup()` and uses the remaining VUs for customers/orders. The
-anchor store is isolated by `RUN_ID` and is published/open so checkout can succeed.
+With the default split, `-Vus 5` gives 1 seller VU (which onboards another store) and 4 customer
+VUs. `setup()` additionally creates one anchor store before any VU starts; it is isolated by
+`RUN_ID` and is published/open so checkout can succeed.
 
 ### Low-load authorized remote run
 
@@ -278,8 +279,10 @@ off by default because it doubles seller-side write load.
 | --- | --- | --- | --- |
 | `-BaseUrl` | `BASE_URL` | `http://localhost:5000` | API origin; no path/credentials/query. Redirects are disabled, so use the canonical http/https origin. |
 | `-Mode` | n/a | `Plan` | `Plan`, `Preflight`, or `Run`. |
+| `-AllowRemote` | n/a | off | Required whenever `-BaseUrl` is not loopback. |
+| `-BusinessTestAuthorized` | n/a | off | Required for `Run`; confirms the target is non-production and mutable testing is authorized. |
 | `-Vus` | `VUS` | `5` | Total VUs; max 300. |
-| `-SellerVus` | `SELLER_VUS` | 10% (min 1 for VUS >= 5) | Seller onboarding VUs. |
+| `-SellerVus` | `SELLER_VUS` | 10% (min 1) for VUS >= 5; `0` below | Seller onboarding VUs. |
 | `-CustomerVus` | `CUSTOMER_VUS` | remainder | Customer order VUs. |
 | `-Duration` | `DURATION` | `30s` | Customer hold duration. |
 | `-RampUpDuration` | `RAMP_UP_DURATION` | `30s` | Customer ramp-up. |
@@ -293,16 +296,21 @@ off by default because it doubles seller-side write load.
 | `-TargetDeliveryCity` | `TARGET_DELIVERY_CITY` | `São Paulo` | Synthetic address city. |
 | `-RunId` | `RUN_ID` | generated | 3-32 chars of lowercase letters, digits, and single hyphens. |
 | `-SellerPoolPath` / `-CustomerPoolPath` | `SELLER_POOL_JSON` / `CUSTOMER_POOL_JSON` | none | Confirmed account pools. |
+| `-AnchorSellerEmail` | `ANCHOR_SELLER_EMAIL` | none | Dedicated seller for `setup()`'s anchor store; requires `URBEAT_LOAD_ANCHOR_SELLER_PASSWORD`. |
 | `-AllowSyntheticAccountCreation` | `ALLOW_SYNTHETIC_ACCOUNT_CREATION` | false | Confirmed Customer → Seller bootstrap. |
 | `-AllowNeighborhoodImport` | `ALLOW_NEIGHBORHOOD_IMPORT` | false | Attests that the backend OSM neighborhood import job is disabled/mocked when stores are created. |
 | `-SellerStatusSmoke` | `SELLER_STATUS_SMOKE` | false | Seller order status transition smoke. |
-| `-SkipCustomerReadback` | `CUSTOMER_READBACK` | false | Skip `GET /api/orders/{id}` and `/api/orders/my`. |
+| `-SkipCustomerReadback` | `CUSTOMER_READBACK` | off (readback runs) | Skip `GET /api/orders/{id}` and `/api/orders/my`. Note the inversion when invoking k6 directly: `CUSTOMER_READBACK` defaults to `true`. |
 | `-CustomerSessionPerIteration` | `CUSTOMER_SESSION_PER_ITERATION` | false | Create a new customer per iteration instead of per VU. |
 | `-AllowOutboxAdminRead` | `OUTBOX_ADMIN_TOKEN` | false | Read-only outbox summary if `URBEAT_LOAD_OUTBOX_ADMIN_TOKEN` is set. |
 | `-Cleanup` | n/a | required for Run | Acknowledges manual cleanup; writes the read-only inventory. |
 | `-CleanupPlanPath` | n/a | `artifacts/cleanup-<runid>.sql` | Cleanup inventory output. |
 | `-SummaryExportPath` | n/a | `artifacts/summary-<runid>.json` | k6 summary export. |
 | `-K6Path` | n/a | `k6` on PATH | Explicit k6 executable path. |
+
+Synthetic accounts use `@loadtest.invalid` unless the process environment sets `EMAIL_DOMAIN`. It is
+not a wrapper switch and has no command-line form; both the wrapper and the k6 script require a bare
+domain ending in `.invalid` or `.test`.
 
 Optional secure process environment variables (never command-line arguments):
 
@@ -330,7 +338,10 @@ Optional secure process environment variables (never command-line arguments):
 | `GET /api/stores/{id}/publish/summary` | sellers | Publish readiness. |
 | `POST /api/stores/{id}/publish` | sellers | Publish + open. |
 | `GET /api/stores/my-store` | sellers | Verify open/published. |
+| `GET /api/public/stores/{id}` | setup | Target store must exist and be open. |
 | `GET /api/public/stores/{id}/catalog/products` | setup/customers | Catalog read. |
+| `GET /api/customer/addresses` | customers (delivery + pool) | Look for an address in the target neighborhood. |
+| `POST /api/customer/addresses` | customers (delivery + pool) | Create one when none matches; the backend caps a customer at 3 addresses. |
 | `POST /api/checkout/preview` | customers | Server-authoritative total. |
 | `POST /api/checkout/confirm` | customers | Cash-on-delivery order. |
 | `GET /api/orders/{id}` | customers | Status readback. |
@@ -357,8 +368,13 @@ Thresholds include:
 - `checks{stage:checkout_confirm} > 95%`
 - `urbeat_onboarding_success > 90%`
 - `urbeat_order_success > 90%`
+- `urbeat_status_smoke_success > 90%` (only with `-SellerStatusSmoke`)
 - `checkout_confirm` p95 < 2s, p99 < 4s
 - `checkout_preview`/`catalog`/`customer_session` p95 budgets
+- `seller_publish` p95 < 2.5s, p99 < 5s (only when seller VUs exist)
+
+Thresholds are registered conditionally: seller thresholds appear only when `SELLER_VUS > 0`,
+customer thresholds only when `CUSTOMER_VUS > 0`.
 
 ## Cleanup and rollback
 

@@ -17,14 +17,14 @@ Urbeat lets local merchants create a delivery storefront and sell directly to cu
 
 ## Brand Personality
 
-Local, trustworthy, premium. Warm but sharper than expected — the product is composed and confident, not soft. The voice is clear, reassuring, and decisive — a well-run neighborhood shop with a point of view, not a faceless platform. Bordeaux and cream carry the warmth; typography and spacing carry the premium restraint. It should feel curated and credible: the kind of place you'd trust with your card and your dinner, run by someone who knows what they're doing.
+Local, trustworthy, premium. Warm but sharper than expected — the product is composed and confident, not soft. The voice is clear, reassuring, and decisive — a well-run neighborhood shop with a point of view, not a faceless platform. Typography and spacing carry the premium restraint everywhere; the color voice changes by surface (see `DESIGN.md` §1). Bordeaux and cream carry the **customer-facing** product — storefront, product, cart, checkout, tracking. The seller dashboard uses indigo and orange; the admin panel uses a green ramp; landing and seller onboarding use the green `urbeat` variant. That split is deliberate: the customer sees the merchant's brand, the merchant sees a working tool. It should feel curated and credible: the kind of place you'd trust with your card and your dinner, run by someone who knows what they're doing.
 
 ## Anti-references
 
 - **Generic iFood / Uber Eats clone.** No loud, dense, ad-saturated, banner-stacked big-delivery-app aesthetic. Avoid visual overload and aggressive upsell.
 - **Cheap templated marketplace.** Nothing that reads as a low-effort Shopify/template store — no stock-generic layouts, no default-widget look.
 - **Sterile corporate SaaS.** No cold gray enterprise-dashboard blandness, even on the seller-facing config screens.
-- **Design-token drift.** No competing color systems, no hard-coded hex values, no diverging font stacks. Every surface pulls from the same token source. If a value appears twice, it's either the same token or a deliberate new one.
+- **A sixth color system.** The codebase currently carries five scoped systems — bordeaux product (`--app-*`), green onboarding (`.urbeat-onboarding`), seller dashboard (`--dash-*`), admin (`--admin-*`), and the landing page's zinc palette — and the dashboard/admin still mix raw hex into token-driven rules. That is existing debt, inventoried in `DESIGN.md` §6, not a precedent. New work extends the token source of the surface it lives in; it never invents another palette or copies a hex from a neighbor. Fewer systems over time, never more.
 
 ## Design Principles
 
@@ -33,7 +33,7 @@ Local, trustworthy, premium. Warm but sharper than expected — the product is c
 - **Mobile is the real product.** The phone experience is primary, not a shrunk-down desktop. Thumb-reachable actions, generous touch targets, fast perceived performance.
 - **Premium through restraint.** Warmth and quality come from space, hierarchy, and typographic care — not from more color, more cards, or more decoration.
 - **Frictionless to the finish.** The path from browse to paid-and-tracked is the product. Remove steps, defaults over prompts, no dead ends.
-- **Consistency is clarity.** Every screen uses the same brand accent, the same type scale, the same interaction patterns. When the user learns it once, they know it everywhere. Divergence is friction; unity is speed.
+- **Consistency is clarity.** Within a surface, every screen uses the same accent, the same type scale, the same interaction patterns — Plus Jakarta Sans and the 400/500/600/700/800 weight range run through all five surfaces. When the user learns one screen, they know the rest of that surface. Divergence is friction; unity is speed.
 - **Error before elegance.** A beautiful interface that silently breaks is broken. Every async call has an error handler, every image has a fallback, every interactive element covers all states. Production-readiness ships before visual refinement.
 
 ## Accessibility & Inclusion

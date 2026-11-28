@@ -13,7 +13,7 @@ This skill describes `scripts/criarDeployOracleCloud/`. It does not authorize a 
 
 ## Connection Defaults
 
-- Server: configurable with `-ServerIP`; documented production value is `136.248.115.135`
+- Server: configurable with `-ServerIP`; documented value is `136.248.115.135` (the shared development/homologation host — the system is not in production)
 - SSH user: `dexter`
 - SSH port: `2208`
 - SSH key: configurable with `-SSHKeyPath` (default `~/.ssh/id_ed25519`, with an `id_rsa` fallback)
@@ -80,7 +80,7 @@ The pipeline still performs destructive remote operations when invoked: Docker r
 
 ## Post-Deployment
 
-- Frontend: `https://www.urbeat.com.br`
+- Frontend: `https://www.urbeat.com.br` (nginx do host serve a SPA e faz proxy de `/api/`, `/hubs/` e `/downloads/`)
 - API: `https://api.urbeat.com.br`
-- Health: `https://www.urbeat.com.br/health`
+- Health: `https://api.urbeat.com.br/health` (também `/health/live` e `/health/ready`); o vhost do site não publica `/health`, então `https://www.urbeat.com.br/health` cai no `try_files` e devolve o `index.html` da SPA
 - Swagger: `https://api.urbeat.com.br/swagger`

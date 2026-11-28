@@ -13,12 +13,15 @@ Internet -> Nginx host (least_conn)
                               +---- PostgreSQL--+
                               +------ Redis ----+
 
-PostgreSQL Outbox/Hangfire <- worker-business (único consumidor business)
-                            <- worker-communications (único consumidor communications)
+PostgreSQL Outbox/Hangfire <- urbeat-worker-business (único consumidor business)
+                            <- urbeat-worker-communications (único consumidor communications)
 ```
 
-`backend` mantém o nome operacional existente e é a réplica 1; `backend-replica-2` é a
-segunda réplica. Os containers não têm bind mount de estado da aplicação. JWT, refresh tokens,
+Esse é o compose gerado por `scripts/criarDeployOracleCloud/04-deploy-application.ps1` em
+`/opt/urbeat/docker-compose.yml`: os serviços se chamam `backend` (réplica 1) e
+`backend-replica-2` (réplica 2), e ambos escutam em `:5000` dentro do container. O
+`docker/docker-compose.yml` do repositório é outro stack (desenvolvimento local, serviços
+`webapi`/`webapi_replica_2` em `:8080`) e não corresponde à VM OCI. Os containers não têm bind mount de estado da aplicação. JWT, refresh tokens,
 dados de sessão e locks são compartilhados pelos stores já existentes (JWT/DB/Redis), e o
 backplane Redis do SignalR permanece habilitado. Não foi introduzida afinidade por IP/cookie.
 
@@ -38,7 +41,8 @@ réplica executa essa seção por vez. O lock não é usado no provider InMemory
 | `worker-communications` | sem porta | Outbox communications/e-mail/WhatsApp |
 | Nginx host | 80/443 | TLS, SPA, API e WebSocket |
 
-Nginx usa `least_conn`, `max_fails=3` e `fail_timeout=10s`. `/api/`, `/hubs/`, `/health` e
+Nginx roda no host e usa o upstream `urbeat_api` com `least_conn`, `max_fails=3` e
+`fail_timeout=10s` nos servidores `127.0.0.1:5001` e `127.0.0.1:5002`. `/api/`, `/hubs/`, `/health` e
 Swagger preservam os headers, timeouts e upgrade WebSocket existentes. A falha passiva remove
 temporariamente uma réplica; a verificação definitiva é feita em cada `:5001/health` e `:5002/health`.
 
@@ -52,7 +56,8 @@ temporariamente uma réplica; a verificação definitiva é feita em cada `:5001
 - Rate limiting é local a cada processo. Isso não é uma dependência de sessão nem exige sticky
   session, mas os limites efetivos do cluster são aproximadamente duas vezes os limites por API.
 - Não há Data Protection/cookie de autenticação usado pelo contrato atual; não criar chaves locais.
-- Logs de `backend` e `backend-2` usam diretórios distintos e o container log driver tem rotação.
+- Logs de `backend`/`urbeat-backend` e `backend-replica-2`/`urbeat-backend-2` usam diretórios
+  distintos e o container log driver tem rotação.
 
 ## Orçamento de conexões PostgreSQL
 
@@ -79,19 +84,8 @@ isso seu padrão é 1. Se o banco tiver `max_connections` menor, reduza
 
 1. Validar localmente: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/criarDeployOracleCloud/validate-pipeline.ps1`.
 
-## Gates de startup e verificação
-
-- Seeders relacionais obrigatórios executam sob advisory lock; qualquer falha é registrada e
-  relançada, impedindo que uma réplica anuncie startup saudável com estado parcial. O provider
-  InMemory usado nos testes mantém o caminho separado e continua sendo semeado pelo fixture.
-- O deploy remoto exige `redis-cli PING` com resposta `PONG`. A verificação pública exige exatamente
-  HTTP 200 em `https://api.urbeat.com.br/health` e não segue redirects.
-- Workers não possuem healthcheck HTTP. O verificador aceita explicitamente ausência de healthcheck,
-  mas rejeita estado parado/reiniciando, healthcheck existente que não esteja saudável e crash loop
-  (`RestartCount >= 3`).
-- A validação do Compose real ocorre no preflight do servidor, pois Docker não está disponível neste
-  ambiente local; essa limitação não reduz os gates do script nem substitui a validação remota.
-2. Fazer deploy normal pelo `deploy-all.ps1`, com `-ExpectedCommit`; não usar `-AllowDirty` em produção.
+2. Fazer deploy normal pelo `deploy-all.ps1`, com `-ExpectedCommit`; não usar `-AllowDirty` no
+   ambiente OCI compartilhado.
 3. Confirmar `docker compose ps`, `curl http://127.0.0.1:5001/health` e `:5002/health`, depois
    `nginx -t` e `curl https://api.urbeat.com.br/health`.
 4. Observar logs, `pg_stat_activity`, Redis memory/evictions, erro HTTP, SignalR e backlog Outbox.
@@ -104,6 +98,19 @@ Nginx anterior e valide `nginx -t`; não remover volumes nem executar `docker co
 O rollback não é atômico: confirme a revisão e faça backup antes de trocar a configuração. Se uma
 réplica estiver ruim, retire temporariamente apenas o backend correspondente do upstream,
 recarregue Nginx e corrija a causa antes de recolocar.
+
+## Gates de startup e verificação
+
+- Seeders relacionais obrigatórios executam sob advisory lock; qualquer falha é registrada e
+  relançada, impedindo que uma réplica anuncie startup saudável com estado parcial. O provider
+  InMemory usado nos testes mantém o caminho separado e continua sendo semeado pelo fixture.
+- O deploy remoto exige `redis-cli PING` com resposta `PONG`. A verificação pública exige exatamente
+  HTTP 200 em `https://api.urbeat.com.br/health` e não segue redirects.
+- Workers não possuem healthcheck HTTP. O verificador aceita explicitamente ausência de healthcheck,
+  mas rejeita estado parado/reiniciando, healthcheck existente que não esteja saudável e crash loop
+  (`RestartCount >= 3`).
+- A validação do Compose real ocorre no preflight do servidor, pois Docker não está disponível neste
+  ambiente local; essa limitação não reduz os gates do script nem substitui a validação remota.
 
 ## Carga k6 progressiva (somente após aprovação)
 

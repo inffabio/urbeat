@@ -45,7 +45,7 @@
                 "description": "Feature: 01 · Acesso e identidade / Cadastro\nController: Auth.RegisterCustomer\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{customerEmail}}, {{customerPassword}}, {{customerDocument}} preenchidas.\nEfeitos: cria conta de cliente (destrutivo: cria identidade) e exige confirmação de e-mail antes do login.\nCaptura: customerUserId ← userId; emailChangeChallenge (se presente)\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"fullName\": \"Cliente Teste urbeat\",\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{customerPassword}}\",\n  \"phoneNumber\": \"+5521999990001\",\n  \"document\": \"{{customerDocument}}\"\n}",
+                  "raw": "{\n  \"fullName\": \"Cliente Teste urbeat\",\n  \"email\": \"{{customerEmail}}\",\n  \"password\": \"{{customerPassword}}\",\n  \"phoneNumber\": \"+5521999990001\",\n  \"document\": \"{{customerDocument}}\",\n  \"planId\": null,\n  \"billingPeriod\": null,\n  \"currentPassword\": null\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -96,7 +96,7 @@
                 "description": "Feature: 01 · Acesso e identidade / Cadastro\nController: Auth.RegisterSeller\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{sellerEmail}}, {{sellerPassword}}, {{sellerDocument}} preenchidas.\nEfeitos: cria conta de vendedor (destrutivo: cria identidade) e exige confirmação de e-mail antes do login.\nCaptura: sellerUserId ← userId; emailChangeChallenge (se presente)\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"fullName\": \"Vendedor Teste urbeat\",\n  \"email\": \"{{sellerEmail}}\",\n  \"password\": \"{{sellerPassword}}\",\n  \"phoneNumber\": \"+5521999990001\",\n  \"document\": \"{{sellerDocument}}\"\n}",
+                  "raw": "{\n  \"fullName\": \"Vendedor Teste urbeat\",\n  \"email\": \"{{sellerEmail}}\",\n  \"password\": \"{{sellerPassword}}\",\n  \"phoneNumber\": \"+5521999990001\",\n  \"document\": \"{{sellerDocument}}\",\n  \"planId\": \"{{planId}}\",\n  \"billingPeriod\": 1,\n  \"currentPassword\": null\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -413,6 +413,52 @@
                   }
                 }
               ]
+            },
+            {
+              "id": "ef6b3e39-e3eb-4a6f-bcde-1b8279f93387",
+              "name": "POST /api/auth/change-password",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/change-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "change-password"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{customerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 01 · Acesso e identidade / Sessão\nController: Auth.ChangePassword\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variável {{customerPassword}} preenchida.\nEfeitos: altera a senha do papel informado e invalida sessões antigas.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"role\": \"Customer\",\n  \"currentPassword\": \"{{customerPassword}}\",\n  \"newPassword\": \"{{newCustomerPassword}}\",\n  \"confirmPassword\": \"{{newCustomerPassword}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
             }
           ]
         },
@@ -561,7 +607,7 @@
                 "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: Auth.ForgotPassword\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{customerEmail}} preenchidas.\nEfeitos: dispara e-mail de recuperação; a resposta é uniforme para evitar enumeração.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"email\": \"{{customerEmail}}\"\n}",
+                  "raw": "{\n  \"email\": \"{{customerEmail}}\",\n  \"role\": \"Customer\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -600,7 +646,7 @@
                 "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: Auth.ResetPassword\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{passwordResetToken}}, {{customerPassword}} preenchidas.\nEfeitos: troca a senha da conta e consome o token de recuperação.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"token\": \"{{passwordResetToken}}\",\n  \"newPassword\": \"{{customerPassword}}\",\n  \"confirmPassword\": \"{{customerPassword}}\"\n}",
+                  "raw": "{\n  \"token\": \"{{passwordResetToken}}\",\n  \"newPassword\": \"{{customerPassword}}\",\n  \"confirmPassword\": \"{{customerPassword}}\",\n  \"role\": \"Customer\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -755,6 +801,210 @@
                   }
                 }
               ]
+            },
+            {
+              "id": "6758c090-58c3-4453-840d-2ea4e998cb02",
+              "name": "POST /api/auth/admin-account/invitation/validate",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/admin-account/invitation/validate",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "admin-account",
+                    "invitation",
+                    "validate"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: AdminAccountSetup.ValidateInvitation\nAuth: No Auth\nClassificação: write\nPré-requisitos: variável {{adminAccountToken}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"{{adminAccountToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "934ee744-4e7a-4df8-b7f8-cca942531715",
+              "name": "POST /api/auth/admin-account/invitation/accept",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/admin-account/invitation/accept",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "admin-account",
+                    "invitation",
+                    "accept"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: AdminAccountSetup.AcceptInvitation\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{adminAccountToken}}, {{newAdminPassword}}, {{newAdminPasswordConfirm}} preenchidas.\nEfeitos: consome o convite, define a senha e ativa a conta administrativa.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"{{adminAccountToken}}\",\n  \"newPassword\": \"{{newAdminPassword}}\",\n  \"confirmPassword\": \"{{newAdminPasswordConfirm}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "e2b076d3-c1d1-484c-94bd-1783074b5305",
+              "name": "POST /api/auth/admin-account/password-reset/validate",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/admin-account/password-reset/validate",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "admin-account",
+                    "password-reset",
+                    "validate"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: AdminAccountSetup.ValidatePasswordReset\nAuth: No Auth\nClassificação: write\nPré-requisitos: variável {{adminAccountToken}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"{{adminAccountToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "92dee1d2-92f5-4e3a-b39a-d3288561d519",
+              "name": "POST /api/auth/admin-account/password-reset/confirm",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/admin-account/password-reset/confirm",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "admin-account",
+                    "password-reset",
+                    "confirm"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: AdminAccountSetup.ConfirmPasswordReset\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variáveis {{adminAccountToken}}, {{newAdminPassword}}, {{newAdminPasswordConfirm}} preenchidas.\nEfeitos: consome o token e altera a senha da conta administrativa.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"{{adminAccountToken}}\",\n  \"newPassword\": \"{{newAdminPassword}}\",\n  \"confirmPassword\": \"{{newAdminPasswordConfirm}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "84238f30-6f26-4923-b01f-f0885138409b",
+              "name": "POST /api/auth/role-promotion/confirm",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/role-promotion/confirm",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "role-promotion",
+                    "confirm"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 01 · Acesso e identidade / Confirmação e recuperação\nController: Auth.ConfirmRolePromotion\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: variável {{rolePromotionToken}} preenchida.\nEfeitos: consome o desafio de promoção e ativa o novo papel (Customer ou Seller).\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"token\": \"{{rolePromotionToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
             }
           ]
         }
@@ -2127,7 +2377,7 @@
                     {
                       "key": "type",
                       "value": "logo",
-                      "description": "logo | banner | products | store-media (omitido = store-media). Limites: 2 MB logo, 5 MB banner, 6 MB demais."
+                      "description": "logo | banner | products | store-media (omitido = store-media). Limite de 1 MiB por arquivo (todas as categorias)."
                     }
                   ]
                 },
@@ -2148,7 +2398,7 @@
                     {
                       "key": "file",
                       "type": "file",
-                      "description": "Selecione frontend/src/assets/images/urbeat-logo.jpg (logo, 42.769 B), frontend/src/assets/images/logo_urbeat.png (banner, 79.958 B), frontend/src/assets/images/favicon.png (products, 1.522 B) ou docs/BoxSuaSacolaCarrinho.jpeg (store-media, 82.812 B). Limites: 2 MB logo, 5 MB banner, 6 MB demais; request de 50 MB."
+                      "description": "Selecione frontend/src/assets/images/urbeat-logo.jpg (logo, 42.769 B), frontend/src/assets/images/logo_urbeat.png (banner, 79.958 B), frontend/src/assets/images/favicon.png (products, 1.522 B) ou docs/BoxSuaSacolaCarrinho.jpeg (store-media, 82.812 B). Limite de 1 MiB por arquivo (todas as categorias); o request inteiro aceita até 50 MB."
                     }
                   ]
                 }
@@ -2165,6 +2415,43 @@
                   }
                 }
               ]
+            },
+            {
+              "id": "a158a7d6-18a1-4e40-a964-eac297d89875",
+              "name": "DELETE /api/stores/{storeId}",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/stores/{{storeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "stores",
+                    "{{storeId}}"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 04 · Loja e operação / Onboarding e perfil\nController: Stores.DeleteStore\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variável {{storeId}} preenchida.\nEfeitos: remove a loja e os dados associados.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
             }
           ]
         },
@@ -3086,7 +3373,7 @@
                 "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.Contract\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{planId}} preenchidas.\nEfeitos: contrata assinatura para a loja e gera cobrança.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"planId\": \"{{planId}}\",\n  \"firstDueDateUtc\": \"2026-11-10T00:00:00Z\"\n}",
+                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"planId\": \"{{planId}}\",\n  \"firstDueDateUtc\": \"2026-11-10T00:00:00Z\",\n  \"billingPeriod\": 1\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -3170,6 +3457,50 @@
                 "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetMyChargeHistory\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
               },
               "response": []
+            },
+            {
+              "id": "7cd85f73-d1bb-4191-85d2-5f0cccdd4359",
+              "name": "GET /api/public/plans",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/public/plans",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "public",
+                    "plans"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: PublicPlans.GetOffer\nAuth: No Auth\nClassificação: read\nPré-requisitos: nenhum.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('público: sem autenticação e sem 5xx', function () {",
+                      "  pm.expect(pm.response.code).to.not.be.oneOf([401, 403]);",
+                      "  pm.expect(pm.response.code).to.be.below(500);",
+                      "});"
+                    ]
+                  }
+                }
+              ]
             }
           ]
         }
@@ -3291,10 +3622,10 @@
                     }
                   ]
                 },
-                "description": "Feature: 06 · Impressão e notificações / Configuração de impressão\nController: PrinterConfig.SaveStoreConfig\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{printerPresetId}} preenchidas.\nEfeitos: grava a configuração da impressora da loja.\nCaptura: nenhuma",
+                "description": "Feature: 06 · Impressão e notificações / Configuração de impressão\nController: PrinterConfig.SaveStoreConfig\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{printerPresetId}} preenchidas; wifiIpAddress, se informado, precisa ser IPv4 de rede local (10/8, 172.16-31/12, 192.168/16).\nEfeitos: grava a configuração da impressora da loja.\nCaptura: nenhuma",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"printerPresetId\": \"{{printerPresetId}}\",\n  \"printerName\": \"Impressora Teste\",\n  \"macAddress\": \"00:11:22:33:44:55\",\n  \"copies\": 1,\n  \"autoPrint\": false,\n  \"autoCut\": true,\n  \"printKitchenCopy\": true,\n  \"printCounterCopy\": true,\n  \"printCustomerReceipt\": false,\n  \"printLogo\": false,\n  \"highlightOrderNumber\": true,\n  \"footerText\": \"Teste urbeat\"\n}",
+                  "raw": "{\n  \"printerPresetId\": \"{{printerPresetId}}\",\n  \"printerName\": \"Impressora Teste\",\n  \"macAddress\": \"00:11:22:33:44:55\",\n  \"wifiIpAddress\": \"192.168.0.100\",\n  \"wifiPort\": 9100,\n  \"copies\": 1,\n  \"autoPrint\": false,\n  \"autoCut\": true,\n  \"printKitchenCopy\": true,\n  \"printCounterCopy\": true,\n  \"printCustomerReceipt\": false,\n  \"printLogo\": false,\n  \"highlightOrderNumber\": true,\n  \"printPhoneNumber\": true,\n  \"printAddress\": true,\n  \"printOrderNotes\": true,\n  \"printDeliveryDriver\": true,\n  \"printItemOptions\": true,\n  \"itemPriceLayout\": \"auto\",\n  \"paperWidth\": \"58mm\",\n  \"printerCatalogId\": null,\n  \"footerText\": \"Teste urbeat\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -3337,7 +3668,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 06 · Impressão e notificações / Configuração de impressão\nController: PrinterConfig.WifiPrint\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variáveis {{printerBase64Data}} preenchidas; impressora acessível na rede local e printerBase64Data preenchido manualmente.\nEfeitos: envia bytes brutos para uma impressora da rede local.\nCaptura: nenhuma\nManual: sim",
+                "description": "Feature: 06 · Impressão e notificações / Configuração de impressão\nController: PrinterConfig.WifiPrint\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; {{printerBase64Data}} preenchido manualmente com bytes ESC/POS em base64; impressora acessível na rede local; ipAddress precisa ser IPv4 de rede local (10/8, 172.16-31/12 ou 192.168/16); port aceita 1-65535, e 0 ou ausente cai para 9100.\nEfeitos: envia bytes brutos para uma impressora da rede local.\nCaptura: nenhuma\nManual: sim\nContrato de erro: qualquer rejeição (400) passa pelo ProblemDetailsMiddleware e responde application/problem+json; o texto do controller chega em detail, não em message.\ndetail por caso:\n- \"IP e dados sao obrigatorios.\" quando ipAddress ou base64Data está vazio.\n- \"Apenas IPs de rede local sao permitidos.\" quando ipAddress não é IPv4 de 10/8, 172.16-31/12 ou 192.168/16.\n- \"Porta invalida.\" quando port < 0 ou port > 65535; a porta é validada antes de abrir o socket.\n- \"Dados da impressao em base64 invalidos.\" quando base64Data não é base64 válido (convertido dentro do try).\n- \"Falha ao conectar na impressora: ...\" quando o socket falha (timeout, host inacessível ou recusa).\nSucesso: 200 com { \"ok\": true, \"message\": \"Enviado para a impressora Wi-Fi.\" }.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"ipAddress\": \"192.168.0.10\",\n  \"port\": 9100,\n  \"base64Data\": \"{{printerBase64Data}}\"\n}",
@@ -3348,7 +3679,98 @@
                   }
                 }
               },
-              "response": []
+              "response": [
+                {
+                  "id": "0e2a4c6b-8d1f-4a3c-9b5d-1f2e3a4b5c6d",
+                  "name": "200 · sucesso",
+                  "status": "OK",
+                  "code": 200,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"ok\": true,\n  \"message\": \"Enviado para a impressora Wi-Fi.\"\n}",
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "id": "1f3b5d7c-9e20-4b4d-8c6e-2a3f4b5c6d7e",
+                  "name": "400 · IP ou dados ausentes",
+                  "status": "Bad Request",
+                  "code": 400,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"status\": 400,\n  \"type\": \"https://httpstatuses.com/400\",\n  \"title\": \"Bad Request\",\n  \"detail\": \"IP e dados sao obrigatorios.\",\n  \"instance\": \"/api/printer-config/wifi-print\",\n  \"traceId\": \"4bf92f3577b34da6a3ce929d0e0e4736\"\n}",
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "id": "2a4c6e8d-0f31-4c5e-9d7f-3b4a5c6d7e8f",
+                  "name": "400 · IP fora da rede local",
+                  "status": "Bad Request",
+                  "code": 400,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"status\": 400,\n  \"type\": \"https://httpstatuses.com/400\",\n  \"title\": \"Bad Request\",\n  \"detail\": \"Apenas IPs de rede local sao permitidos.\",\n  \"instance\": \"/api/printer-config/wifi-print\",\n  \"traceId\": \"4bf92f3577b34da6a3ce929d0e0e4736\"\n}",
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "id": "3b5d7f9e-1042-4d6f-8e80-4c5b6d7e8f90",
+                  "name": "400 · porta invalida",
+                  "status": "Bad Request",
+                  "code": 400,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"status\": 400,\n  \"type\": \"https://httpstatuses.com/400\",\n  \"title\": \"Bad Request\",\n  \"detail\": \"Porta invalida.\",\n  \"instance\": \"/api/printer-config/wifi-print\",\n  \"traceId\": \"4bf92f3577b34da6a3ce929d0e0e4736\"\n}",
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "id": "4c6e8a0f-2153-4e70-9f91-5d6c7e8f9012",
+                  "name": "400 · base64 invalido",
+                  "status": "Bad Request",
+                  "code": 400,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"status\": 400,\n  \"type\": \"https://httpstatuses.com/400\",\n  \"title\": \"Bad Request\",\n  \"detail\": \"Dados da impressao em base64 invalidos.\",\n  \"instance\": \"/api/printer-config/wifi-print\",\n  \"traceId\": \"4bf92f3577b34da6a3ce929d0e0e4736\"\n}",
+                  "_postman_previewlanguage": "json"
+                },
+                {
+                  "id": "5d7f9b10-3264-4f81-8a02-6e7d8f901a23",
+                  "name": "400 · falha ao conectar",
+                  "status": "Bad Request",
+                  "code": 400,
+                  "header": [
+                    {
+                      "key": "Content-Type",
+                      "value": "application/problem+json; charset=utf-8"
+                    }
+                  ],
+                  "cookie": [],
+                  "body": "{\n  \"status\": 400,\n  \"type\": \"https://httpstatuses.com/400\",\n  \"title\": \"Bad Request\",\n  \"detail\": \"Falha ao conectar na impressora: No route to host\",\n  \"instance\": \"/api/printer-config/wifi-print\",\n  \"traceId\": \"4bf92f3577b34da6a3ce929d0e0e4736\"\n}",
+                  "_postman_previewlanguage": "json"
+                }
+              ]
             }
           ]
         },
@@ -3845,7 +4267,7 @@
                 "description": "Feature: 07 · Cardápio e oferta / Produtos\nController: StoreProducts.Create\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{categoryId}}, {{uploadedImageUrl}} preenchidas.\nEfeitos: cria um produto no cardápio da loja.\nCaptura: productId ← id",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"categoryId\": \"{{categoryId}}\",\n  \"name\": \"Produto Teste urbeat\",\n  \"description\": \"Produto criado pela coleção de homologação.\",\n  \"price\": 29.9,\n  \"promotionalPrice\": null,\n  \"imageUrl\": \"{{uploadedImageUrl}}\",\n  \"isAvailable\": true,\n  \"isFeatured\": false,\n  \"displayOrder\": 1,\n  \"stockEnabled\": false,\n  \"stockQuantity\": 0,\n  \"isBestSeller\": false,\n  \"isNew\": true,\n  \"tagPriority\": \"\",\n  \"saleMode\": \"single\",\n  \"weightConfig\": null,\n  \"additionals\": [],\n  \"additionalIds\": [],\n  \"choiceOptions\": [],\n  \"variations\": [],\n  \"optionGroups\": []\n}",
+                  "raw": "{\n  \"categoryId\": \"{{categoryId}}\",\n  \"name\": \"Produto Teste urbeat\",\n  \"description\": \"Produto criado pela coleção de homologação.\",\n  \"price\": 29.9,\n  \"promotionalPrice\": null,\n  \"imageUrl\": \"{{uploadedImageUrl}}\",\n  \"isAvailable\": true,\n  \"specialClassification\": 3,\n  \"displayOrder\": 1,\n  \"stockEnabled\": false,\n  \"stockQuantity\": 0,\n  \"tagPriority\": \"\",\n  \"saleMode\": \"single\",\n  \"weightConfig\": null,\n  \"additionals\": [],\n  \"additionalIds\": [],\n  \"choiceOptions\": [],\n  \"variations\": [],\n  \"optionGroups\": []\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -3942,7 +4364,7 @@
                 "description": "Feature: 07 · Cardápio e oferta / Produtos\nController: StoreProducts.Update\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{productId}}, {{categoryId}}, {{uploadedImageUrl}} preenchidas.\nEfeitos: atualiza o produto do cardápio.\nCaptura: nenhuma",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"categoryId\": \"{{categoryId}}\",\n  \"name\": \"Produto Teste urbeat\",\n  \"description\": \"Produto criado pela coleção de homologação.\",\n  \"price\": 29.9,\n  \"promotionalPrice\": null,\n  \"imageUrl\": \"{{uploadedImageUrl}}\",\n  \"isAvailable\": true,\n  \"isFeatured\": false,\n  \"displayOrder\": 1,\n  \"stockEnabled\": false,\n  \"stockQuantity\": 0,\n  \"isBestSeller\": false,\n  \"isNew\": true,\n  \"tagPriority\": \"\",\n  \"saleMode\": \"single\",\n  \"weightConfig\": null,\n  \"additionals\": [],\n  \"additionalIds\": [],\n  \"choiceOptions\": [],\n  \"variations\": [],\n  \"optionGroups\": []\n}",
+                  "raw": "{\n  \"categoryId\": \"{{categoryId}}\",\n  \"name\": \"Produto Teste urbeat\",\n  \"description\": \"Produto criado pela coleção de homologação.\",\n  \"price\": 29.9,\n  \"promotionalPrice\": null,\n  \"imageUrl\": \"{{uploadedImageUrl}}\",\n  \"isAvailable\": true,\n  \"specialClassification\": 3,\n  \"displayOrder\": 1,\n  \"stockEnabled\": false,\n  \"stockQuantity\": 0,\n  \"tagPriority\": \"\",\n  \"saleMode\": \"single\",\n  \"weightConfig\": null,\n  \"additionals\": [],\n  \"additionalIds\": [],\n  \"choiceOptions\": [],\n  \"variations\": [],\n  \"optionGroups\": []\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -4044,7 +4466,7 @@
                     {
                       "key": "file",
                       "type": "file",
-                      "description": "Selecione docs/BoxSuaSacolaCarrinho.jpeg (82.812 B). Limite de 6 MB; request de 50 MB."
+                      "description": "Selecione docs/BoxSuaSacolaCarrinho.jpeg (82.812 B). Limite de 1 MiB por arquivo (todas as categorias); o request inteiro aceita até 50 MB."
                     }
                   ]
                 }
@@ -4100,7 +4522,7 @@
                 "description": "Feature: 07 · Cardápio e oferta / Produtos\nController: StoreProducts.BatchUpsert\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{categoryId}}, {{uploadedImageUrl}} preenchidas.\nEfeitos: cria ou atualiza produtos em lote.\nCaptura: nenhuma",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"items\": [\n    {\n      \"id\": null,\n      \"categoryId\": \"{{categoryId}}\",\n      \"name\": \"Produto em lote\",\n      \"description\": \"Item de teste em lote\",\n      \"price\": 19.9,\n      \"imageUrl\": \"{{uploadedImageUrl}}\",\n      \"isAvailable\": true,\n      \"displayOrder\": 2\n    }\n  ]\n}",
+                  "raw": "{\n  \"items\": [\n    {\n      \"id\": null,\n      \"categoryId\": \"{{categoryId}}\",\n      \"name\": \"Produto em lote\",\n      \"description\": \"Item de teste em lote\",\n      \"price\": 19.9,\n      \"imageUrl\": \"{{uploadedImageUrl}}\",\n      \"isAvailable\": true,\n      \"displayOrder\": 2,\n      \"specialClassification\": null\n    }\n  ]\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -4518,7 +4940,7 @@
                 "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Checkout.Preview\nAuth: No Auth\nClassificação: read\nPré-requisitos: variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; loja aberta; storeId, productId e (para delivery) addressId válidos.\nEfeitos: nenhum.\nCaptura: nenhuma",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"paymentMethod\": null,\n  \"notes\": \"Prévia de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
+                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"neighborhoodId\": null,\n  \"paymentMethod\": null,\n  \"notes\": \"Prévia de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -4756,7 +5178,7 @@
                 "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Checkout.Confirm\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido e recalcula preços, taxas e totais no servidor.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
+                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"neighborhoodId\": null,\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -4812,7 +5234,7 @@
                 "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Orders.Create\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido com o mesmo contrato de confirmação do checkout.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
+                  "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"neighborhoodId\": null,\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -5501,6 +5923,53 @@
                   ]
                 },
                 "description": "Feature: 08 · Checkout e pedidos / Pedidos da loja\nController: Orders.StoreSimpleReport\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "bf6bf5fb-94d4-4ac1-af0b-0a4e222c2e81",
+              "name": "POST /api/orders/{orderId}/cancel",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/orders/{{orderId}}/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "orders",
+                    "{{orderId}}",
+                    "cancel"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 08 · Checkout e pedidos / Pedidos da loja\nController: Orders.CancelStoreOrder\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variável {{orderId}} preenchida; pedido em Received ou Preparing.\nEfeitos: cancela o pedido e dispara o estorno conforme o gateway.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Cancelamento solicitado pela coleção de homologação.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
               },
               "response": []
             }
@@ -7010,7 +7479,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 12 · Administração / Painel e planos\nController: Admin.ListPlans\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.List\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
               },
               "response": []
             },
@@ -7047,10 +7516,10 @@
                     }
                   ]
                 },
-                "description": "Feature: 12 · Administração / Painel e planos\nController: Admin.CreatePlan\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: cria plano comercial da plataforma.\nCaptura: planId ← id\nManual: sim",
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.Create\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: cria plano comercial da plataforma.\nCaptura: planId ← id\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"name\": \"Plano Teste urbeat\",\n  \"amount\": 99.9,\n  \"description\": \"Plano criado em ambiente local.\",\n  \"isActive\": true\n}",
+                  "raw": "{\n  \"name\": \"Plano Teste urbeat\",\n  \"amount\": 99.9,\n  \"description\": \"Plano criado em ambiente local.\",\n  \"level\": 1,\n  \"annualDiscountPercent\": 0,\n  \"annualEnabled\": false,\n  \"monthlyEnabled\": true,\n  \"benefits\": [],\n  \"trialDays\": 7,\n  \"monthlyAmount\": 99.9,\n  \"isActive\": true\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -7105,10 +7574,10 @@
                     }
                   ]
                 },
-                "description": "Feature: 12 · Administração / Painel e planos\nController: Admin.UpdatePlan\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{planId}} preenchidas.\nEfeitos: altera plano comercial da plataforma.\nCaptura: nenhuma\nManual: sim",
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.Update\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{planId}} preenchidas.\nEfeitos: altera plano comercial da plataforma.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"name\": \"Plano Teste urbeat\",\n  \"amount\": 99.9,\n  \"description\": \"Plano atualizado em ambiente local.\"\n}",
+                  "raw": "{\n  \"name\": \"Plano Teste urbeat\",\n  \"amount\": 99.9,\n  \"description\": \"Plano atualizado em ambiente local.\",\n  \"level\": 1,\n  \"annualDiscountPercent\": 0,\n  \"annualEnabled\": false,\n  \"monthlyEnabled\": true,\n  \"benefits\": [],\n  \"trialDays\": 7,\n  \"monthlyAmount\": 99.9\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -7153,10 +7622,97 @@
                     }
                   ]
                 },
-                "description": "Feature: 12 · Administração / Painel e planos\nController: Admin.UpdatePlanStatus\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{planId}} preenchidas.\nEfeitos: ativa ou inativa o plano.\nCaptura: nenhuma\nManual: sim",
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.UpdateStatus\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{planId}} preenchidas.\nEfeitos: ativa ou inativa o plano.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"isActive\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "1f5aa6b7-bd8d-47dd-a819-d51681445cb6",
+              "name": "GET /api/admin/plans/{planId}/gateway-configuration",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/plans/{{planId}}/gateway-configuration",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "plans",
+                    "{{planId}}",
+                    "gateway-configuration"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.GetGatewayConfiguration\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken; variável {{planId}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "eb626dfc-e4ad-4aac-900c-89bd1ac47ac3",
+              "name": "PUT /api/admin/plans/{planId}/gateway-configuration",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/plans/{{planId}}/gateway-configuration",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "plans",
+                    "{{planId}}",
+                    "gateway-configuration"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.UpdateGatewayConfiguration\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{planId}} preenchida.\nEfeitos: atualiza a configuração de gateway do plano; segredos são referências, nunca valores.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"provider\": \"Asaas\",\n  \"environment\": \"Sandbox\",\n  \"apiBaseUrl\": \"\",\n  \"webhookUrl\": \"\",\n  \"apiKeySecretReference\": null,\n  \"webhookSecretReference\": null,\n  \"isEnabled\": false\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -7387,7 +7943,7 @@
                 "description": "Feature: 12 · Administração / Parâmetros do sistema\nController: Admin.UpdateSystemParameter\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{systemParameterKey}} preenchidas.\nEfeitos: altera parâmetro crítico da plataforma.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"value\": \"true\"\n}",
+                  "raw": "{\n  \"value\": \"true\",\n  \"confirmRestrictedChange\": false\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -7470,6 +8026,131 @@
                   ]
                 },
                 "description": "Feature: 12 · Administração / Parâmetros do sistema\nController: Admin.ReloadSystemParameters\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: recarrega os parâmetros do sistema em memória.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "18c004e5-0bd7-4250-81d9-9c7ad2e9ae12",
+              "name": "GET /api/admin/system-parameters/business",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/system-parameters/business",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "system-parameters",
+                    "business"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Parâmetros do sistema\nController: Admin.ListBusinessSystemParameters\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "576c9a69-8e1b-4135-a4d3-4463ae158365",
+              "name": "GET /api/admin/system-parameters/business/{key}",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/system-parameters/business/{{systemParameterKey}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "system-parameters",
+                    "business",
+                    "{{systemParameterKey}}"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Parâmetros do sistema\nController: Admin.GetBusinessSystemParameter\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken; variável {{systemParameterKey}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "ef5349c7-06e6-4265-b9e1-eb04a73eda7d",
+              "name": "PUT /api/admin/system-parameters/business/{key}",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/system-parameters/business/{{systemParameterKey}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "system-parameters",
+                    "business",
+                    "{{systemParameterKey}}"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Parâmetros do sistema\nController: Admin.UpdateBusinessSystemParameter\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{systemParameterKey}} preenchida.\nEfeitos: atualiza um parâmetro de negócio; chaves restritas exigem confirmação explícita.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"value\": \"true\",\n  \"confirmRestrictedChange\": false\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
               },
               "response": []
             }
@@ -7641,6 +8322,144 @@
                   ]
                 },
                 "description": "Feature: 12 · Administração / Manutenção e importações\nController: Admin.MigrateImages\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: migra imagens de armazenamento; operação em massa.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "b87bfcdb-4910-4aad-b71c-95264c65f5ed",
+              "name": "GET /api/admin/cloudinary/orphan-images",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/cloudinary/orphan-images",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "cloudinary",
+                    "orphan-images"
+                  ],
+                  "query": [
+                    {
+                      "key": "maximumAssets",
+                      "value": "100",
+                      "description": "Opcional. Limite de ativos avaliados.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "minimumAgeMinutes",
+                      "value": "60",
+                      "description": "Opcional. Idade mínima para considerar órfão.",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Manutenção e importações\nController: AdminCloudinary.ScanOrphanImages\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "08b117bd-7cd2-4041-8620-5e09e1b04b47",
+              "name": "POST /api/admin/cloudinary/orphan-images/cleanup",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/cloudinary/orphan-images/cleanup",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "cloudinary",
+                    "orphan-images",
+                    "cleanup"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Manutenção e importações\nController: AdminCloudinary.CleanupOrphanImages\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: remove imagens órfãs do Cloudinary; exige confirmação explícita.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"confirm\": true,\n  \"maximumAssets\": 100,\n  \"minimumAgeMinutes\": 60,\n  \"maximumDeletions\": 20\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "747b84a0-d299-4408-992e-96f3a2856b18",
+              "name": "POST /api/admin/whatsapp/profile-picture",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/whatsapp/profile-picture",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "whatsapp",
+                    "profile-picture"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Manutenção e importações\nController: AdminWhatsApp.UpdateProfilePicture\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; perfil do WhatsApp Business configurado no servidor.\nEfeitos: atualiza a foto de perfil do WhatsApp Business configurado.\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
             }
@@ -8067,6 +8886,709 @@
                 "description": "Feature: 12 · Administração / Outbox\nController: OutboxOperations.Retry\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{outboxEventId}} preenchidas.\nEfeitos: reenfileira um evento falho da outbox.\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
+            },
+            {
+              "id": "ed821a74-7162-4dc5-9ad2-9563598a2d0a",
+              "name": "GET /api/admin/operations/outbox",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/operations/outbox",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "operations",
+                    "outbox"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Outbox\nController: AdminOperations.GetOutboxOperations\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "id": "a8d69823-3dc3-4b36-b5a8-3bda4a445195",
+          "name": "Contas administrativas",
+          "item": [
+            {
+              "id": "0a06d3ff-03cc-4dae-ab69-4fb7b23b6d61",
+              "name": "GET /api/admin/administrators",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators"
+                  ],
+                  "query": [
+                    {
+                      "key": "status",
+                      "value": "",
+                      "description": "Opcional. Status do administrador.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "search",
+                      "value": "",
+                      "description": "Opcional. Busca por e-mail ou nome.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "1",
+                      "description": "Padrão 1.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20",
+                      "description": "Padrão 20.",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.List\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "6fcd5a23-5cc7-4395-ae4f-321b6e1a809f",
+              "name": "POST /api/admin/administrators",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.Invite\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{newAdminEmail}} preenchida.\nEfeitos: cria o convite de administrador e enfileira o e-mail para definição de senha.\nCaptura: administratorId ← administratorId\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"{{newAdminEmail}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    const body = pm.response.json();\n    const value = body && body.administratorId;\n    if (typeof value === 'string' && value) pm.environment.set('administratorId', value);\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "33462ad0-e9d3-47f0-8e42-ca110e26e8f2",
+              "name": "PUT /api/admin/administrators/{id}/email",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/email",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "email"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.UpdateEmail\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{administratorId}}, {{newAdminEmail}} preenchidas.\nEfeitos: altera o e-mail do administrador e reinicia a verificação.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"email\": \"{{newAdminEmail}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "d3163482-0881-4545-8078-3b6c5d5c0aa3",
+              "name": "POST /api/admin/administrators/{id}/invitation/resend",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/invitation/resend",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "invitation",
+                    "resend"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.ResendInvitation\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: reenvia o convite pendente do administrador.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "56dd6e77-f57e-4cc7-aa7c-c19096fde52d",
+              "name": "DELETE /api/admin/administrators/{id}/invitation",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/invitation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "invitation"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.CancelInvitation\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: cancela o convite pendente do administrador.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "2bbd8d4b-2355-4699-a86d-359889c019a2",
+              "name": "POST /api/admin/administrators/{id}/password-reset",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/password-reset",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "password-reset"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.RequestPasswordReset\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: dispara o e-mail de redefinição de senha do administrador.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "2bef5dfa-d3c8-418e-ad9a-952ea2209cdd",
+              "name": "POST /api/admin/administrators/{id}/block",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/block",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "block"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.Block\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: bloqueia o acesso do administrador.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Bloqueio solicitado pela coleção de homologação.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "151a11d4-7072-4159-a612-2597a6f849e8",
+              "name": "POST /api/admin/administrators/{id}/unblock",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}/unblock",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}",
+                    "unblock"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.Unblock\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: reativa o acesso do administrador.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "911b26a0-91d6-46f1-b310-1cef4bc5d953",
+              "name": "DELETE /api/admin/administrators/{id}",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/administrators/{{administratorId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "administrators",
+                    "{{administratorId}}"
+                  ],
+                  "query": [
+                    {
+                      "key": "reason",
+                      "value": "Remoção solicitada pela coleção de homologação.",
+                      "description": "Opcional.",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Contas administrativas\nController: AdminAccounts.Remove\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{administratorId}} preenchida.\nEfeitos: remove o administrador; a query reason é opcional.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "id": "271023ad-fddc-476b-9f61-fbcb660b5b38",
+          "name": "Lojas e contexto",
+          "item": [
+            {
+              "id": "3b5f9ed1-8580-4cc3-98bd-7e9fdb88e2e0",
+              "name": "GET /api/admin/stores",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/stores",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "stores"
+                  ],
+                  "query": [
+                    {
+                      "key": "search",
+                      "value": "",
+                      "description": "Opcional.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "status",
+                      "value": "",
+                      "description": "Opcional. Enum numérico.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "publication",
+                      "value": "",
+                      "description": "Opcional. Enum numérico.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "openState",
+                      "value": "",
+                      "description": "Opcional. Enum numérico.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "subscription",
+                      "value": "",
+                      "description": "Opcional. Enum numérico.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "sort",
+                      "value": "",
+                      "description": "Opcional.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "page",
+                      "value": "1",
+                      "description": "Padrão 1.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "pageSize",
+                      "value": "20",
+                      "description": "Padrão 20.",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Lojas e contexto\nController: AdminStores.List\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "336fec67-96f3-4ccb-adf4-e0b1790a427b",
+              "name": "POST /api/admin/stores/{storeId}/access-context",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/stores/{{storeId}}/access-context",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "stores",
+                    "{{storeId}}",
+                    "access-context"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Lojas e contexto\nController: AdminStores.Open\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{storeId}} preenchida.\nEfeitos: abre um contexto administrativo temporário para a loja e devolve o token de contexto uma única vez.\nCaptura: storeContextToken (token de contexto, devolvido uma única vez).\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Acesso administrativo de homologação.\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    const body = pm.response.json();\n    if (!body || typeof body.token !== 'string' || !body.token) return;\n    pm.environment.set('storeContextToken', body.token);\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "cca16b7f-5978-4651-b81b-afad9ed82128",
+              "name": "GET /api/admin/stores/{storeId}/access-context",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-Admin-Store-Context",
+                    "value": "{{storeContextToken}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/stores/{{storeId}}/access-context",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "stores",
+                    "{{storeId}}",
+                    "access-context"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Lojas e contexto\nController: AdminStores.GetContext\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken; variável {{storeId}} preenchida; variável {{storeContextToken}} preenchida (capturada pelo POST .../access-context).\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "b47464b7-0627-4e79-b286-df5999441d57",
+              "name": "DELETE /api/admin/stores/{storeId}/access-context",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  },
+                  {
+                    "key": "X-Admin-Store-Context",
+                    "value": "{{storeContextToken}}",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/stores/{{storeId}}/access-context",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "stores",
+                    "{{storeId}}",
+                    "access-context"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Lojas e contexto\nController: AdminStores.Close\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{storeId}} preenchida; variável {{storeContextToken}} preenchida (capturada pelo POST .../access-context).\nEfeitos: encerra o contexto administrativo da loja.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
             }
           ]
         }
@@ -8171,6 +9693,115 @@
               "response": []
             }
           ]
+        },
+        {
+          "id": "76a83e1c-df98-4f9e-8d02-36e6e3f9bbec",
+          "name": "WhatsApp",
+          "item": [
+            {
+              "id": "5b2782bd-f064-488e-b246-38854653d073",
+              "name": "GET /api/webhooks/whatsapp",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token={{whatsappVerifyToken}}&hub.challenge=urbeat",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "webhooks",
+                    "whatsapp"
+                  ],
+                  "query": [
+                    {
+                      "key": "hub.mode",
+                      "value": "subscribe",
+                      "description": "Modo exigido pelo WhatsApp Cloud API.",
+                      "disabled": false
+                    },
+                    {
+                      "key": "hub.verify_token",
+                      "value": "{{whatsappVerifyToken}}",
+                      "description": "Token de verificação configurado no servidor.",
+                      "disabled": false
+                    },
+                    {
+                      "key": "hub.challenge",
+                      "value": "urbeat",
+                      "description": "Desafio ecoado na resposta.",
+                      "disabled": false
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 13 · Webhooks / WhatsApp\nController: Webhooks.VerifyWhatsApp\nAuth: No Auth\nClassificação: read\nPré-requisitos: variável {{whatsappVerifyToken}} preenchida; token idêntico a WhatsApp:WebhookVerifyToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('verificação pública: sem 401/403 e sem 5xx', function () {",
+                      "  pm.expect(pm.response.code).to.not.be.oneOf([401, 403]);",
+                      "  pm.expect(pm.response.code).to.be.below(500);",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "5f4a473e-fbcd-4761-9e35-4e56fadccc46",
+              "name": "POST /api/webhooks/whatsapp",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/webhooks/whatsapp",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "webhooks",
+                    "whatsapp"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 13 · Webhooks / WhatsApp\nController: Webhooks.WhatsApp\nAuth: No Auth\nClassificação: webhook\nPré-requisitos: assinatura X-Hub-Signature-256 válida enviada manualmente (não representável na coleção); AppSecret configurado.\nEfeitos: processa callback do WhatsApp Cloud API; pode alterar conversas e notificações.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"object\": \"whatsapp_business_account\",\n  \"entry\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            }
+          ]
         }
       ]
     },
@@ -8229,6 +9860,76 @@
                       "    pm.expect([400, 404]).to.include(pm.response.code);",
                       "  });",
                       "}",
+                      "pm.test('público: sem autenticação e sem 5xx', function () {",
+                      "  pm.expect(pm.response.code).to.not.be.oneOf([401, 403]);",
+                      "  pm.expect(pm.response.code).to.be.below(500);",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "0c6feed0-802e-4bbc-adbe-88c2939ccec7",
+              "name": "GET /api/address-lookup/streets",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/address-lookup/streets?uf=SP&q=Paulista",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "address-lookup",
+                    "streets"
+                  ],
+                  "query": [
+                    {
+                      "key": "uf",
+                      "value": "SP",
+                      "description": "Obrigatório quando cityId está ausente. UF com 2 letras.",
+                      "disabled": false
+                    },
+                    {
+                      "key": "q",
+                      "value": "Paulista",
+                      "description": "Opcional. Prefixo do logradouro.",
+                      "disabled": false
+                    },
+                    {
+                      "key": "cityId",
+                      "value": "{{cityId}}",
+                      "description": "Opcional. Busca restrita ao município.",
+                      "disabled": true
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20",
+                      "description": "Opcional. Padrão 20; máximo 50.",
+                      "disabled": true
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 14 · Utilidades / Consulta de CEP\nController: AddressLookup.SearchStreets\nAuth: No Auth\nClassificação: read\nPré-requisitos: nenhum.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
                       "pm.test('público: sem autenticação e sem 5xx', function () {",
                       "  pm.expect(pm.response.code).to.not.be.oneOf([401, 403]);",
                       "  pm.expect(pm.response.code).to.be.below(500);",
@@ -8389,7 +10090,28 @@
           "    'POST /api/admin/system-parameters/reload',",
           "    'DELETE /api/LandingPageContent/{id}',",
           "    'POST /api/webhooks/mercadopago',",
-          "    'POST /api/webhooks/asaas'",
+          "    'POST /api/webhooks/asaas',",
+          "    'POST /api/admin/administrators',",
+          "    'PUT /api/admin/administrators/{id}/email',",
+          "    'POST /api/admin/administrators/{id}/invitation/resend',",
+          "    'DELETE /api/admin/administrators/{id}/invitation',",
+          "    'POST /api/admin/administrators/{id}/password-reset',",
+          "    'POST /api/admin/administrators/{id}/block',",
+          "    'POST /api/admin/administrators/{id}/unblock',",
+          "    'DELETE /api/admin/administrators/{id}',",
+          "    'POST /api/auth/admin-account/invitation/accept',",
+          "    'POST /api/auth/admin-account/password-reset/confirm',",
+          "    'POST /api/admin/cloudinary/orphan-images/cleanup',",
+          "    'PUT /api/admin/system-parameters/business/{key}',",
+          "    'PUT /api/admin/plans/{planId}/gateway-configuration',",
+          "    'POST /api/admin/stores/{storeId}/access-context',",
+          "    'DELETE /api/admin/stores/{storeId}/access-context',",
+          "    'POST /api/admin/whatsapp/profile-picture',",
+          "    'POST /api/auth/role-promotion/confirm',",
+          "    'POST /api/auth/change-password',",
+          "    'POST /api/orders/{orderId}/cancel',",
+          "    'DELETE /api/stores/{storeId}',",
+          "    'POST /api/webhooks/whatsapp',",
           "  ]);",
           "",
           "  const isRead = method === 'GET' || method === 'HEAD';",

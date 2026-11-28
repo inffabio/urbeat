@@ -86,7 +86,28 @@ $expectedGuardNames = @(
     'POST /api/admin/system-parameters/reload',
     'DELETE /api/LandingPageContent/{id}',
     'POST /api/webhooks/mercadopago',
-    'POST /api/webhooks/asaas'
+    'POST /api/webhooks/asaas',
+    'POST /api/admin/administrators',
+    'PUT /api/admin/administrators/{id}/email',
+    'POST /api/admin/administrators/{id}/invitation/resend',
+    'DELETE /api/admin/administrators/{id}/invitation',
+    'POST /api/admin/administrators/{id}/password-reset',
+    'POST /api/admin/administrators/{id}/block',
+    'POST /api/admin/administrators/{id}/unblock',
+    'DELETE /api/admin/administrators/{id}',
+    'POST /api/auth/admin-account/invitation/accept',
+    'POST /api/auth/admin-account/password-reset/confirm',
+    'POST /api/admin/cloudinary/orphan-images/cleanup',
+    'PUT /api/admin/system-parameters/business/{key}',
+    'PUT /api/admin/plans/{planId}/gateway-configuration',
+    'POST /api/admin/stores/{storeId}/access-context',
+    'DELETE /api/admin/stores/{storeId}/access-context',
+    'POST /api/admin/whatsapp/profile-picture',
+    'POST /api/auth/role-promotion/confirm',
+    'POST /api/auth/change-password',
+    'POST /api/orders/{orderId}/cancel',
+    'DELETE /api/stores/{storeId}',
+    'POST /api/webhooks/whatsapp'
 )
 
 $allowlistPosts = @(
@@ -123,7 +144,10 @@ $environmentCatalog = @(
     @('emailConfirmationToken','secret'), @('passwordResetToken','secret'), @('emailChangeChallenge','secret'),
     @('customerDocument','secret'), @('sellerDocument','secret'), @('storeDocument','secret'),
     @('storePixKey','secret'), @('asaasWebhookToken','secret'), @('paymentGatewayAccessToken','secret'),
-    @('printerBase64Data','secret')
+    @('printerBase64Data','secret'),
+    @('administratorId','default'), @('newAdminEmail','secret'), @('newCustomerPassword','secret'),
+    @('adminAccountToken','secret'), @('rolePromotionToken','secret'), @('whatsappVerifyToken','secret'),
+    @('storeContextToken','secret')
 )
 
 $allowedNonEmptyEnvironmentValues = @('baseUrl','webBaseUrl','runMode','allowWebhooks')
@@ -196,8 +220,8 @@ foreach ($folder in $folders) {
         }
     }
 }
-if ($subfolderCount -ne 43) { Fail "subpastas esperadas=43 encontradas=$subfolderCount" }
-if ($requests.Count -ne 171) { Fail "requisicoes esperadas=171 encontradas=$($requests.Count)" }
+if ($subfolderCount -ne 46) { Fail "subpastas esperadas=46 encontradas=$subfolderCount" }
+if ($requests.Count -ne 205) { Fail "requisicoes esperadas=205 encontradas=$($requests.Count)" }
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }
@@ -320,7 +344,7 @@ foreach ($r in $requests) {
     if ($accept.Count -ne 1) { Fail "Accept ausente em $($r.Name)" }
     foreach ($h in $headers) {
         if ($h.key -in @('Content-Type','Authorization')) { Fail "header proibido $($h.key) em $($r.Name)" }
-        if ($h.key -notin @('Accept','asaas-access-token','X-Admin-Recovery-Key')) { Fail "header inesperado $($h.key) em $($r.Name)" }
+        if ($h.key -notin @('Accept','asaas-access-token','X-Admin-Recovery-Key','X-Admin-Store-Context')) { Fail "header inesperado $($h.key) em $($r.Name)" }
     }
     if ($r.Name -eq 'POST /api/webhooks/asaas') {
         $asaas = @($headers | Where-Object { $_.key -eq 'asaas-access-token' -and $_.value -eq '{{asaasWebhookToken}}' })
@@ -334,6 +358,18 @@ foreach ($r in $requests) {
         if ($recoveryKey.Count -ne 1) { Fail 'header X-Admin-Recovery-Key ausente ou invalido' }
     } elseif (@($headers | Where-Object { $_.key -eq 'X-Admin-Recovery-Key' }).Count -gt 0) {
         Fail "header X-Admin-Recovery-Key fora da recuperacao administrativa em $($r.Name)"
+    }
+
+    # O contexto delegado so e enviado nas rotas que leem o header da propria acao.
+    $contextRequests = @(
+        'GET /api/admin/stores/{storeId}/access-context',
+        'DELETE /api/admin/stores/{storeId}/access-context'
+    )
+    if ($contextRequests -contains $r.Name) {
+        $storeContext = @($headers | Where-Object { $_.key -eq 'X-Admin-Store-Context' -and $_.value -eq '{{storeContextToken}}' })
+        if ($storeContext.Count -ne 1) { Fail "header X-Admin-Store-Context ausente ou invalido em $($r.Name)" }
+    } elseif (@($headers | Where-Object { $_.key -eq 'X-Admin-Store-Context' }).Count -gt 0) {
+        Fail "header X-Admin-Store-Context fora das rotas de contexto em $($r.Name)"
     }
 
     $authType = [string]$r.Request.auth.type
@@ -440,7 +476,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 58) { Fail "guard destructive esperado=58 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 79) { Fail "guard destructive esperado=79 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 

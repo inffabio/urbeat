@@ -1,4 +1,18 @@
 [
-  { "terraformAddress": "module.compute.instance", "resourceType": "oci_core_instance", "importId": "<INSTANCE_OCID>", "source": "inventory.json", "approved": false },
-  { "terraformAddress": "module.network.vcn", "resourceType": "oci_core_vcn", "importId": "<VCN_OCID>", "source": "inventory.json", "approved": false }
+  {
+    "note": "Ilustrativo. modules/compute declara apenas terraform_data.existing_instance_guard hoje; nenhum bloco oci_core_instance existe, entao terraform import falharia. O change revisado precisa adicionar o recurso antes de importar.",
+    "terraformAddress": "module.compute.instance",
+    "resourceType": "oci_core_instance",
+    "importId": "<INSTANCE_OCID>",
+    "source": "inventory.json",
+    "approved": false
+  },
+  {
+    "note": "Ilustrativo. modules/network declara apenas terraform_data.existing_network_guard hoje; nenhum bloco oci_core_vcn existe.",
+    "terraformAddress": "module.network.vcn",
+    "resourceType": "oci_core_vcn",
+    "importId": "<VCN_OCID>",
+    "source": "inventory.json",
+    "approved": false
+  }
 ]
