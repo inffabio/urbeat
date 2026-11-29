@@ -1,8 +1,9 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { HttpClient, HttpBackend } from '@angular/common/http';
-import { Observable, Subject, map, of, switchMap, tap } from 'rxjs';
+import { Observable, Subject, from, map, of, switchMap, tap } from 'rxjs';
 import { ApiService } from './api.service';
-import { environment } from '../../../environments/environment';
+import { resolveApiBaseUrl } from '../utils/api-base-url';
+import { canUseNativeHttp, nativeRequest } from '../utils/native-http';
 import { resolveTokenRole, TokenRole } from '../utils/jwt.helper';
 import {
   RegisterCustomerRequest,
@@ -38,7 +39,7 @@ export class AuthService {
   private readonly api = inject(ApiService);
   private readonly httpBackend = inject(HttpBackend);
   private readonly rawHttp = new HttpClient(this.httpBackend);
-  private readonly baseUrl = environment.apiUrl;
+  private readonly baseUrl = resolveApiBaseUrl();
 
   readonly token = signal<string | null>(
     sessionStorage.getItem(SELLER_TOKEN_KEY) ?? localStorage.getItem(TOKEN_KEY),
@@ -197,6 +198,16 @@ export class AuthService {
   }
 
   private requestRefreshToken(): Observable<AuthTokenResponse> {
+    // The native shell lives on its own origin (`https://localhost` / `capacitor://localhost`), so
+    // the `SameSite=Strict` refresh cookie is never sent back by the WebView. The native bridge has
+    // its own cookie jar and ignores SameSite; in a browser the cookie is first-party and the
+    // normal HttpClient path stays exactly as it was.
+    if (canUseNativeHttp()) {
+      return from(
+        nativeRequest<AuthTokenResponse>('POST', `${this.baseUrl}/api/auth/refresh`),
+      );
+    }
+
     return this.rawHttp.post<AuthTokenResponse>(
       `${this.baseUrl}/api/auth/refresh`,
       {},
@@ -227,6 +238,13 @@ export class AuthService {
 
     localStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem(SELLER_TOKEN_KEY);
+
+    // Same cookie caveat as the refresh: in the app the WebView never sends the cookie, so the
+    // revoke has to go through the native bridge or the refresh token would stay valid server-side.
+    if (canUseNativeHttp()) {
+      void nativeRequest('POST', `${this.baseUrl}/api/auth/logout`).catch(() => undefined);
+      return;
+    }
 
     this.rawHttp
       .post(`${this.baseUrl}/api/auth/logout`, {}, { withCredentials: true })

@@ -47,5 +47,13 @@
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>
+	<!-- Bluetooth printers and Wi-Fi printers on the store network. iOS shows these strings in the
+	     permission prompt; without them the app is killed the first time the feature is used. -->
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Usamos o Bluetooth para conectar a impressora termica e imprimir os pedidos da loja.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Usamos o Bluetooth para conectar a impressora termica e imprimir os pedidos da loja.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Usamos a rede local para enviar os pedidos para a impressora Wi-Fi da loja.</string>
 </dict>
 </plist>

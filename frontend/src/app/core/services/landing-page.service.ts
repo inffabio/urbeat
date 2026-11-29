@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { environment } from '../../../environments/environment';
+import { resolveApiBaseUrl } from '../utils/api-base-url';
 
 export interface LandingPageContent {
   id: string;
@@ -29,7 +29,7 @@ export interface LandingPageContentRequest {
 })
 export class LandingPageService {
   private readonly http = inject(HttpClient);
-  private readonly apiUrl = environment.apiUrl;
+  private readonly apiUrl = resolveApiBaseUrl();
 
   getAll(): Observable<LandingPageContent[]> {
     return this.http.get<LandingPageContent[]>(`${this.apiUrl}/api/landingpagecontent`);

@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { environment } from '../../../environments/environment';
+import { resolveApiBaseUrl } from '../utils/api-base-url';
 import { PublicPlanOffer } from '../../shared/models/plan-offer.model';
 
 @Injectable({
@@ -9,7 +9,7 @@ import { PublicPlanOffer } from '../../shared/models/plan-offer.model';
 })
 export class PlanOfferService {
   private readonly http = inject(HttpClient);
-  private readonly apiUrl = environment.apiUrl;
+  private readonly apiUrl = resolveApiBaseUrl();
 
   getOffer(): Observable<PublicPlanOffer> {
     return this.http.get<PublicPlanOffer>(`${this.apiUrl}/api/public/plans`);

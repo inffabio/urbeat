@@ -38,4 +38,19 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Bluetooth printers (ESC/POS over SPP and BLE).
+         API <= 30: the legacy Bluetooth permissions plus location, which classic discovery
+         requires. API 31+: the runtime Bluetooth permissions; `neverForLocation` keeps the scan
+         from being treated as location tracking, and ACCESS_FINE_LOCATION is capped at 30 so it
+         is not requested on the newer system. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 </manifest>

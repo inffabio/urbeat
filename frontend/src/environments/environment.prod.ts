@@ -3,6 +3,10 @@
 export const environment = {
   production: true,
   apiUrl: '',
+  // URL absoluta usada SOMENTE dentro do app nativo (Capacitor). O WebView carrega
+  // `https://localhost` (Android) / `capacitor://localhost` (iOS), então `/api` relativo não
+  // chega em lugar nenhum; o navegador continua usando `apiUrl` (vazio = mesma origem).
+  nativeApiUrl: 'https://api.urbeat.com.br',
   signalRBase: '',
   useMock: false,
   // MVP: endpoint público de demonstração do OSRM. Ele não tem SLA e aplica limites de

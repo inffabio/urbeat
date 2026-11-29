@@ -78,6 +78,7 @@ public static class WebApiServiceCollectionExtensions
                 [
                     "http://localhost:4200",
                     "http://localhost:8100",
+                    "https://localhost",
                     "capacitor://localhost",
                     "http://localhost"
                 ];

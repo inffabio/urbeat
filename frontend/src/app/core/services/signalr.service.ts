@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed, effect } from '@angular/core';
 import * as signalR from '@microsoft/signalr';
-import { environment } from '../../../environments/environment';
+import { resolveApiOrigin } from '../utils/api-base-url';
 import { AuthService } from './auth.service';
 import { isCustomer } from '../utils/jwt.helper';
 
@@ -49,18 +49,9 @@ export class SignalRService {
     });
   }
 
-  private getBaseUrl(): string {
-    // If apiUrl is relative (e.g., ''), we assume the same origin.
-    // If it's absolute, we use its origin.
-    if (environment.apiUrl.startsWith('http')) {
-      const url = new URL(environment.apiUrl);
-      return `${url.protocol}//${url.host}`;
-    }
-    return window.location.origin;
-  }
-
   private buildHubUrl(hubType: HubType): string {
-    const baseUrl = this.getBaseUrl();
+    // Absolute in the native app (its WebView has no proxy), the page origin in the browser.
+    const baseUrl = resolveApiOrigin();
     const hubPath = hubType === 'customer' ? '/hubs/customer-notifications' : '/hubs/seller-notifications';
     return `${baseUrl}${hubPath}`;
   }

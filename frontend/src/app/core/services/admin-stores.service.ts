@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { environment } from '../../../environments/environment';
+import { resolveApiBaseUrl } from '../utils/api-base-url';
 import { ApiService } from './api.service';
 import {
   AdminStoreContext,
@@ -19,7 +19,7 @@ import {
 export class AdminStoresService {
   private readonly api = inject(ApiService);
   private readonly http = inject(HttpClient);
-  private readonly baseUrl = environment.apiUrl;
+  private readonly baseUrl = resolveApiBaseUrl();
 
   list(query: AdminStoresQuery = {}): Observable<PagedAdminStoreSummary> {
     let params = new HttpParams();
