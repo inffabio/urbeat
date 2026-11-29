@@ -250,7 +250,7 @@
         <div class="card-head compact">
           <span>Operacao</span>
           <h2>Como configurar sem erro</h2>
-          <p>Comece pela POS-58 com 58mm sem guilhotina. Android usa Bluetooth. iOS, Windows, Linux e macOS usam Wi-Fi como preferencial. No desktop, use local-agent quando ele estiver instalado se a loja precisar de automacao real; deixe o navegador apenas como fallback manual.</p>
+          <p>Comece pela POS-58 com 58mm sem guilhotina. Android usa Bluetooth. iPhone, iPad e Android no app imprimem direto por Wi-Fi quando a impressora esta na mesma rede; no desktop, Wi-Fi sai pela WebApi e o local-agent vira o caminho automatico preferencial quando instalado. Deixe o navegador apenas como fallback manual.</p>
         </div>
 
         <div class="ops-grid">
@@ -359,7 +359,7 @@
           }
         } @else if (form().connectionType === 'wifi') {
           @if (form().wifiIpAddress) {
-            <p>Envia comandos ESC/POS para {{ form().wifiIpAddress }}:{{ form().wifiPort }}. E o caminho preferencial em iOS, Windows, Linux e macOS, e tambem funciona no Android.</p>
+            <p>Envia comandos ESC/POS para {{ form().wifiIpAddress }}:{{ form().wifiPort }}. No app (Android, iPhone e iPad) os dados saem do proprio aparelho para a impressora; no navegador do desktop saem pela WebApi, que precisa estar na mesma rede da impressora.</p>
           } @else {
             <p>Informe o IP da impressora acima. Sem IP nao ha para onde enviar os comandos ESC/POS.</p>
           }

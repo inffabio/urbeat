@@ -96,8 +96,8 @@ describe('SellerPrintingPageComponent', () => {
     expect(text).toContain('configuracao da impressora da loja atual');
     expect(text).toContain('Android');
     expect(text).toContain('Bluetooth preferencial');
-    expect(text).toContain('iOS, Windows, Linux e macOS');
-    expect(text).toContain('Wi-Fi preferencial');
+    expect(text).toContain('iPhone, iPad e Android no app');
+    expect(text).toContain('Wi-Fi direto do aparelho');
     expect(text).toContain('local-agent');
   });
 
@@ -118,7 +118,7 @@ describe('SellerPrintingPageComponent', () => {
 
     expect(text).toContain('loja atual do dashboard');
     expect(text).toContain('58mm sem guilhotina');
-    expect(text).toContain('iOS, Windows, Linux e macOS usam Wi-Fi como preferencial');
+    expect(text).toContain('iPhone, iPad e Android no app imprimem direto por Wi-Fi');
     expect(text).toContain('Ao aceitar um pedido, a impressao automatica usa esta configuracao atual da loja');
   });
 

@@ -1,12 +1,14 @@
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
+import { NativeEscPosSocketClient } from '../native/native-escpos-socket.client';
 import { PrintingConfig } from '../seller-printing.models';
 import { WifiEscPosAdapter } from './wifi-escpos.adapter';
 
 describe('WifiEscPosAdapter', () => {
   let adapter: WifiEscPosAdapter;
   let apiMock: { post: jest.Mock };
+  let socketMock: { isSupported: jest.Mock; platform: jest.Mock; ping: jest.Mock; send: jest.Mock };
 
   const config: PrintingConfig = {
     presetId: '', printerName: 'POS-58 Wi-Fi', connectionType: 'wifi',
@@ -32,8 +34,17 @@ describe('WifiEscPosAdapter', () => {
 
   beforeEach(() => {
     apiMock = { post: jest.fn().mockReturnValue(of({ ok: true, message: 'ok' })) };
+    socketMock = {
+      isSupported: jest.fn().mockReturnValue(false),
+      platform: jest.fn().mockReturnValue(null),
+      ping: jest.fn().mockResolvedValue(true),
+      send: jest.fn().mockResolvedValue(undefined),
+    };
     TestBed.configureTestingModule({
-      providers: [{ provide: ApiService, useValue: apiMock }],
+      providers: [
+        { provide: ApiService, useValue: apiMock },
+        { provide: NativeEscPosSocketClient, useValue: socketMock },
+      ],
     });
     adapter = TestBed.inject(WifiEscPosAdapter);
   });
@@ -298,5 +309,57 @@ describe('WifiEscPosAdapter', () => {
 
     await expect(adapter.printTestPage(config))
       .rejects.toThrow('Falha ao enviar a impressao para a impressora Wi-Fi.');
+  });
+
+  describe('with the native socket in the app', () => {
+    /** The bytes the plugin received, as the paper would show them. */
+    const nativeText = (): string =>
+      Buffer.from(socketMock.send.mock.calls[0][1] as Uint8Array).toString('latin1');
+
+    beforeEach(() => socketMock.isSupported.mockReturnValue(true));
+
+    it('leaves the phone straight to the printer instead of asking the WebApi', async () => {
+      await adapter.printOrder({
+        code: 'URB-16',
+        customerName: 'Joao',
+        total: 25,
+        createdAtUtc: '2026-08-20T00:00:00.000Z',
+      }, { ...config, wifiIpAddress: '10.0.0.7', wifiPort: 9101 });
+
+      // The API in the OCI cannot dial into the store's LAN, so it must not even be tried.
+      expect(apiMock.post).not.toHaveBeenCalled();
+      expect(socketMock.send).toHaveBeenCalledTimes(1);
+      expect(socketMock.send.mock.calls[0][0]).toEqual({ host: '10.0.0.7', port: 9101 });
+      expect(nativeText()).toContain('PEDIDO #URB-16');
+    });
+
+    it('shows the native failure instead of a generic print error', async () => {
+      socketMock.send.mockRejectedValue(new Error('A impressora Wi-Fi nao respondeu em 10.0.0.7:9101.'));
+
+      await expect(adapter.printTestPage({ ...config, wifiIpAddress: '10.0.0.7', wifiPort: 9101 }))
+        .rejects.toThrow('A impressora Wi-Fi nao respondeu em 10.0.0.7:9101.');
+    });
+
+    it('refuses a blank address before opening a socket to the local device', async () => {
+      await expect(adapter.printTestPage({ ...config, wifiIpAddress: '' }))
+        .rejects.toThrow('Informe o IP da impressora Wi-Fi');
+
+      expect(socketMock.send).not.toHaveBeenCalled();
+      expect(apiMock.post).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the platform it reports', () => {
+    it('names the phone that will print, so the catalog knows where the socket runs', () => {
+      socketMock.platform.mockReturnValue('ios');
+      expect(adapter.platform()).toBe('ios');
+
+      socketMock.platform.mockReturnValue('android');
+      expect(adapter.platform()).toBe('android');
+    });
+
+    it('stays "web" in the browser and on desktops, where the backend prints', () => {
+      expect(adapter.platform()).toBe('web');
+    });
   });
 });

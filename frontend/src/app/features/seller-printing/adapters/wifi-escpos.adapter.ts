@@ -2,6 +2,7 @@
 import { firstValueFrom } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { EscPosAdapterBase } from '../escpos/escpos-adapter.base';
+import { NativeEscPosSocketClient } from '../native/native-escpos-socket.client';
 import { httpErrorMessage } from '../printer-http-error';
 import { PrintingConfig } from '../seller-printing.models';
 import { AdapterPlatform } from './printer-adapter.abstract';
@@ -14,13 +15,14 @@ export class WifiEscPosAdapter extends EscPosAdapterBase {
   override readonly description = 'Impressora termica ESC/POS via Wi-Fi. Envia comandos pela rede local. Funciona em qualquer dispositivo.';
 
   private readonly api = inject(ApiService);
+  private readonly socket = inject(NativeEscPosSocketClient);
 
   override isAvailable(): boolean {
     return true;
   }
 
   override platform(): AdapterPlatform {
-    return 'web';
+    return this.socket.platform() ?? 'web';
   }
 
   protected override validate(config: PrintingConfig): void {
@@ -32,7 +34,15 @@ export class WifiEscPosAdapter extends EscPosAdapterBase {
   }
 
   protected override async send(bytes: Uint8Array, config: PrintingConfig): Promise<void> {
-    await this.sendViaBackend(this.resolveTarget(config), bytes);
+    const target = this.resolveTarget(config);
+
+    // The phone is on the store's Wi-Fi, so it can reach the printer even when the WebApi cannot.
+    if (this.socket.isSupported()) {
+      await this.socket.send({ host: target.ip, port: target.port }, bytes);
+      return;
+    }
+
+    await this.sendViaBackend(target, bytes);
   }
 
   /**
@@ -54,10 +64,10 @@ export class WifiEscPosAdapter extends EscPosAdapterBase {
   }
 
   /**
-   * This path goes through the WebApi, so it only reaches a printer on the same network as the API.
-   * A phone browser cannot open a raw TCP socket, and the backend cannot route into the store's LAN
-   * — that is why the native app owns the socket (`EscPosSocketAdapter`) and this stays the
-   * browser/desktop fallback.
+   * Browser and desktop fallback: the bytes leave from the WebApi, so this path only reaches a
+   * printer on the same network as the API. A phone browser cannot open a raw TCP socket, and the
+   * backend cannot route into the store's LAN — that is why the native app owns the socket
+   * (`NativeEscPosSocketClient`) and this stays the fallback.
    */
   private async sendViaBackend(target: { ip: string; port: number }, data: Uint8Array): Promise<void> {
     const base64 = this.toBase64(data);

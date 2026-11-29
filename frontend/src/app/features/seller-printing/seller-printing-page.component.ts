@@ -92,8 +92,8 @@ export class SellerPrintingPageComponent implements OnInit {
     },
     {
       value: 'wifi',
-      label: 'Wi-Fi para iOS, Windows, Linux e macOS',
-      hint: 'Opcao preferencial fora do Android quando a impressora estiver na mesma rede local.',
+      label: 'Wi-Fi para iPhone, iPad, Android e desktops',
+      hint: 'Impressora ESC/POS na mesma rede local. No app (Android, iPhone e iPad) os dados saem do proprio aparelho para a impressora.',
     },
     {
       value: 'local-agent',
@@ -119,10 +119,16 @@ export class SellerPrintingPageComponent implements OnInit {
       tone: 'recommended',
     },
     {
-      title: 'iOS, Windows, Linux e macOS',
-      recommendation: 'Wi-Fi preferencial',
-      detail: 'Use impressora ESC/POS na mesma rede local para impressao direta sem escolha manual dentro do app.',
+      title: 'iPhone, iPad e Android no app',
+      recommendation: 'Wi-Fi direto do aparelho',
+      detail: 'Use impressora ESC/POS na mesma rede local: o app envia os dados do proprio aparelho para a impressora, sem escolha manual.',
       tone: 'recommended',
+    },
+    {
+      title: 'Windows, Linux e macOS no navegador',
+      recommendation: 'Wi-Fi pela WebApi',
+      detail: 'Sem o agente local, os dados saem da WebApi — a impressora precisa estar na mesma rede dela. Instalado o agente, ele vira o caminho preferencial.',
+      tone: 'warning',
     },
     {
       title: 'Windows, Linux e macOS com agente instalado',
