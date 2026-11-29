@@ -4,6 +4,22 @@ import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 
 export type PrinterConnectionType = 'android-bluetooth' | 'browser-print' | 'mock' | 'wifi' | 'local-agent';
 export type PrinterPaperWidth = '58mm' | '80mm';
+
+/**
+ * Every transport has exactly one adapter. Kept next to the transport type so the page and the
+ * service cannot drift apart: a transport added here must also be registered in
+ * `PrinterAdapterRegistry`, and a transport missing here prints nothing.
+ */
+export function adapterIdForConnection(connectionType: PrinterConnectionType): string {
+  switch (connectionType) {
+    case 'local-agent': return 'local-agent';
+    case 'wifi': return 'wifi-escpos';
+    case 'browser-print': return 'browser-print';
+    case 'mock': return 'mock';
+    default: return 'escpos-bluetooth';
+  }
+}
+
 /** `auto` splits the item price line only when it does not fit the paper. */
 export type PrinterItemPriceLayout = 'auto' | 'two-lines';
 
@@ -66,6 +82,12 @@ export interface PrintingConfig {
   printItemOptions: boolean;
   /** How the item price line is laid out on the paper. */
   itemPriceLayout: PrinterItemPriceLayout;
+  /**
+   * True once the seller picked the transport on this device instead of inheriting it from the
+   * printer preset. Device memory only: it decides whether the local choice beats the store row and
+   * whether the choice is worth saving to the server. Never sent to the API.
+   */
+  connectionTypeExplicit?: boolean;
   adapterId: string;
   logoUrl: string;
 }

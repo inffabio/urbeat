@@ -11,7 +11,7 @@ import { toPrintableItem } from './printable-item.mapper';
 import { PrinterAdapterRegistry } from './printer-adapter-registry';
 import { httpErrorMessage } from './printer-http-error';
 import { buildSelectablePrinters, PrinterCatalogEntry } from './printer-catalog';
-import { LocalAgentStatus, PrintableOrder, PrintableOrderItem, PrintingConfig, PrintResult, PrinterConnectionType, PrinterPaperWidth, PrinterPresetResponse } from './seller-printing.models';
+import { adapterIdForConnection, LocalAgentStatus, PrintableOrder, PrintableOrderItem, PrintingConfig, PrintResult, PrinterConnectionType, PrinterPaperWidth, PrinterPresetResponse } from './seller-printing.models';
 
 const STORAGE_KEY = 'urbeat:seller-printing-config';
 const LOCAL_AGENT_TOKEN_STORAGE = 'urbeat:local-agent-token';
@@ -21,6 +21,7 @@ interface StorePrintingConfigResponse {
   printerPresetId?: string;
   printerCatalogId?: string | null;
   printerName?: string;
+  connectionType?: string | null;
   macAddress?: string | null;
   wifiIpAddress?: string | null;
   wifiPort?: number;
@@ -125,16 +126,20 @@ export class SellerPrintingService {
   private localAgentTokenPromise: Promise<string> | null = null;
 
   readonly presets = signal<PrinterPresetResponse[]>([]);
-  readonly config = signal<PrintingConfig>(this.loadLocalFallback());
-  readonly lastResult = signal<PrintResult | null>(null);
-  /** Why the last save did not reach the server; `null` means the store configuration is in sync. */
-  readonly saveError = signal<string | null>(null);
-  readonly loadingPresets = signal(false);
+  private presetsLoaded = false;
+  private presetsRequest: Promise<void> | null = null;
   readonly platform = signal(detectPlatform());
   readonly installedPrinters = signal<string[]>([]);
   readonly catalogEntries = computed<PrinterCatalogEntry[]>(() =>
     buildSelectablePrinters(this.platform(), this.installedPrinters()),
   );
+  // Declared after the signals it derives from: the local fallback resolves the transport against
+  // the catalog while this field initializes.
+  readonly config = signal<PrintingConfig>(this.loadLocalFallback());
+  readonly lastResult = signal<PrintResult | null>(null);
+  /** Why the last save did not reach the server; `null` means the store configuration is in sync. */
+  readonly saveError = signal<string | null>(null);
+  readonly loadingPresets = signal(false);
   readonly agentHealth = signal<LocalAgentStatus>({
     available: false,
     mode: 'local-agent',
@@ -151,11 +156,21 @@ export class SellerPrintingService {
   }
 
   async loadPresets(): Promise<void> {
+    if (this.presetsLoaded) return;
+    if (!this.presetsRequest) {
+      this.presetsRequest = this.fetchPresets().finally(() => { this.presetsRequest = null; });
+    }
+    await this.presetsRequest;
+  }
+
+  private async fetchPresets(): Promise<void> {
     this.loadingPresets.set(true);
     try {
       const list = await firstValueFrom(this.api.get<PrinterPresetResponse[]>('/api/printer-config/presets'));
       this.presets.set(list);
+      this.presetsLoaded = true;
     } catch {
+      // Not marked as loaded: the next caller retries, and until then the printer implies nothing.
       this.presets.set([]);
     } finally {
       this.loadingPresets.set(false);
@@ -163,6 +178,11 @@ export class SellerPrintingService {
   }
 
   async loadStoreConfig(): Promise<void> {
+    // The preset decides the transport when the store row has none, so the config cannot be mapped
+    // before the preset list arrives — otherwise the derived transport depends on which response
+    // came first (and on a slow network it silently becomes the platform default).
+    await this.loadPresets();
+
     try {
       const remote = await firstValueFrom(this.api.get<StorePrintingConfigResponse>('/api/printer-config/store'));
       const merged = this.normalizeConfig({
@@ -509,8 +529,12 @@ export class SellerPrintingService {
       ...config,
       storeName: (config.storeName ?? '').trim().slice(0, MAX_STORE_NAME_LENGTH),
       connectionType,
+      // Absent means this device never recorded a choice — older local state, or a caller that does
+      // not track it — so the transport is treated as derived and is not pinned for the store. The
+      // page is the only place that sets the flag, and it always sets it explicitly.
+      connectionTypeExplicit: config.connectionTypeExplicit ?? false,
       paperWidth: this.normalizePaperWidth(config.paperWidth),
-      adapterId: this.adapterIdForConnection(connectionType, config.adapterId),
+      adapterId: adapterIdForConnection(connectionType),
       copies: Math.min(5, Math.max(1, config.copies || 1)),
       footerText: (config.footerText ?? '').slice(0, 120),
       savedMacAddress,
@@ -564,6 +588,19 @@ export class SellerPrintingService {
     }
 
     const preset = this.presets().find((item) => item.id === remote.printerPresetId);
+    const catalog = this.catalogEntries().find((entry) => entry.id === remote.printerCatalogId);
+    // Each candidate is validated on its own: a value a future server writes must fall through to
+    // the next source instead of collapsing the whole chain to the device default.
+    const remoteType = this.validConnectionType(remote.connectionType)
+      ?? this.validConnectionType(preset?.connectionType)
+      ?? this.validConnectionType(catalog?.connectionType)
+      ?? DEFAULT_CONFIG.connectionType;
+    // The row is one per store, so it is the store default — not an instruction for every device.
+    // A device whose seller picked the transport here keeps it; the phone on Bluetooth and the
+    // kitchen tablet on Wi-Fi stay on their own choice. Rows saved before the field existed have
+    // no value, so the preset (and then the device) still decide.
+    const current = this.config();
+    const connectionType = current.connectionTypeExplicit ? current.connectionType : remoteType;
 
     return {
       // The catalog id is the printer the seller picked from the local catalog; the preset id is
@@ -571,7 +608,8 @@ export class SellerPrintingService {
       // selection survives a reload.
       presetId: remote.printerCatalogId || remote.printerPresetId || '',
       printerName: remote.printerName ?? preset?.name ?? '',
-      connectionType: this.normalizeConnectionType((preset?.connectionType as PrinterConnectionType | undefined) ?? this.config().connectionType),
+      connectionType,
+      connectionTypeExplicit: current.connectionTypeExplicit ?? false,
       // The server stores the width the seller chose, so it wins over the preset default.
       paperWidth: this.normalizePaperWidth(remote.paperWidth ?? preset?.paperWidth ?? this.config().paperWidth),
       copies: remote.copies ?? DEFAULT_CONFIG.copies,
@@ -594,11 +632,15 @@ export class SellerPrintingService {
       // keep what the seller already has on this device instead of blanking the field.
       wifiIpAddress: remote.wifiIpAddress ?? this.config().wifiIpAddress,
       wifiPort: remote.wifiPort ?? DEFAULT_CONFIG.wifiPort,
-      adapterId: preset?.adapterId ?? this.adapterIdForConnection(this.config().connectionType),
+      // The adapter follows the transport in use. It is never inherited from the preset: a preset
+      // picked for Wi-Fi may be used over Bluetooth afterwards, and inheriting its adapter would
+      // print through the wrong device while the screen says Bluetooth.
+      adapterId: adapterIdForConnection(connectionType),
     };
   }
 
-  private normalizeConnectionType(connectionType: PrinterConnectionType | string | undefined): PrinterConnectionType {
+  /** Narrows a value coming from the server or a preset to the transports the clients implement. */
+  private validConnectionType(connectionType: PrinterConnectionType | string | null | undefined): PrinterConnectionType | undefined {
     switch (connectionType) {
       case 'android-bluetooth':
       case 'browser-print':
@@ -607,20 +649,16 @@ export class SellerPrintingService {
       case 'local-agent':
         return connectionType;
       default:
-        return DEFAULT_CONFIG.connectionType;
+        return undefined;
     }
+  }
+
+  private normalizeConnectionType(connectionType: PrinterConnectionType | string | undefined): PrinterConnectionType {
+    return this.validConnectionType(connectionType) ?? DEFAULT_CONFIG.connectionType;
   }
 
   private normalizePaperWidth(paperWidth: PrinterPaperWidth | string | undefined): PrinterPaperWidth {
     return paperWidth === '80mm' ? '80mm' : '58mm';
-  }
-
-  private adapterIdForConnection(connectionType: PrinterConnectionType, currentAdapterId?: string): string {
-    if (connectionType === 'local-agent') return 'local-agent';
-    if (connectionType === 'wifi') return 'wifi-escpos';
-    if (connectionType === 'browser-print') return 'browser-print';
-    if (connectionType === 'mock') return 'mock';
-    return currentAdapterId || 'escpos-bluetooth';
   }
 
   /**
@@ -745,6 +783,10 @@ export class SellerPrintingService {
       printerPresetId: isServerPreset ? config.presetId : undefined,
       printerCatalogId: isServerPreset ? null : config.presetId || null,
       printerName: config.printerName,
+      // Only a transport the seller picked on this device is worth saving. Sending the one the
+      // preset (or the platform) implies would pin it for the whole store: the first save from a
+      // desktop would make every phone and tablet print through the desktop's adapter.
+      connectionType: config.connectionTypeExplicit ? config.connectionType : null,
       macAddress: config.savedMacAddress || null,
       // Never send an address the server would reject: an invalid value would 400 and take every
       // other setting on the screen with it. A valid one is kept even for a non-Wi-Fi connection,

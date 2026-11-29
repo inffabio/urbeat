@@ -230,9 +230,45 @@ describe('SellerPrintingPageComponent', () => {
     expect(fixture.componentInstance.form().paperWidth).toBe('58mm');
     expect(fixture.componentInstance.form().adapterId).toBe('local-agent');
     expect(fixture.componentInstance.form().presetId).toBe('generic-pos-58-usb');
+    // The catalog implies the transport: it must not be pinned for the other devices.
+    expect(fixture.componentInstance.form().connectionTypeExplicit).toBe(false);
 
     const service = TestBed.inject(SellerPrintingService);
     expect(service.saveConfig).toHaveBeenCalled();
+  });
+
+  it('marks the transport as chosen only when the seller changes the connection', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+
+    expect(fixture.componentInstance.form().connectionType).toBe('wifi');
+    expect(fixture.componentInstance.form().connectionTypeExplicit).toBe(true);
+    expect(fixture.componentInstance.form().adapterId).toBe('wifi-escpos');
+  });
+
+  it('applies a preset without pinning its transport and derives the adapter from it', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    fixture.componentInstance.applyPreset({
+      id: 'preset-pos58',
+      name: 'POS-58 Balcao',
+      manufacturer: 'Generica',
+      connectionType: 'android-bluetooth',
+      paperWidth: '58mm',
+      commandSet: 'esc-pos',
+      // The server's hint; the transport is what the page must follow.
+      adapterId: 'wifi-escpos',
+      description: 'POS-58',
+      isActive: true,
+    });
+
+    expect(fixture.componentInstance.form().connectionType).toBe('android-bluetooth');
+    expect(fixture.componentInstance.form().connectionTypeExplicit).toBe(false);
+    expect(fixture.componentInstance.form().adapterId).toBe('escpos-bluetooth');
   });
 
   it('ignores unknown catalog selections', () => {

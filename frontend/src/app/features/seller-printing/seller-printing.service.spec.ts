@@ -154,6 +154,8 @@ describe('SellerPrintingService', () => {
     service.saveConfig({
       ...service.config(),
       connectionType: 'wifi',
+      // What `updateConnectionType` sets when the seller picks the transport on this device.
+      connectionTypeExplicit: true,
       wifiIpAddress: '192.168.1.42',
       wifiPort: 9101,
       storeName: 'Pizzaria do Ze',
@@ -170,6 +172,7 @@ describe('SellerPrintingService', () => {
     const payload = apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>;
 
     expect(payload).toMatchObject({
+      connectionType: 'wifi',
       wifiIpAddress: '192.168.1.42',
       wifiPort: 9101,
       paperWidth: '80mm',
@@ -180,6 +183,244 @@ describe('SellerPrintingService', () => {
       printItemOptions: false,
       itemPriceLayout: 'two-lines',
     });
+  });
+
+  it('lets the saved connection type win over the preset so one preset serves several devices', async () => {
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        return of({
+          printerPresetId: 'preset-pos58',
+          printerName: 'POS-58 Balcao',
+          connectionType: 'wifi',
+          wifiIpAddress: '192.168.0.50',
+        });
+      }
+
+      if (url === '/api/printer-config/presets') {
+        return of([{
+          id: 'preset-pos58',
+          name: 'POS-58 Balcao',
+          manufacturer: 'Generica',
+          connectionType: 'android-bluetooth',
+          paperWidth: '58mm',
+          commandSet: 'esc-pos',
+          adapterId: 'escpos-bluetooth',
+          description: 'POS-58',
+          isActive: true,
+        }]);
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadPresets();
+    await service.loadStoreConfig();
+
+    expect(service.config().connectionType).toBe('wifi');
+    expect(service.config().adapterId).toBe('wifi-escpos');
+  });
+
+  it('derives the connection type from the preset when the store row predates the field', async () => {
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        return of({ printerPresetId: 'preset-pos58', printerName: 'POS-58 Balcao', connectionType: null });
+      }
+
+      if (url === '/api/printer-config/presets') {
+        return of([{
+          id: 'preset-pos58',
+          name: 'POS-58 Balcao',
+          manufacturer: 'Generica',
+          connectionType: 'android-bluetooth',
+          paperWidth: '58mm',
+          commandSet: 'esc-pos',
+          adapterId: 'escpos-bluetooth',
+          description: 'POS-58',
+          isActive: true,
+        }]);
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadPresets();
+    await service.loadStoreConfig();
+
+    // A null must not blank the transport: an older row keeps printing through the preset.
+    expect(service.config().connectionType).toBe('android-bluetooth');
+    expect(service.config().adapterId).toBe('escpos-bluetooth');
+  });
+
+  it('never inherits the preset adapter when the saved transport uses another one', async () => {
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        return of({
+          printerPresetId: 'preset-wifi',
+          printerName: 'POS Wi-Fi',
+          connectionType: 'android-bluetooth',
+        });
+      }
+
+      if (url === '/api/printer-config/presets') {
+        return of([{
+          id: 'preset-wifi',
+          name: 'POS Wi-Fi',
+          manufacturer: 'Generica',
+          connectionType: 'wifi',
+          paperWidth: '58mm',
+          commandSet: 'esc-pos',
+          adapterId: 'wifi-escpos',
+          description: 'Wi-Fi',
+          isActive: true,
+        }]);
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadPresets();
+    await service.loadStoreConfig();
+
+    // The screen says Bluetooth, so the adapter must be the Bluetooth one; keeping the preset's
+    // `wifi-escpos` would print through the network while claiming to use Bluetooth.
+    expect(service.config().connectionType).toBe('android-bluetooth');
+    expect(service.config().adapterId).toBe('escpos-bluetooth');
+  });
+
+  it('falls through to the preset when the saved transport is not one this client knows', async () => {
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        return of({ printerPresetId: 'preset-wifi', printerName: 'POS Wi-Fi', connectionType: 'usb' });
+      }
+
+      if (url === '/api/printer-config/presets') {
+        return of([{
+          id: 'preset-wifi',
+          name: 'POS Wi-Fi',
+          manufacturer: 'Generica',
+          connectionType: 'wifi',
+          paperWidth: '58mm',
+          commandSet: 'esc-pos',
+          adapterId: 'wifi-escpos',
+          description: 'Wi-Fi',
+          isActive: true,
+        }]);
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadStoreConfig();
+
+    // A transport added by a newer server must not collapse to the platform default.
+    expect(service.config().connectionType).toBe('wifi');
+    expect(service.config().adapterId).toBe('wifi-escpos');
+  });
+
+  it('loads the presets before mapping the store config even when the caller does not', async () => {
+    const requested: string[] = [];
+    apiServiceMock.get.mockImplementation((url: string) => {
+      requested.push(url);
+      if (url === '/api/printer-config/store') {
+        return of({ printerPresetId: 'preset-pos58', printerName: 'POS-58 Balcao', connectionType: null });
+      }
+
+      if (url === '/api/printer-config/presets') {
+        return of([{
+          id: 'preset-pos58',
+          name: 'POS-58 Balcao',
+          manufacturer: 'Generica',
+          connectionType: 'android-bluetooth',
+          paperWidth: '58mm',
+          commandSet: 'esc-pos',
+          adapterId: 'escpos-bluetooth',
+          description: 'POS-58',
+          isActive: true,
+        }]);
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadStoreConfig();
+
+    expect(requested).toEqual(['/api/printer-config/presets', '/api/printer-config/store']);
+    expect(service.config().connectionType).toBe('android-bluetooth');
+  });
+
+  it('keeps the transport this device chose instead of the store default', async () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      connectionType: 'wifi',
+      connectionTypeExplicit: true,
+      wifiIpAddress: '192.168.0.50',
+    }));
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        return of({ printerPresetId: 'preset-pos58', printerName: 'POS-58 Balcao', connectionType: 'android-bluetooth' });
+      }
+
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadStoreConfig();
+
+    // One row per store: another device saving Bluetooth must not switch this one away from Wi-Fi.
+    expect(service.config().connectionType).toBe('wifi');
+    expect(service.config().adapterId).toBe('wifi-escpos');
+  });
+
+  it('does not pin a derived transport in the store row', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+
+    // Mirrors the page's `selectCatalogPrinter`: the catalog implies local-agent, and that choice
+    // must not be frozen for the other devices, so the payload leaves the transport unset and each
+    // client derives its own.
+    service.saveConfig({
+      ...service.config(),
+      presetId: 'generic-pos-58-usb',
+      connectionType: 'local-agent',
+      adapterId: 'local-agent',
+      copies: 2,
+    });
+    await flushMicrotasks();
+
+    const payload = apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.printerCatalogId).toBe('generic-pos-58-usb');
+    expect(payload.connectionType).toBeNull();
+  });
+
+  it('pins the transport the seller explicitly chose', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+
+    service.saveConfig({ ...service.config(), connectionType: 'wifi', connectionTypeExplicit: true });
+    await flushMicrotasks();
+
+    const payload = apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.connectionType).toBe('wifi');
+  });
+
+  it('does not pin a transport inherited from local state saved before the choice existed', async () => {
+    localStorage.setItem('urbeat:seller-printing-config', JSON.stringify({
+      presetId: 'generic-pos-58-usb',
+      connectionType: 'local-agent',
+      adapterId: 'local-agent',
+    }));
+
+    const service = TestBed.inject(SellerPrintingService);
+    // No `connectionTypeExplicit` in the stored state: it is a derivation, not a seller decision.
+    expect(service.config().connectionTypeExplicit).toBe(false);
+
+    service.saveConfig({ ...service.config(), copies: 2 });
+    await flushMicrotasks();
+
+    const payload = apiServiceMock.put.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.connectionType).toBeNull();
   });
 
   it('splits the overloaded presetId between a server preset GUID and a catalog id', async () => {
@@ -262,11 +503,14 @@ describe('SellerPrintingService', () => {
       connectionType: 'wifi',
       wifiIpAddress: '192.168.0.100',
     }));
-    apiServiceMock.get.mockReturnValue(of({
-      printerName: 'POS-58',
-      wifiIpAddress: null,
-      paperWidth: '58mm',
-    }));
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/presets') return of([]);
+      return of({
+        printerName: 'POS-58',
+        wifiIpAddress: null,
+        paperWidth: '58mm',
+      });
+    });
 
     const service = TestBed.inject(SellerPrintingService);
     await service.loadStoreConfig();

@@ -2750,6 +2750,7 @@ Corpo `StorePrinterConfigRequestDto`:
 | --- | --- |
 | `printerPresetId` | obrigatório |
 | `printerName` | máx. 120 |
+| `connectionType` | opcional — `android-bluetooth`, `wifi`, `local-agent`, `browser-print` ou `mock`; `null`, ausente ou string vazia mantém o transporte do preset |
 | `macAddress` | máx. 50 — MAC Bluetooth |
 | `wifiIpAddress` | máx. 45; IPv4 de rede local (`10.*`, `172.16–31.*`, `192.168.*`) ou nulo quando não usa Wi-Fi |
 | `wifiPort` | 1–65535, padrão 9100 |
@@ -2765,10 +2766,23 @@ Corpo `StorePrinterConfigRequestDto`:
 | `printerCatalogId` | máx. 80 — id do catálogo do frontend quando o preset não é um id de catálogo |
 | `footerText` | máx. 200 |
 
-**200:** `StorePrinterConfigResponseDto` (inclui `id` e `storeId`, com os mesmos campos de volta).
+**200:** `StorePrinterConfigResponseDto` (inclui `id` e `storeId`, com os mesmos campos de volta —
+inclusive `connectionType`, que vem `null` quando a loja nunca escolheu um transporte explícito).
 **400:** mensagem de validação do ModelState (por exemplo `wifiPort` fora de 1–65535, `paperWidth`
-diferente de `58mm`/`80mm`, `itemPriceLayout` diferente de `auto`/`two-lines`) ou
-`"Informe um IP de rede local valido para o Wi-Fi."`.
+diferente de `58mm`/`80mm`, `itemPriceLayout` diferente de `auto`/`two-lines`, `connectionType` fora
+do catálogo de transportes) ou `"Informe um IP de rede local valido para o Wi-Fi."`.
+
+`connectionType` é o transporte que o vendedor escolheu na tela e é gravado como **padrão da loja**:
+a configuração é uma linha por loja, então o valor vale para todos os dispositivos que não tenham
+escolhido um transporte próprio — o app guarda a escolha feita em cada aparelho, e ela prevalece
+sobre este campo no reload daquele aparelho. Por isso o cliente só envia o campo quando houve escolha
+explícita; ao trocar de preset ou de impressora local o valor vai `null`, para não fixar para a loja
+inteira o transporte que o preset já implica. O `PUT` substitui a linha inteira, então `null` também
+**apaga** um padrão gravado antes por outro aparelho — não significa "mantém o que está gravado".
+Linhas gravadas antes do campo existir ficam com `connectionType: null`, e aí o cliente volta a
+derivar o transporte do preset.
+String vazia (`""`) é gravada como `null` — equivale a não escolher; só espaços ou um valor fora do
+catálogo (incluindo um `\n` no fim) é recusado com 400.
 
 `paperWidth` é autoritativo para o layout: o preset apenas o pré-seleciona na tela, porque uma
 impressora instalada pode ser 58mm ou 80mm independentemente do modelo.

@@ -74,6 +74,11 @@ public sealed class PrinterConfigService : IPrinterConfigService
 
         entity.PrinterPresetId = request.PrinterPresetId;
         entity.PrinterName = request.PrinterName;
+        // An empty string means "no explicit choice" — the same as omitting the field. The DTO's
+        // [RegularExpression] lets "" through (it only guards non-empty values), so it is folded to
+        // null here instead of being stored as a transport the clients do not know. Whitespace never
+        // gets this far: the regex rejects it as a value outside the catalogue.
+        entity.ConnectionType = string.IsNullOrEmpty(request.ConnectionType) ? null : request.ConnectionType;
         entity.MacAddress = request.MacAddress;
         entity.WifiIpAddress = request.WifiIpAddress;
         entity.WifiPort = request.WifiPort;
@@ -108,6 +113,7 @@ public sealed class PrinterConfigService : IPrinterConfigService
             StoreId = entity.StoreId,
             PrinterPresetId = entity.PrinterPresetId,
             PrinterName = entity.PrinterName,
+            ConnectionType = entity.ConnectionType,
             MacAddress = entity.MacAddress,
             WifiIpAddress = entity.WifiIpAddress,
             WifiPort = entity.WifiPort,

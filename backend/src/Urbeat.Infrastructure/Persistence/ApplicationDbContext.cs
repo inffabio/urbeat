@@ -1301,6 +1301,9 @@ public sealed class ApplicationDbContext
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.StoreId).IsUnique();
             entity.Property(x => x.PrinterName).HasMaxLength(120);
+            // Nullable: rows saved before the seller could choose a transport leave it empty and the
+            // client keeps deriving the connection type from the preset.
+            entity.Property(x => x.ConnectionType).HasMaxLength(30);
             entity.Property(x => x.MacAddress).HasMaxLength(50);
             entity.Property(x => x.WifiIpAddress).HasMaxLength(45);
             entity.Property(x => x.ItemPriceLayout).HasMaxLength(20).HasDefaultValue("auto");

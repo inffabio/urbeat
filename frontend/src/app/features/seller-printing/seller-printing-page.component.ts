@@ -6,7 +6,7 @@ import { addIcons } from 'ionicons';
 import { alertCircleOutline, bluetoothOutline, desktopOutline, linkOutline, phonePortraitOutline, printOutline, searchOutline, serverOutline } from 'ionicons/icons';
 import { ConfigSubnavComponent } from '../seller-shell/config-subnav.component';
 import { PrinterCatalogEntry } from './printer-catalog';
-import { LocalAgentStatus, PrinterConnectionType, PrinterItemPriceLayout, PrinterPaperWidth, PrintingConfig, PrintResult, PrinterPresetResponse } from './seller-printing.models';
+import { adapterIdForConnection, LocalAgentStatus, PrinterConnectionType, PrinterItemPriceLayout, PrinterPaperWidth, PrintingConfig, PrintResult, PrinterPresetResponse } from './seller-printing.models';
 import { isPrivateIpv4, SellerPrintingService } from './seller-printing.service';
 
 /** Every boolean the receipt screen owns; all of them are plain on/off settings. */
@@ -193,8 +193,9 @@ export class SellerPrintingPageComponent implements OnInit {
       presetId: entry.id,
       printerName: entry.name,
       connectionType: entry.connectionType,
+      connectionTypeExplicit: false,
       paperWidth: entry.paperWidth,
-      adapterId: this.adapterIdForConnection(entry.connectionType),
+      adapterId: adapterIdForConnection(entry.connectionType),
     }));
     this.persist(this.form());
 
@@ -209,15 +210,25 @@ export class SellerPrintingPageComponent implements OnInit {
       presetId: preset.id,
       printerName: preset.name,
       connectionType: preset.connectionType as PrinterConnectionType,
+      connectionTypeExplicit: false,
       paperWidth: preset.paperWidth as PrinterPaperWidth,
-      adapterId: preset.adapterId,
+      // Derived from the transport, like everywhere else: the preset's own adapter id is only a
+      // hint, and inheriting it is what let a Wi-Fi adapter follow a Bluetooth choice.
+      adapterId: adapterIdForConnection(preset.connectionType as PrinterConnectionType),
     };
     this.form.set(config);
     this.persist(config);
   }
 
   updateConnectionType(value: PrinterConnectionType): void {
-    this.form.update((c) => ({ ...c, connectionType: value, adapterId: this.adapterIdForConnection(value) }));
+    // The seller chose this transport on this device: it beats the store default on reload and is
+    // the only case worth saving to the server.
+    this.form.update((c) => ({
+      ...c,
+      connectionType: value,
+      connectionTypeExplicit: true,
+      adapterId: adapterIdForConnection(value),
+    }));
     this.persist(this.form());
     if (value === 'local-agent') {
       void this.printing.refreshLocalAgent();
@@ -347,17 +358,6 @@ export class SellerPrintingPageComponent implements OnInit {
     const badges = [preset.paperWidth, this.connectionLabel(preset.connectionType as PrinterConnectionType)];
     if (this.isRecommendedPreset(preset)) badges.unshift('Recomendado');
     return badges;
-  }
-
-  private adapterIdForConnection(connectionType: PrinterConnectionType): string {
-    const adapterMap: Record<PrinterConnectionType, string> = {
-      'android-bluetooth': 'escpos-bluetooth',
-      'browser-print': 'browser-print',
-      'local-agent': 'local-agent',
-      'mock': 'mock',
-      'wifi': 'wifi-escpos',
-    };
-    return adapterMap[connectionType];
   }
 
   private presetPriority(preset: PrinterPresetResponse): number {

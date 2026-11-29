@@ -10,6 +10,15 @@ public sealed class StorePrinterConfigRequestDto
     [MaxLength(120)]
     public string PrinterName { get; set; } = string.Empty;
 
+    // Nullable and optional: a non-empty value must be a transport the clients implement. Note that
+    // `[RegularExpression]` passes null *and* the empty string (it only guards non-empty values), so
+    // the service folds blanks to null rather than adding `[Required]` for an optional field. The
+    // anchors are `\A`/`\z` on purpose: `$` also matches before a trailing newline, which would let
+    // `"wifi\n"` through.
+    [MaxLength(30)]
+    [RegularExpression(@"\A(android-bluetooth|browser-print|mock|wifi|local-agent)\z")]
+    public string? ConnectionType { get; set; }
+
     [MaxLength(50)]
     public string? MacAddress { get; set; }
 
@@ -71,6 +80,7 @@ public sealed class StorePrinterConfigResponseDto
     public Guid StoreId { get; set; }
     public Guid PrinterPresetId { get; set; }
     public string PrinterName { get; set; } = string.Empty;
+    public string? ConnectionType { get; set; }
     public string? MacAddress { get; set; }
     public string? WifiIpAddress { get; set; }
     public int WifiPort { get; set; }

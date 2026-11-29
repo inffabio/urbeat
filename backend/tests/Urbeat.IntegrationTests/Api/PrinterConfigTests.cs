@@ -168,6 +168,84 @@ public sealed class PrinterConfigTests : IClassFixture<TestWebApplicationFactory
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Theory]
+    [InlineData("android-bluetooth")]
+    [InlineData("wifi")]
+    [InlineData("local-agent")]
+    [InlineData("browser-print")]
+    [InlineData("mock")]
+    public async Task SaveStoreConfig_ShouldRoundTripEveryConnectionTypeTheClientsImplement(string connectionType)
+    {
+        var client = await CreateAuthenticatedSellerAsync($"seller.{Guid.NewGuid():N}@urbeat.local");
+
+        var save = await client.PutAsJsonAsync("/api/printer-config/store", new StorePrinterConfigRequestDto
+        {
+            PrinterPresetId = Guid.NewGuid(),
+            PrinterName = "Impressora",
+            ConnectionType = connectionType,
+        });
+
+        save.StatusCode.Should().Be(HttpStatusCode.OK, await save.Content.ReadAsStringAsync());
+        (await GetConfigAsync(client)).GetProperty("connectionType").GetString().Should().Be(connectionType);
+    }
+
+    [Fact]
+    public async Task SaveStoreConfig_ShouldKeepTheConnectionTypeNull_WhenThePayloadOmitsIt()
+    {
+        var client = await CreateAuthenticatedSellerAsync($"seller.{Guid.NewGuid():N}@urbeat.local");
+
+        // A client from before the field existed derives the transport from the preset, so the server
+        // must store "not chosen" instead of inventing a transport that would override that preset.
+        var save = await client.PutAsJsonAsync("/api/printer-config/store", new
+        {
+            printerPresetId = Guid.NewGuid(),
+            printerName = "POS-58",
+        });
+
+        save.StatusCode.Should().Be(HttpStatusCode.OK, await save.Content.ReadAsStringAsync());
+        (await GetConfigAsync(client)).GetProperty("connectionType").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
+    public async Task SaveStoreConfig_ShouldFoldAnEmptyConnectionTypeToNull()
+    {
+        var client = await CreateAuthenticatedSellerAsync($"seller.{Guid.NewGuid():N}@urbeat.local");
+
+        // DataAnnotations lets "" through for an optional field; storing it would leave a value no
+        // client understands, so it has to mean the same as omitting the field.
+        var save = await client.PutAsJsonAsync("/api/printer-config/store", new
+        {
+            printerPresetId = Guid.NewGuid(),
+            printerName = "POS-58",
+            connectionType = "",
+        });
+
+        save.StatusCode.Should().Be(HttpStatusCode.OK, await save.Content.ReadAsStringAsync());
+        (await GetConfigAsync(client)).GetProperty("connectionType").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Theory]
+    [InlineData("bluetooth")]
+    [InlineData("WIFI")]
+    [InlineData("usb")]
+    // Whitespace is neither "no choice" nor a transport, so it is rejected like any unknown value.
+    [InlineData("  ")]
+    // `$` in .NET matches before a trailing newline; the anchored regex must not accept this.
+    [InlineData("wifi\n")]
+    public async Task SaveStoreConfig_ShouldRejectConnectionTypesNoDeviceCanUse(string connectionType)
+    {
+        var client = await CreateAuthenticatedSellerAsync($"seller.{Guid.NewGuid():N}@urbeat.local");
+
+        var response = await client.PutAsJsonAsync("/api/printer-config/store", new
+        {
+            printerPresetId = Guid.NewGuid(),
+            printerName = "Generica",
+            connectionType,
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
     [Fact]
     public async Task WifiPrint_ShouldRejectAPortOutsideTheTcpRange_BeforeOpeningTheSocket()
     {

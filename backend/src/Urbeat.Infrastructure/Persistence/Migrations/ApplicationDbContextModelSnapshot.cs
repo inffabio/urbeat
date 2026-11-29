@@ -4311,6 +4311,10 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.Property<bool>("AutoPrint")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("ConnectionType")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<int>("Copies")
                         .HasColumnType("integer");
 

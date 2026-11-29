@@ -8,6 +8,13 @@ public sealed class StorePrinterConfig : BaseEntity
 
     public string PrinterName { get; set; } = string.Empty;
 
+    /// <summary>
+    /// How the device reaches the printer (`android-bluetooth`, `wifi`, `local-agent`, `browser-print`,
+    /// `mock`). Null on rows saved before the seller could pick a transport: the client then falls back
+    /// to the preset's connection type, so the ticket keeps printing exactly as it did.
+    /// </summary>
+    public string? ConnectionType { get; set; }
+
     /// <summary>Bluetooth MAC. Wi-Fi printers use <see cref="WifiIpAddress"/> instead.</summary>
     public string? MacAddress { get; set; }
 
