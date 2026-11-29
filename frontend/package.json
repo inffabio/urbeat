@@ -28,6 +28,7 @@
     "@ionic/angular": "^8.7.6",
     "@microsoft/signalr": "^10.0.0",
     "@types/leaflet": "^1.9.21",
+    "@urbeat/native-print": "file:plugins/urbeat-native-print",
     "bootstrap": "^5.3.3",
     "bootstrap-icons": "^1.11.3",
     "cordova-plugin-bluetooth-serial": "^0.4.7",

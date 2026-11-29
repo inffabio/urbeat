@@ -1,0 +1,22 @@
+{
+  "name": "@urbeat/native-print",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Native ESC/POS printing for the urbeat app: Android Bluetooth permissions and a TCP socket for Wi-Fi printers.",
+  "files": [
+    "android/src/",
+    "android/build.gradle",
+    "ios/Sources/",
+    "Package.swift"
+  ],
+  "capacitor": {
+    "android": {
+      "src": "android",
+      "minVersion": "8.0.0"
+    },
+    "ios": {
+      "src": "ios",
+      "minVersion": "8.0.0"
+    }
+  }
+}

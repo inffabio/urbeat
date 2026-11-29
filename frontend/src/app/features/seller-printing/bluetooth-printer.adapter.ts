@@ -1,7 +1,8 @@
-﻿import { Injectable, signal } from '@angular/core';
+﻿import { Injectable, inject, signal } from '@angular/core';
 import { Capacitor } from '@capacitor/core';
 import { formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import { BluetoothDevice, BluetoothPrinterState } from './bluetooth-printer.types';
+import { ANDROID_BLUETOOTH_RUNTIME_SDK, NativePrinterPermissionsClient } from './native/native-printer-permissions.client';
 
 interface CordovaBluetoothSerial {
   isEnabled: (ok: () => void, err: (msg: string) => void) => void;
@@ -19,6 +20,8 @@ interface CordovaBluetoothSerial {
 
 @Injectable({ providedIn: 'root' })
 export class BluetoothPrinterAdapter {
+  private readonly permissions = inject(NativePrinterPermissionsClient);
+
   readonly platform = Capacitor.getPlatform();
   readonly isNative = Capacitor.isNativePlatform();
 
@@ -40,6 +43,10 @@ export class BluetoothPrinterAdapter {
   }
 
   async ensureEnabled(): Promise<void> {
+    // Entry point of both the scan and the test-print flows, and the cheapest place to make the
+    // seller answer the Android dialog before the Cordova plugin trips over a missing grant.
+    await this.permissions.ensureBluetooth();
+
     const bt = this.getPlugin();
     if (!bt) throw new Error('BluetoothSerial indisponivel nesta plataforma.');
 
@@ -72,6 +79,18 @@ export class BluetoothPrinterAdapter {
     const bt = this.getPlugin();
     if (!bt) throw new Error('BluetoothSerial indisponivel.');
 
+    // `discoverUnpaired` checks ACCESS_COARSE_LOCATION, which the manifest caps at Android 11 and
+    // which stopped covering Bluetooth on Android 12 — the Cordova call can only fail there. The
+    // seller pairs the printer in the Android settings instead, which is what `connectInsecure`
+    // requires anyway.
+    const sdkInt = await this.permissions.androidSdkInt();
+    if (sdkInt !== null && sdkInt >= ANDROID_BLUETOOTH_RUNTIME_SDK) {
+      throw new Error(
+        'A busca de impressoras nao pareadas nao funciona no Android 12 ou mais novo. '
+        + 'Pareie a impressora em Configuracoes > Bluetooth do Android e toque em "Buscar impressoras" de novo.',
+      );
+    }
+
     const found: BluetoothDevice[] = [];
     this.state.set({ ...this.state(), status: 'scanning', devices: [], lastError: null });
 
@@ -99,6 +118,9 @@ export class BluetoothPrinterAdapter {
   }
 
   async connect(macAddress: string): Promise<void> {
+    // Reachable straight from the device list, without passing through `ensureEnabled`.
+    await this.permissions.ensureBluetooth();
+
     const bt = this.getPlugin();
     if (!bt) throw new Error('BluetoothSerial indisponivel.');
 
@@ -151,6 +173,9 @@ export class BluetoothPrinterAdapter {
   }
 
   async sendEscPos(commands: Uint8Array): Promise<void> {
+    // The order-print path writes without going through `ensureEnabled` first.
+    await this.permissions.ensureBluetooth();
+
     const bt = this.getPlugin();
     if (!bt) throw new Error('BluetoothSerial indisponivel.');
 
