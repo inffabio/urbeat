@@ -1,3 +1,4 @@
+import { formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 import {
@@ -9,11 +10,12 @@ import {
   truncateToWidth,
   wrapWords,
 } from './printable-item.mapper';
-import { PrintableOrder, PrintingConfig } from './seller-printing.models';
+import { PrintableOrder, PrinterPaperWidth, PrintingConfig } from './seller-printing.models';
 
 /**
- * One line of the thermal ticket. Both ESC/POS adapters (Bluetooth and Wi-Fi) render this same
- * array, so the two paper paths can no longer drift apart — before this builder existed the
+ * One line of the thermal ticket. Every ESC/POS transport (Bluetooth SPP, BLE, Wi-Fi socket and the
+ * backend proxy) renders this same array through `encodeTicketLines`, and the browser adapter
+ * renders it as HTML, so no paper path can drift from the others — before this builder existed the
  * Bluetooth ticket printed the customer phone and the Wi-Fi one did not, and neither printed the
  * delivery address or the order note that the local .NET agent has always printed.
  */
@@ -39,6 +41,8 @@ const MAX_SUMMARY_LENGTH = 160;
 const MAX_SUMMARY_LINES = 4;
 const MAX_FOOTER_LENGTH = 120;
 const MAX_FOOTER_LINES = 3;
+/** The test page prints the device it went to (MAC, IP:port or BLE name) — a long one is cut. */
+const MAX_TARGET_LENGTH = 120;
 /**
  * Upper bound on printed items, mirrored by `OrderTicketFormatter.MaxItems` in the print agent. A
  * long order must not turn one ticket into metres of paper, but it must never be cut silently — the
@@ -206,8 +210,75 @@ function itemLines(order: PrintableOrder, config: PrintingConfig, width: number)
   return lines;
 }
 
+/**
+ * Role header of a copy. Empty toggles mean "print the ticket once, without a role header" — the
+ * counter copy is the default because a ticket nobody asked for still has to leave the printer.
+ */
+export function ticketRoles(config: PrintingConfig): string[] {
+  const roles: string[] = [];
+  if (config.printKitchenCopy) roles.push('*** COZINHA ***');
+  if (config.printCounterCopy) roles.push('*** BALCAO ***');
+  if (config.printCustomerReceipt) roles.push('*** CLIENTE ***');
+  return roles.length > 0 ? roles : [''];
+}
+
+/**
+ * Test page every ESC/POS transport prints. It used to be hand-written inside each adapter, which
+ * is how the Bluetooth page lost the target line the Wi-Fi page had: the seller could not tell
+ * which printer a stack of test tickets came from. `targetLabel` is that line, already formatted by
+ * the transport ("Wi-Fi: 10.0.0.7:9100", "Bluetooth: 66:11:22:33:44:55"); an empty label omits it.
+ */
+export function buildTestTicketLines(
+  config: PrintingConfig,
+  copy = 0,
+  targetLabel = '',
+): TicketLine[] {
+  const width = columnsFor(config.paperWidth);
+  const lines: TicketLine[] = [];
+
+  const storeHeader = sanitizeText(config.storeName, MAX_NAME_LENGTH)
+    || sanitizeText(config.printerName, MAX_NAME_LENGTH);
+  if (config.printLogo && storeHeader) {
+    lines.push({ text: truncateToWidth(storeHeader, doubleSizeBudget(width)), align: 'center', doubleSize: true });
+    lines.push({ text: '-'.repeat(width), align: 'left' });
+  }
+
+  lines.push({ text: 'urbeat - TESTE', align: 'center', bold: true });
+  lines.push({ text: 'Impressora configurada!', align: 'left' });
+
+  const printerName = sanitizeText(config.printerName, MAX_NAME_LENGTH);
+  if (printerName.length > 0) {
+    lines.push({ text: truncateToWidth(printerName, width), align: 'left' });
+  }
+
+  const target = sanitizeText(targetLabel, MAX_TARGET_LENGTH);
+  if (target.length > 0) {
+    lines.push({ text: truncateToWidth(target, width), align: 'left' });
+  }
+
+  lines.push({ text: formatSaoPauloDateTime(new Date()), align: 'left' });
+
+  if (config.copies > 1) {
+    lines.push({ text: `Via ${copy + 1} de ${config.copies}`, align: 'center' });
+  }
+
+  const footer = sanitizeText(config.footerText, MAX_FOOTER_LENGTH);
+  if (footer.length > 0) {
+    for (const line of wrapWords(footer, width, MAX_FOOTER_LINES)) {
+      lines.push({ text: line, align: 'center' });
+    }
+  }
+
+  return lines;
+}
+
+/** ESC/POS column count of the paper: 58mm is the classic POS-58/TM-163 width, 80mm the wide one. */
+export function columnsFor(paperWidth: PrinterPaperWidth): number {
+  return paperWidth === '80mm' ? 48 : 32;
+}
+
 function paperWidthOf(config: PrintingConfig): number {
-  return config.paperWidth === '80mm' ? 48 : 32;
+  return columnsFor(config.paperWidth);
 }
 
 /**

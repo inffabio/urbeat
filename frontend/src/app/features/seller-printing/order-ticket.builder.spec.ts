@@ -1,6 +1,13 @@
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
-import { buildOrderTicketLines, fulfillmentLabel, paymentLabel } from './order-ticket.builder';
+import {
+  buildOrderTicketLines,
+  buildTestTicketLines,
+  columnsFor,
+  fulfillmentLabel,
+  paymentLabel,
+  ticketRoles,
+} from './order-ticket.builder';
 import { PrintableOrder, PrintingConfig } from './seller-printing.models';
 
 const config: PrintingConfig = {
@@ -349,5 +356,81 @@ describe('order-ticket.builder', () => {
     expect(lines.every((line) => line.text.length <= 48)).toBe(true);
     expect(lines.filter((line) => line.text.startsWith('---'))).toHaveLength(3);
     expect(lines.find((line) => line.text.startsWith('---'))?.text).toHaveLength(48);
+  });
+
+  describe('paper and roles', () => {
+    it('maps the paper width to the columns the printer prints', () => {
+      expect(columnsFor('58mm')).toBe(32);
+      expect(columnsFor('80mm')).toBe(48);
+    });
+
+    it('prints every role the store enabled, in kitchen → counter → customer order', () => {
+      expect(ticketRoles({
+        ...config,
+        printCustomerReceipt: true,
+        printCounterCopy: true,
+        printKitchenCopy: true,
+      })).toEqual(['*** COZINHA ***', '*** BALCAO ***', '*** CLIENTE ***']);
+    });
+
+    it('prints a single header-less ticket when no role is enabled', () => {
+      expect(ticketRoles(config)).toEqual(['']);
+    });
+  });
+
+  describe('test page', () => {
+    it('identifies urbeat, the printer and the configured target', () => {
+      const lines = texts(buildTestTicketLines(
+        { ...config, printerName: 'POS-58 Balcao' },
+        0,
+        'Wi-Fi: 10.0.0.7:9101',
+      ));
+
+      expect(lines[0]).toBe('urbeat - TESTE');
+      expect(lines).toContain('Impressora configurada!');
+      expect(lines).toContain('POS-58 Balcao');
+      expect(lines).toContain('Wi-Fi: 10.0.0.7:9101');
+      expect(lines.some((line) => /\d{2}\/\d{2}\/\d{4}/.test(line))).toBe(true);
+    });
+
+    it('omits the target line when the transport has no device to name', () => {
+      const lines = texts(buildTestTicketLines({ ...config, printerName: 'POS-58' }, 0, ''));
+
+      expect(lines).toEqual(['urbeat - TESTE', 'Impressora configurada!', 'POS-58', expect.any(String)]);
+    });
+
+    it('counts the vias only when more than one copy was requested', () => {
+      expect(texts(buildTestTicketLines(config, 1, ''))).not.toContain('Via 2 de 1');
+      expect(texts(buildTestTicketLines({ ...config, copies: 2 }, 1, ''))).toContain('Via 2 de 2');
+    });
+
+    it('uses the same double-sized store header as the order ticket', () => {
+      const lines = buildTestTicketLines({
+        ...config, printLogo: true, storeName: 'Lanchonete do Ze e da Maria',
+      }, 0, '');
+
+      expect(lines[0].doubleSize).toBe(true);
+      expect(lines[0].align).toBe('center');
+      expect(lines[0].text).toHaveLength(16);
+      expect(lines[1].text).toBe('-'.repeat(32));
+    });
+
+    it('never lets the target label exceed the paper width', () => {
+      for (const paperWidth of ['58mm', '80mm'] as const) {
+        const lines = buildTestTicketLines({ ...config, paperWidth }, 0, `Bluetooth: ${'66:'.repeat(40)}`);
+        const columns = columnsFor(paperWidth);
+
+        expect(lines.every((line) => line.text.length <= columns)).toBe(true);
+        expect(lines.find((line) => line.text.startsWith('Bluetooth:'))?.text.endsWith('...')).toBe(true);
+      }
+    });
+
+    it('never emits a control character from the target label either', () => {
+      const lines = buildTestTicketLines(config, 0, '\u001b@\u001bd\u0003 alvo');
+
+      for (const line of lines) {
+        expect(line.text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+      }
+    });
   });
 });
