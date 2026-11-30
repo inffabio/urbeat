@@ -643,13 +643,21 @@ function New-SourceArchive {
         [Parameter(Mandatory=$false)][string[]]$ExcludePatterns = @()
     )
 
+    # Git for Windows puts GNU tar first on PATH, and GNU tar reads the drive letter in
+    # "C:\..." as a remote host ("Cannot connect to C:"). Windows' own bsdtar takes the path.
+    $tarCommand = "tar"
+    if ($env:OS -eq "Windows_NT") {
+        $windowsTar = Join-Path $env:SystemRoot "System32\tar.exe"
+        if (Test-Path -LiteralPath $windowsTar) { $tarCommand = $windowsTar }
+    }
+
     $tarArgs = @("-czf", $ArchivePath)
     foreach ($pattern in $ExcludePatterns) {
         $tarArgs += "--exclude=$pattern"
     }
     $tarArgs += @("-C", $projectRoot, $SourcePath)
 
-    & tar @tarArgs
+    & $tarCommand @tarArgs
     if ($LASTEXITCODE -ne 0) {
         Remove-Item -LiteralPath $ArchivePath -Force -ErrorAction SilentlyContinue
         throw "Failed to compress '$SourcePath' into '$ArchivePath' (tar exit code $LASTEXITCODE). Aborting deployment before upload."
