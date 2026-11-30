@@ -476,6 +476,9 @@
         @if (form().deliveryMode === 'server-agent' && !form().autoPrint) {
           <p class="helper-copy">A impressao automatica esta desligada, entao o agente nao recebe os pedidos aceitos.</p>
         }
+        @if (form().deliveryMode !== 'server-agent' && form().autoPrint) {
+          <p class="helper-copy">Neste modo a impressao automatica depende deste painel estar aberto: com o painel fechado, os pedidos aceitos ficam na fila e saem todos, em ordem, quando ele abrir.</p>
+        }
 
         <!-- The phone never retries a ticket it could not print: the seller fixes the printer and
              asks for a reprint, which queues a fresh copy for the same device. -->

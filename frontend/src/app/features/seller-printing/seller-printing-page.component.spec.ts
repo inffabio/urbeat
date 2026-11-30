@@ -488,6 +488,24 @@ describe('SellerPrintingPageComponent', () => {
     expect(text).not.toContain('ao chegar novo pedido');
   });
 
+  it('warns that panel printing waits for the panel to open, and only on that channel', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateFlag('autoPrint', true);
+    fixture.componentInstance.updateDeliveryMode('browser');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent)
+      .toContain('com o painel fechado, os pedidos aceitos ficam na fila');
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent)
+      .not.toContain('com o painel fechado, os pedidos aceitos ficam na fila');
+  });
+
   it('shows the unpaired state with the code button', () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
