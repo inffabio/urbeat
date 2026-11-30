@@ -33,7 +33,9 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   não há atualização in-place dos aparelhos já instalados. O APK fica fora do Git (`*.apk` no
   `.gitignore`), mas é empacotado pelo passo `application` do deploy por já estar em `downloads/`.
   Gerado com JDK 21: o AGP 8.13 falha no `jlink` do Java 26. Para publicar, suba `versionCode` e
-  `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`.
+  `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`
+  com `JAVA_HOME` apontando para um JDK 21 **fora do repositório**: o passo `application` do deploy
+  aborta com a árvore suja se um JDK portátil for extraído dentro do projeto.
 - Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
   teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o
   app antes de instalar o APK de release.
