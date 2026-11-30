@@ -37,6 +37,16 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
 - Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
   teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o
   app antes de instalar o APK de release.
+- **Backup da chave no OCI Vault**, no cofre `urbeat` (o conteúdo é o valor em base64, a mesma
+  convenção dos demais segredos do cofre):
+  - `PRINT_AGENT_KEYSTORE_BASE64` — `ocid1.vaultsecret.oc1.sa-saopaulo-1.amaaaaaa56khtpaa6domfaepkznaup3mb3cxsmkf4emm2i5xbwucs5bixbba`
+    (o `.jks` completo; decodificar o valor para recuperar o arquivo)
+  - `PRINT_AGENT_KEYSTORE_PASSWORD` — `ocid1.vaultsecret.oc1.sa-saopaulo-1.amaaaaaa56khtpaa5emprodclodotssnijcxvwmm4uatlx5s4l6vchy2tuta`
+  - Fingerprint do certificado de assinatura (SHA-256):
+    `eec03cec00d3818e10233022eb524f5dd35481e810646f6f931bbc297bdb7a5d`
+  - Esses dois segredos **não** estão em `configs/secrets-map.json`: eles são backup, não configuração
+    da aplicação, e o deploy não precisa materializá-los no host. Para restaurar, crie
+    `keystore.properties` apontando `storeFile` para o `.jks` recuperado e `storePassword` para a senha.
 - O MSI Windows é self-contained, instala o agente como serviço de inicialização automática e não
   exige runtime .NET separado.
 - O ZIP Windows permanece como fallback framework-dependent e contém o executável, configuração e
