@@ -26,8 +26,8 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
-- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 3, versão 1.0.165),
-  SHA-256 `ded64892421efc09cf0180df242ee9976b79b0a454f50b3371a6b64ee1cf8a08`, assinado com
+- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 4, versão 1.0.166),
+  SHA-256 `89676fc556a2dbcfa96fb72e6a2a6d510c6dde7086cfe95c18c275e79f812e5c`, assinado com
   `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
   `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
   `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave
@@ -37,11 +37,9 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`
   com `JAVA_HOME` apontando para um JDK 21 **fora do repositório**: o passo `application` do deploy
   aborta com a árvore suja se um JDK portátil for extraído dentro do projeto.
-- **Pendente de publicação:** o código do watchdog e da isenção de bateria já está em
-  `frontend/android/app/build.gradle` como `versionCode 4` / `1.0.166`, mas o APK desta versão
-  ainda **não** foi gerado nem copiado para cá — o que está em
-  `android/urbeat-print-agent.apk` continua sendo o 1.0.165 acima (versionCode 3, mesmo SHA-256).
-  Enquanto o build não rodar com JDK 21, os aparelhos instalados seguem na 1.0.165.
+- A 1.0.166 trouxe o watchdog e a isenção de bateria; aparelhos já instalados atualizam por cima
+  porque a assinatura não mudou. A 1.0.165 substituída tinha SHA-256
+  `ded64892421efc09cf0180df242ee9976b79b0a454f50b3371a6b64ee1cf8a08` (versionCode 3).
 - Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
   teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o
   app antes de instalar o APK de release.
