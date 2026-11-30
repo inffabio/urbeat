@@ -21,8 +21,6 @@ frontend/plugins/*/android/build/
 # Test
 TestResults/
 
-# Generated WiX component harvest
-print-agent/Urbeat.PrintAgent.Installer/Generated/
 coverage/
 
 # Angular

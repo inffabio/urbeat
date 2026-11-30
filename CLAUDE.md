@@ -86,7 +86,7 @@ O `docker/` é o stack de deploy na OCI Oracle (nginx em `80/443`, WebApi `5000:
 
 ### Outros diretórios
 
-- `print-agent/` (agente desktop de impressão), `oci-mcp-server/`, `terraform/`, `docker/` (stack OCI) e `scripts/` (deploy/importação) são projetos/áreas separadas — não altere para trabalho normal da aplicação.
+- `oci-mcp-server/`, `terraform/`, `docker/` (stack OCI) e `scripts/` (deploy/importação) são projetos/áreas separadas — não altere para trabalho normal da aplicação. O código do agente desktop de impressão (`print-agent/`) foi removido: os instaladores publicados ficam em `downloads/urbeat-print-agent/` e o agente Android vive em `frontend/plugins/urbeat-native-print/`.
 - `postman/` (coleção, `feature-map.json` e `README.md`) **não** é área separada: ver a regra de sincronização abaixo.
 - `docs/` guarda as instruções operacionais, specs/planos históricos e a curadoria de bairros. A pasta `Documentacao/` foi removida inteira por estar desatualizada; recupere pelo histórico do git se precisar de material antigo.
 

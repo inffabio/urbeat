@@ -9,7 +9,7 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 - `backend/Urbeat.sln` is the .NET 9 application (`Domain -> Application -> Infrastructure -> WebApi`) and includes unit/integration test projects.
 - `backend/src/UrbeatLogs/` is a separate logs database project; it is not in `backend/Urbeat.sln`.
 - `frontend/` is Angular 20 standalone + Ionic 8 + Capacitor 8; bootstrap is `frontend/src/main.ts`, routes are `frontend/src/app/app.routes.ts`, CLI config is `frontend/angular.json`, and Capacitor `webDir` is `dist/frontend/browser`.
-- `print-agent/` and `oci-mcp-server/` are separate projects; do not change them for normal Urbeat application work.
+- `oci-mcp-server/`, `terraform/` and `docker/` are separate projects; do not change them for normal Urbeat application work. The desktop print agent source (`print-agent/`) was removed — its published installers live in `downloads/urbeat-print-agent/` and the Android agent source is `frontend/plugins/urbeat-native-print/`.
 - Capacitor Android/iOS resources under `frontend/` are separate from Angular routes and web assets.
 - `docker/` holds a self-hosted reference Compose/nginx stack (13 services, container names with underscores, API on `8080` published as `5001`/`5002`); root `docker-compose.yml` is for local development. Neither is what the OCI pipeline deploys — `scripts/criarDeployOracleCloud/04-deploy-application.ps1` generates the 9-service compose it uploads to `/opt/urbeat/docker-compose.yml`.
 
