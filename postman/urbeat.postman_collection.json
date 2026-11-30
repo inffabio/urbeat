@@ -5775,7 +5775,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 08 · Checkout e pedidos / Pedidos do cliente\nController: Orders.ConfirmDelivery\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{orderId}} preenchidas.\nEfeitos: cliente confirma o recebimento do pedido.\nCaptura: nenhuma\nManual: sim"
+                "description": "Feature: 08 · Checkout e pedidos / Pedidos do cliente\nController: Orders.ConfirmDelivery\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; {{orderId}} de um pedido de entrega com status Delivered ainda não confirmado.\nEfeitos: preenche deliveryConfirmedAtUtc, registra OrderDeliveryConfirmed, publica OrderStatusChanged com source Customer (sem transição de status) e encerra a espera de confirmação do cliente no storefront.\nErros: 404 pedido inexistente; 403 pedido de outro cliente; 409 'Delivery confirmation is only available for delivered delivery orders.'\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
             }
@@ -5973,7 +5973,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 08 · Checkout e pedidos / Pedidos da loja\nController: Orders.CompleteForSellerBoard\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variáveis {{orderId}} preenchidas.\nEfeitos: conclui o pedido no painel da loja.\nCaptura: nenhuma\nManual: sim"
+                "description": "Feature: 08 · Checkout e pedidos / Pedidos da loja\nController: Orders.CompleteForSellerBoard\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; {{orderId}} de um pedido Delivered (entrega) ou Ready (retirada) ainda não concluído.\nEfeitos: preenche sellerCompletedAtUtc, registra OrderSellerCompleted, publica OrderStatusChanged com source Seller (sem transição de status) e tira o pedido do board; o storefront do cliente volta ao cardápio. Não exige a confirmação do cliente.\nErros: 404 pedido inexistente na loja; 403 pedido de outra loja; 409 'Order can only be completed once delivered.'\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
             },

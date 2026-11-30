@@ -749,8 +749,8 @@ describe('SellerOrdersPageComponent', () => {
       if (status === OrderStatus.Delivered) {
         return of({
           items: [
-            buildOrder({ id: 'newer-accepted', code: 'D-NEW', status: OrderStatus.Delivered, createdAtUtc: '2026-08-04T10:20:00Z' }),
-            buildOrder({ id: 'older-delivered', code: 'D-OLD', status: OrderStatus.Delivered, createdAtUtc: '2026-08-04T10:15:00Z' }),
+            buildOrder({ id: 'newer-accepted', code: 'D-NEW', status: OrderStatus.Delivered, createdAtUtc: '2026-08-04T10:20:00Z', deliveryConfirmedAtUtc: '2026-08-04T10:25:00Z' }),
+            buildOrder({ id: 'older-delivered', code: 'D-OLD', status: OrderStatus.Delivered, createdAtUtc: '2026-08-04T10:15:00Z', deliveryConfirmedAtUtc: '2026-08-04T10:18:00Z' }),
           ],
           totalItems: 2,
         });
@@ -992,7 +992,7 @@ describe('SellerOrdersPageComponent', () => {
     expect(card.querySelector('.board-action.action-green')?.textContent).toContain('Concluído');
   });
 
-  it('does not show Concluído for delivered orders without customer confirmation', () => {
+  it('keeps a delivered order on the "Em entrega" column until the customer confirms', () => {
     orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
       if (status === OrderStatus.Delivered) {
         return of({ items: [buildOrder({ id: 'wait', code: 'URB-3', status: OrderStatus.Delivered })], totalItems: 1 });
@@ -1003,9 +1003,37 @@ describe('SellerOrdersPageComponent', () => {
     const fixture = TestBed.createComponent(SellerOrdersPageComponent);
     fixture.detectChanges();
 
+    // The order is delivered, but the handover is not confirmed yet: it stays in the operational
+    // column so the seller keeps seeing it instead of it silently reaching Concluído.
+    expect(fixture.componentInstance.statusGroups().delivered).toEqual([]);
+    expect(fixture.componentInstance.statusGroups().onDelivery.map((o) => o.id)).toEqual(['wait']);
+
     const card = expandOrderCard(fixture, 'wait');
-    expect(card.querySelector('.board-action.action-green')).toBeNull();
+    expect(card.querySelector('.order-status-chip')?.textContent).toContain('Aguardando confirmação do cliente');
     expect(card.textContent).not.toContain('Concluído');
+  });
+
+  it('lets the seller finish a delivered order while the customer confirmation is pending', () => {
+    orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
+      if (status === OrderStatus.Delivered) {
+        return of({ items: [buildOrder({ id: 'wait', code: 'URB-3', status: OrderStatus.Delivered })], totalItems: 1 });
+      }
+      return of({ items: [], totalItems: 0 });
+    });
+
+    const fixture = TestBed.createComponent(SellerOrdersPageComponent);
+    fixture.detectChanges();
+
+    const waiting = fixture.componentInstance.statusGroups().onDelivery[0];
+    expect(fixture.componentInstance.canComplete(waiting)).toBe(true);
+    expect(fixture.componentInstance.cardAction(waiting)).toEqual({
+      kind: 'complete',
+      label: 'Finalizar entrega',
+      css: 'action-green',
+    });
+
+    const card = expandOrderCard(fixture, 'wait');
+    expect(card.querySelector('.board-action.action-green')?.textContent).toContain('Finalizar entrega');
   });
 
   it('allows completing a pickup order delivered at the counter without customer confirmation', () => {
@@ -4062,6 +4090,7 @@ describe('SellerOrdersPageComponent', () => {
           code: 'DLV',
           status: OrderStatus.Delivered,
           createdAtUtc: '2026-08-04T10:00:00Z',
+          deliveryConfirmedAtUtc: '2026-08-04T10:03:00Z',
         })],
         [OrderStatus.Cancelled]: [buildOrder({
           id: 'cancelled',

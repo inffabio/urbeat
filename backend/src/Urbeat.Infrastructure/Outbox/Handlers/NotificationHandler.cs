@@ -42,6 +42,15 @@ public sealed class NotificationHandler : IOutboxEventHandler
         }
 
         var changed = OutboxPayloadSerializer.Deserialize<OrderStatusChangedEvent>(message.Payload);
+
+        // Delivery confirmation and seller completion reuse this event without a status
+        // transition. There is no new durable notification to push, and re-pushing the row
+        // created for the transition would duplicate a notification the recipient already has.
+        if (changed.NewStatus == changed.PreviousStatus)
+        {
+            return OutboxProcessingResult.Ok();
+        }
+
         return await PushForStatusAsync(changed.CustomerUserId, changed.SellerUserId, changed.OrderId, changed.NewStatus, cancellationToken);
     }
 

@@ -1040,15 +1040,6 @@ public sealed class OrderService : IOrderService
             return new UpdateOrderConfirmationResultDto { InvalidState = true };
         }
 
-        // New-contract delivery orders must be concluded through both the manual handover/payment
-        // confirmation and the delivery PIN. A seller marking Delivered must never let the customer
-        // confirmation path bypass them. Legacy orders keep the previous behavior.
-        if (OrderPaymentPolicy.RequiresHandoverConfirmation(order)
-            && (order.PaymentConfirmedAtUtc is null || order.DeliveryPinConfirmedAtUtc is null))
-        {
-            return new UpdateOrderConfirmationResultDto { PinRequired = true };
-        }
-
         if (order.DeliveryConfirmedAtUtc is not null)
         {
             return new UpdateOrderConfirmationResultDto
@@ -1057,7 +1048,8 @@ public sealed class OrderService : IOrderService
             };
         }
 
-        order.DeliveryConfirmedAtUtc = DateTime.UtcNow;
+        var confirmedAtUtc = DateTime.UtcNow;
+        order.DeliveryConfirmedAtUtc = confirmedAtUtc;
         order.MarkAsUpdated();
 
         await _dbContext.AuditLogs.AddAsync(new AuditLog
@@ -1069,6 +1061,38 @@ public sealed class OrderService : IOrderService
             Description = "Customer confirmed order delivery.",
             IpAddress = ipAddress
         }, cancellationToken);
+
+        // The status itself does not change, but the seller board has to learn that the card can
+        // leave the delivery column, so the confirmation travels as a status event for the current
+        // status. `NotificationHandler` ignores events without a transition, which keeps the
+        // durable customer notification created when the order was marked Delivered from being
+        // pushed a second time.
+        var sellerUserId = await _dbContext.Stores
+            .AsNoTracking()
+            .Where(x => x.Id == order.StoreId)
+            .Select(x => x.OwnerUserId)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        await _outboxWriter.EnqueueAsync(
+            OutboxEventTypes.OrderStatusChanged,
+            order.Id,
+            new OrderStatusChangedEvent
+            {
+                OrderId = order.Id,
+                StoreId = order.StoreId,
+                CustomerUserId = order.CustomerUserId,
+                SellerUserId = sellerUserId,
+                Code = order.Code,
+                PreviousStatus = order.Status,
+                NewStatus = order.Status,
+                ChangedAtUtc = confirmedAtUtc,
+                Source = "Customer",
+                Sequence = order.StatusVersion
+            },
+            confirmedAtUtc,
+            sequence: order.StatusVersion,
+            aggregateType: nameof(Order),
+            cancellationToken);
 
         await _efUnitOfWork.SaveChangesAsync(cancellationToken);
 
@@ -1257,12 +1281,11 @@ public sealed class OrderService : IOrderService
             return new CompleteSellerOrderResultDto { InvalidState = true };
         }
 
-        if (order.FulfillmentType == FulfillmentType.Delivery && order.DeliveryConfirmedAtUtc is null)
-        {
-            return new CompleteSellerOrderResultDto { InvalidState = true };
-        }
-
-        order.SellerCompletedAtUtc = DateTime.UtcNow;
+        // The seller owns the day board and may finish an order the customer never confirmed:
+        // the delivery was handled in person, so the card must not stay blocked forever. The
+        // customer is told so the storefront leaves the "waiting for confirmation" state.
+        var completedAtUtc = DateTime.UtcNow;
+        order.SellerCompletedAtUtc = completedAtUtc;
         order.MarkAsUpdated();
 
         await _dbContext.AuditLogs.AddAsync(new AuditLog
@@ -1274,6 +1297,29 @@ public sealed class OrderService : IOrderService
             Description = "Seller marked order as completed on the day board.",
             IpAddress = ipAddress
         }, cancellationToken);
+
+        // Same shape as the customer confirmation: no status transition, the customer hub only
+        // learns that the details advanced and re-reads the authoritative order.
+        await _outboxWriter.EnqueueAsync(
+            OutboxEventTypes.OrderStatusChanged,
+            order.Id,
+            new OrderStatusChangedEvent
+            {
+                OrderId = order.Id,
+                StoreId = order.StoreId,
+                CustomerUserId = order.CustomerUserId,
+                SellerUserId = sellerUserId,
+                Code = order.Code,
+                PreviousStatus = order.Status,
+                NewStatus = order.Status,
+                ChangedAtUtc = completedAtUtc,
+                Source = "Seller",
+                Sequence = order.StatusVersion
+            },
+            completedAtUtc,
+            sequence: order.StatusVersion,
+            aggregateType: nameof(Order),
+            cancellationToken);
 
         try
         {

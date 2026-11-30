@@ -7,6 +7,7 @@ import { Subscription } from 'rxjs';
 import { OrderService } from '../../core/services/order.service';
 import { CustomerOrderTrackingService } from '../../core/services/customer-order-tracking.service';
 import { StoreContextService } from '../../core/services/store-context.service';
+import { ToastService } from '../../core/services/toast.service';
 import { formatSaoPauloTime } from '../../core/utils/sao-paulo-date.helper';
 import { OrderDetails, OrderItem, PickupStoreAddress } from '../../shared/models/order.model';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
@@ -34,8 +35,11 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly storeContext = inject(StoreContextService);
+  private readonly toast = inject(ToastService);
 
   readonly confirmLoading = signal(false);
+  readonly confirmAskOpen = signal(false);
+  readonly confirmError = signal<string | null>(null);
   readonly deliveredCelebrationOpen = signal(false);
   /**
    * The route snapshot is the authoritative initial state of the card. Reading it here
@@ -109,20 +113,6 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
   });
 
   readonly isPickup = computed(() => this.order()?.fulfillmentType === FulfillmentType.PickUp);
-
-  /**
-   * The delivery PIN is needed until the delivery is confirmed. A seller can mark the
-   * order Delivered before the PIN/handover confirmation, so the card must survive the
-   * OnDelivery -> Delivered transition. It is never shown for pickup or after confirmation.
-   */
-  readonly showDeliveryPin = computed(() => {
-    const order = this.order();
-    return !!order
-      && order.fulfillmentType === FulfillmentType.Delivery
-      && (order.status === OrderStatus.OnDelivery || order.status === OrderStatus.Delivered)
-      && !order.deliveryConfirmedAtUtc
-      && !!order.deliveryPin;
-  });
 
   readonly pickupStoreAddress = computed<PickupStoreAddress | null>(() => {
     const order = this.order();
@@ -236,15 +226,36 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
     }
   });
 
+  /**
+   * A delivered delivery order can be confirmed by the customer until it is confirmed
+   * or the seller finishes the order from the day board. Finishing it is the seller's
+   * way out of the confirmation wait, so the action disappears at that point.
+   */
   readonly canConfirmDelivery = computed(() => {
     const o = this.order();
     return !!o
       && o.status === OrderStatus.Delivered
       && o.fulfillmentType === FulfillmentType.Delivery
-      && !o.deliveryConfirmedAtUtc;
+      && !o.deliveryConfirmedAtUtc
+      && !o.sellerCompletedAtUtc;
   });
 
   private readonly celebrationAction = viewChild<ElementRef<HTMLButtonElement>>('celebrationAction');
+  private readonly celebrationConfirmAction = viewChild<ElementRef<HTMLButtonElement>>('celebrationConfirmAction');
+  private readonly confirmAskCancel = viewChild<ElementRef<HTMLButtonElement>>('confirmAskCancel');
+  private readonly confirmFab = viewChild<ElementRef<HTMLButtonElement>>('confirmFab');
+
+  /**
+   * Which control opened the "Tem certeza?" ask, so cancelling returns the focus to
+   * where it came from. `null` while the ask is closed.
+   */
+  private confirmAskTrigger: 'fab' | 'celebration' | null = null;
+  /**
+   * Mirrors `renderedOrderStatus` for the seller-completion hand-over: it separates a
+   * live "the store finished the order" push from opening an order that was already
+   * finished from the history list (which must stay consultable instead of navigating).
+   */
+  private renderedSellerCompleted: { orderId: string; completed: boolean } | null = null;
 
   constructor() {
     // Celebrate only the transition into delivery observed on this screen.
@@ -264,13 +275,55 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
       if (order.status !== OrderStatus.Delivered) return;
       // `undefined` means the order arrived already delivered (history reopen).
       if (previous === undefined || previous === OrderStatus.Delivered) return;
+      // The store already finished it: the customer is out of the wait and must not
+      // be pulled back into the celebration by a refresh that lands after the exit.
+      if (order.sellerCompletedAtUtc) return;
 
       this.deliveredCelebrationOpen.set(true);
+    });
+
+    // The seller finishing the order ends the confirmation wait. Only a live
+    // false -> true transition leaves the screen; an order that was already
+    // finished when opened stays consultable like any other history entry.
+    effect(() => {
+      const order = this.order();
+      if (!order) return;
+
+      const previous = this.renderedSellerCompleted?.orderId === order.id
+        ? this.renderedSellerCompleted.completed
+        : undefined;
+      const completed = !!order.sellerCompletedAtUtc;
+      this.renderedSellerCompleted = { orderId: order.id, completed };
+
+      if (!completed || previous !== false) return;
+
+      this.confirmAskOpen.set(false);
+      this.confirmError.set(null);
+      this.deliveredCelebrationOpen.set(false);
+      void this.toast.showInfo('O pedido foi finalizado pela loja.');
+      this.goToMenu();
     });
 
     effect(() => {
       if (!this.deliveredCelebrationOpen()) return;
       this.celebrationAction()?.nativeElement.focus();
+    });
+
+    // Initial focus goes to "Cancelar": confirming the delivery is irreversible, so
+    // an accidental Enter must never confirm it.
+    effect(() => {
+      if (this.confirmAskOpen()) {
+        this.confirmAskCancel()?.nativeElement.focus();
+        return;
+      }
+      const trigger = this.confirmAskTrigger;
+      if (!trigger) return;
+      this.confirmAskTrigger = null;
+      if (trigger === 'celebration') {
+        this.celebrationConfirmAction()?.nativeElement.focus();
+      } else {
+        this.confirmFab()?.nativeElement.focus();
+      }
     });
   }
 
@@ -295,7 +348,10 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
       // happened while another order was open is a first observation when the
       // customer comes back, never a transition to celebrate.
       this.deliveredCelebrationOpen.set(false);
+      this.confirmAskOpen.set(false);
+      this.confirmError.set(null);
       this.renderedOrderStatus = null;
+      this.renderedSellerCompleted = null;
       this.currentOrderId.set(orderId);
       if (orderId) this.tracking.trackOrder(orderId);
     });
@@ -303,20 +359,47 @@ export class TrackingPageComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.routeParamSub?.unsubscribe();
+    this.renderedOrderStatus = null;
+    this.renderedSellerCompleted = null;
     this.currentOrderId.set(null);
   }
 
+  /** Opens the "Tem certeza?" ask. It never confirms on its own. */
+  requestConfirmDelivery(trigger: 'fab' | 'celebration' = 'fab'): void {
+    if (!this.canConfirmDelivery() || this.confirmLoading()) return;
+    this.confirmAskTrigger = trigger;
+    this.confirmError.set(null);
+    this.confirmAskOpen.set(true);
+  }
+
+  dismissConfirmDelivery(): void {
+    if (this.confirmLoading()) return;
+    this.confirmAskOpen.set(false);
+    this.confirmError.set(null);
+  }
+
+  /**
+   * The "Sim" of the ask: it is the only customer action that finishes the delivery
+   * for this order. The server is authoritative and idempotent; a failure keeps the
+   * ask open with the reason, so the customer can retry or cancel.
+   */
   confirmDelivery(): void {
     const o = this.order();
     const orderId = this.currentOrderId();
     if (!o || !orderId || this.confirmLoading()) return;
+    this.confirmError.set(null);
     this.confirmLoading.set(true);
     this.orders.confirmDelivery(o.id).subscribe({
       next: () => {
         this.confirmLoading.set(false);
+        this.confirmAskOpen.set(false);
+        void this.toast.showSuccess('Entrega confirmada. Obrigado!');
         if (this.currentOrderId() === orderId) this.tracking.refresh(orderId);
       },
-      error: () => this.confirmLoading.set(false),
+      error: () => {
+        this.confirmLoading.set(false);
+        this.confirmError.set('Não foi possível confirmar a entrega. Tente novamente.');
+      },
     });
   }
 

@@ -100,13 +100,15 @@ export class CustomerOrderTrackingService {
 
   /**
    * A delivered delivery order that has no confirmation yet is not terminal for the
-   * customer: the motoboy PIN confirmation changes its details without a status change,
-   * so it still deserves a retry and a refresh on reopen.
+   * customer: the customer confirmation changes its details without a status change,
+   * so it still deserves a retry and a refresh on reopen. Once the seller finishes the
+   * order from the day board the wait is over and nothing else can change.
    */
   private awaitsDeliveryConfirmation(order: OrderDetails): boolean {
     return order.status === OrderStatus.Delivered
       && order.fulfillmentType === FulfillmentType.Delivery
-      && !order.deliveryConfirmedAtUtc;
+      && !order.deliveryConfirmedAtUtc
+      && !order.sellerCompletedAtUtc;
   }
 
   isOrderUnavailable(orderId: string): boolean {

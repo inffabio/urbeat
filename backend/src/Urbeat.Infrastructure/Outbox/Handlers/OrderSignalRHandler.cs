@@ -57,7 +57,10 @@ public sealed class OrderSignalRHandler : IOutboxEventHandler
                 evt.CustomerUserId, evt.OrderId, evt.Code, evt.NewStatus);
         }
 
-        if (string.Equals(evt.Source, "Driver", StringComparison.OrdinalIgnoreCase)
+        // "Driver" is a delivery-route transition and "Customer" is the delivery confirmation:
+        // both change what the seller board may do with the card, so both reach it live.
+        if ((string.Equals(evt.Source, "Driver", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(evt.Source, "Customer", StringComparison.OrdinalIgnoreCase))
             && evt.SellerUserId != Guid.Empty)
         {
             var sellerDelivered = await _notificationService.NotifySellerOrderStatusUpdatedAsync(

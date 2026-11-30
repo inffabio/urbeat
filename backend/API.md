@@ -1203,10 +1203,40 @@ casos.
 **Response 200:** `OrderDetailsResponseDto`
 
 ### POST `/api/orders/{orderId}/delivery-confirmation`
-**`[CustomerOnly]`** — Cliente confirma o recebimento da entrega (PIN).
+**`[CustomerOnly]`** — Cliente confirma o recebimento da entrega no storefront. Não há PIN: o
+motoboy não usa app, então a confirmação é um aceite do próprio cliente na tela de acompanhamento.
+
+Preenche `deliveryConfirmedAtUtc`, registra o histórico `OrderDeliveryConfirmed` e publica um
+`OrderStatusChanged` com `source = "Customer"` (o status não muda) para atualizar a tela do cliente
+e o board do vendedor em tempo real. Idempotente: um pedido já confirmado devolve o mesmo corpo.
+
+**Response 200:** `OrderDetailsResponseDto`
+
+**Erros:**
+
+| Situação | Status | Body |
+|---|---|---|
+| Pedido não encontrado para o cliente | 404 | — |
+| Pedido de outro cliente | 403 | — |
+| Pedido que não é entrega ou ainda não está `Delivered` | 409 | `{ "error": "Delivery confirmation is only available for delivered delivery orders." }` |
 
 ### POST `/api/orders/{orderId}/complete`
-**`StoreAccess`** — Vendedor conclui o pedido.
+**`StoreAccess`** — Vendedor conclui o pedido pelo board. Para pedidos de entrega exige `Delivered`
+(sem esperar a confirmação do cliente: se o cliente não confirmar, o vendedor finaliza e o
+storefront volta ao cardápio); para retirada exige `Ready`.
+
+Preenche `sellerCompletedAtUtc`, registra o histórico `OrderSellerCompleted` e publica um
+`OrderStatusChanged` com `source = "Seller"` (o status não muda). Idempotente.
+
+**Response 200:** `OrderDetailsResponseDto`
+
+**Erros:**
+
+| Situação | Status | Body |
+|---|---|---|
+| Pedido não encontrado na loja | 404 | — |
+| Pedido de outra loja | 403 | — |
+| Status fora do permitido para conclusão | 409 | `{ "error": "Order can only be completed once delivered." }` |
 
 ---
 

@@ -702,6 +702,11 @@
     opacity: 0.9;
   }
 
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--app-surface), 0 0 0 6px var(--app-brand);
+  }
+
   &:disabled {
     opacity: 0.7;
     cursor: default;
@@ -823,6 +828,151 @@
   }
 }
 
+/* The delivery confirmation is the primary action of a delivered order; returning
+   to the menu is the secondary one and keeps the filled treatment as the fallback
+   when the order no longer accepts a confirmation. */
+.celebration-confirm-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border: 1.5px solid var(--app-brand);
+  border-radius: var(--radius-full);
+  background: var(--app-surface);
+  color: var(--app-brand);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+
+  ion-icon {
+    font-size: 19px;
+    line-height: 1;
+  }
+
+  &:active {
+    transform: scale(0.98);
+    opacity: 0.9;
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--app-brand-shadow);
+  }
+}
+
+/* === CONFIRM DELIVERY ASK === */
+.confirm-delivery-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background: rgba(23, 23, 23, 0.6);
+  backdrop-filter: blur(2px);
+}
+
+.confirm-delivery-modal {
+  width: min(400px, 100%);
+  padding: var(--space-6) var(--space-5);
+  border: 1px solid var(--app-line);
+  border-radius: var(--radius-lg);
+  background: var(--app-surface);
+  box-shadow: var(--shadow-lg, 0 24px 60px rgba(23, 23, 23, 0.22));
+  text-align: center;
+
+  h2 {
+    margin: 0 0 var(--space-2);
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    color: var(--app-text-primary);
+  }
+
+  p {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--app-text-secondary);
+  }
+}
+
+.confirm-delivery-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--space-3);
+
+  ion-icon {
+    font-size: 40px;
+    line-height: 1;
+    color: var(--app-brand);
+  }
+}
+
+.confirm-delivery-error {
+  margin-top: var(--space-3) !important;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: rgba(211, 47, 47, 0.08);
+  color: var(--app-error, #d32f2f) !important;
+  font-weight: 700;
+  text-align: left;
+}
+
+.confirm-delivery-actions {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+
+  button {
+    min-height: 48px;
+    padding: var(--space-3) var(--space-5);
+    border-radius: var(--radius-full);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    cursor: pointer;
+    transition: opacity 0.15s, transform 0.15s;
+
+    &:active {
+      transform: scale(0.98);
+      opacity: 0.9;
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 3px var(--app-brand-shadow);
+    }
+
+    &:disabled {
+      opacity: 0.65;
+      cursor: default;
+    }
+  }
+}
+
+.confirm-delivery-cancel {
+  border: 1px solid var(--app-line);
+  background: var(--app-surface);
+  color: var(--app-text-primary);
+}
+
+.confirm-delivery-approve {
+  border: none;
+  background: linear-gradient(90deg, var(--app-brand), var(--app-brand-dark));
+  color: #fff;
+}
+
 /* === LOADING === */
 .loading-overlay {
   position: fixed; inset: 0;
@@ -933,34 +1083,3 @@
   .status-track-progress { transition: none; }
 }
 
-.delivery-pin-card {
-  display: grid;
-  gap: 8px;
-  text-align: center;
-}
-
-.delivery-pin-card h2 {
-  margin: 0;
-}
-
-.delivery-pin-card p {
-  margin: 0;
-  color: var(--app-text-secondary, #5a5a63);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.delivery-pin {
-  display: block;
-  margin: 4px 0;
-  color: var(--app-brand, #d54a51);
-  font-size: 34px;
-  font-weight: 800;
-  letter-spacing: .3em;
-  text-indent: .3em;
-}
-
-.delivery-pin-card small {
-  color: var(--app-text-muted, #767680);
-  font-size: 11px;
-}

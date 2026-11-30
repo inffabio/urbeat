@@ -46,6 +46,8 @@
             <span class="order-status-chip is-cancelled">Cancelado</span>
           } @else if (isPickup(order) && order.status === OrderStatus.Ready) {
             <span class="order-status-chip">{{ statusLabel(order.status, order.fulfillmentType, order.sellerCompletedAtUtc) }}</span>
+          } @else if (awaitsCustomerConfirmation(order)) {
+            <span class="order-status-chip is-awaiting-confirmation">Aguardando confirmação do cliente</span>
           }
         </span>
         <span class="card-time">{{ formatOrderTime(order.createdAtUtc) }}</span>

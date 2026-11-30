@@ -235,12 +235,14 @@ export class SellerOrdersPageComponent implements OnInit, OnDestroy {
       received: this.sortOrders(all.filter((o) => o.status === OrderStatus.Received)),
       preparing: this.sortOrders(all.filter((o) => o.status === OrderStatus.Preparing)),
       ready: this.sortOrders(all.filter((o) => o.status === OrderStatus.Ready && !this.isConcludedPickup(o))),
-      onDelivery: this.sortOrders(all.filter((o) => o.status === OrderStatus.OnDelivery)),
+      onDelivery: this.sortOrders(all.filter((o) =>
+        o.status === OrderStatus.OnDelivery || this.awaitsCustomerConfirmation(o))),
       // Pickup keeps OrderStatus.Ready after the handover, so a concluded pickup belongs to the
       // terminal column next to the delivered orders. Cancelled orders are terminal as well and
-      // are identified as "Cancelado" inside the same Concluído column.
+      // are identified as "Cancelado" inside the same Concluído column. A delivered order only
+      // reaches the terminal column once the customer confirms the handover.
       delivered: this.sortOrders(all.filter((o) =>
-        o.status === OrderStatus.Delivered
+        (o.status === OrderStatus.Delivered && !this.awaitsCustomerConfirmation(o))
         || o.status === OrderStatus.Cancelled
         || this.isConcludedPickup(o))),
     };
@@ -888,11 +890,21 @@ export class SellerOrdersPageComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * A delivered delivery order is still waiting for the customer to confirm the handover in the
+   * storefront. Until then it stays on the operational board ("Em entrega") instead of moving to
+   * Concluído; the seller can still finish it from the card, which ends the customer's wait.
+   */
+  awaitsCustomerConfirmation(order: OrderSummary): boolean {
+    return order.status === OrderStatus.Delivered
+      && !this.isPickup(order)
+      && !order.deliveryConfirmedAtUtc;
+  }
+
   canComplete(order: OrderSummary): boolean {
     return (order.status === OrderStatus.Delivered
        || (this.isPickup(order) && order.status === OrderStatus.Ready))
-      && !order.sellerCompletedAtUtc
-      && (!!order.deliveryConfirmedAtUtc || this.isPickup(order));
+      && !order.sellerCompletedAtUtc;
   }
 
   /**
@@ -1214,9 +1226,15 @@ export class SellerOrdersPageComponent implements OnInit, OnDestroy {
       case OrderStatus.OnDelivery:
         return { kind: 'advance', label: 'Marcar como entregue', nextStatus: OrderStatus.Delivered, css: 'action-purple' };
       case OrderStatus.Delivered:
-        return this.canComplete(order)
-          ? { kind: 'complete', label: this.isPickup(order) ? 'Concluir retirada' : 'Concluído', css: 'action-green' }
-          : null;
+        // While the customer has not confirmed the handover, finishing the order is the seller's
+        // way out of the wait, so the action is named after that instead of the terminal state.
+        if (!this.canComplete(order)) return null;
+        if (this.isPickup(order)) return { kind: 'complete', label: 'Concluir retirada', css: 'action-green' };
+        return {
+          kind: 'complete',
+          label: this.awaitsCustomerConfirmation(order) ? 'Finalizar entrega' : 'Concluído',
+          css: 'action-green',
+        };
       default:
         return null;
     }

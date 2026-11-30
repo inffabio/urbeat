@@ -115,6 +115,7 @@ public sealed class OutboxHandlerTests
     [InlineData("DeliveryRoute")]
     [InlineData("IndividualDeliveryLink")]
     [InlineData("Checkout")]
+    [InlineData("Customer")]
     public async Task OrderSignalRHandler_ShouldPublishCustomerStatusUpdate_ForEveryStatusChangeSource(string source)
     {
         // Regression: only the "Seller" source used to reach the customer hub. Every producer of
@@ -169,6 +170,77 @@ public sealed class OutboxHandlerTests
         await handler.HandleAsync(message);
 
         // The customer push is source-independent; the seller push keeps its current rule.
+        notificationService.Verify(
+            x => x.NotifySellerOrderStatusUpdatedAsync(
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<OrderStatus>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task OrderSignalRHandler_ShouldReachTheSeller_WhenTheCustomerConfirmsTheDelivery()
+    {
+        // The confirmation has no status transition, so the seller board only learns about it
+        // through this live event; without it the card would stay on the delivery column.
+        var notificationService = new Mock<INotificationService>();
+        notificationService
+            .Setup(x => x.NotifyCustomerOrderStatusUpdatedAsync(
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<OrderStatus>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        notificationService
+            .Setup(x => x.NotifySellerOrderStatusUpdatedAsync(
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<OrderStatus>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var handler = new OrderSignalRHandler(notificationService.Object, NullLogger<OrderSignalRHandler>.Instance);
+        var orderId = Guid.NewGuid();
+        var customerUserId = Guid.NewGuid();
+        var sellerUserId = Guid.NewGuid();
+        var changedAtUtc = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+
+        var message = MessageOf(OutboxEventTypes.OrderStatusChanged, new OrderStatusChangedEvent
+        {
+            OrderId = orderId,
+            CustomerUserId = customerUserId,
+            SellerUserId = sellerUserId,
+            Code = "URB-CONFIRM",
+            PreviousStatus = OrderStatus.Delivered,
+            NewStatus = OrderStatus.Delivered,
+            ChangedAtUtc = changedAtUtc,
+            Source = "Customer"
+        });
+
+        var result = await handler.HandleAsync(message);
+
+        result.Success.Should().BeTrue();
+        notificationService.Verify(
+            x => x.NotifySellerOrderStatusUpdatedAsync(
+                sellerUserId, orderId, "URB-CONFIRM", OrderStatus.Delivered, changedAtUtc, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task OrderSignalRHandler_ShouldNotReachTheSeller_WhenTheSellerCompletesTheOrder()
+    {
+        // The seller completing the card is a seller-driven action, so the seller hub has nothing
+        // new to learn; only the customer storefront has to leave the wait state.
+        var notificationService = new Mock<INotificationService>();
+        notificationService
+            .Setup(x => x.NotifyCustomerOrderStatusUpdatedAsync(
+                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<OrderStatus>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        var handler = new OrderSignalRHandler(notificationService.Object, NullLogger<OrderSignalRHandler>.Instance);
+
+        var message = MessageOf(OutboxEventTypes.OrderStatusChanged, new OrderStatusChangedEvent
+        {
+            OrderId = Guid.NewGuid(),
+            CustomerUserId = Guid.NewGuid(),
+            SellerUserId = Guid.NewGuid(),
+            NewStatus = OrderStatus.Delivered,
+            PreviousStatus = OrderStatus.Delivered,
+            Source = "Seller"
+        });
+
+        await handler.HandleAsync(message);
+
         notificationService.Verify(
             x => x.NotifySellerOrderStatusUpdatedAsync(
                 It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<OrderStatus>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
@@ -281,6 +353,7 @@ public sealed class OutboxHandlerTests
             OrderId = orderId,
             CustomerUserId = customerUserId,
             SellerUserId = sellerUserId,
+            PreviousStatus = OrderStatus.Preparing,
             NewStatus = OrderStatus.Received
         });
 
@@ -381,6 +454,40 @@ public sealed class OutboxHandlerTests
     }
 
     [Fact]
+    public async Task NotificationHandler_ShouldSkipTheDurablePush_WhenTheEventHasNoStatusTransition()
+    {
+        // Delivery confirmation and seller completion reuse OrderStatusChanged to reach the live
+        // hubs. The durable rows for the current status were already pushed when the order entered
+        // it, so reusing the transition path would deliver the same notification twice.
+        await using var db = CreateDbContext();
+        var customerUserId = Guid.NewGuid();
+        var sellerUserId = Guid.NewGuid();
+        var orderId = Guid.NewGuid();
+
+        db.Notifications.Add(
+            new Notification { RecipientUserId = customerUserId, OrderId = orderId, Type = NotificationType.OrderDelivered, Title = "Entregue", Message = "entregue" });
+        await db.SaveChangesAsync();
+
+        var notificationService = new Mock<INotificationService>();
+        var handler = new NotificationHandler(notificationService.Object, db);
+
+        var result = await handler.HandleAsync(MessageOf(OutboxEventTypes.OrderStatusChanged, new OrderStatusChangedEvent
+        {
+            OrderId = orderId,
+            CustomerUserId = customerUserId,
+            SellerUserId = sellerUserId,
+            Code = "URB-CONFIRM",
+            PreviousStatus = OrderStatus.Delivered,
+            NewStatus = OrderStatus.Delivered,
+            ChangedAtUtc = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc),
+            Source = "Customer"
+        }));
+
+        result.Success.Should().BeTrue();
+        notificationService.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task NotificationHandler_ShouldRetry_WhenLivePushFails()
     {
         await using var db = CreateDbContext();
@@ -402,6 +509,7 @@ public sealed class OutboxHandlerTests
         {
             OrderId = orderId,
             SellerUserId = sellerUserId,
+            PreviousStatus = OrderStatus.Preparing,
             NewStatus = OrderStatus.Received
         }));
 

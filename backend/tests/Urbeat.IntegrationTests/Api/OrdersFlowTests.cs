@@ -237,16 +237,6 @@ public sealed class OrdersFlowTests : IClassFixture<TestWebApplicationFactory>
         createOrderResponse.StatusCode.Should().Be(HttpStatusCode.Created);
         var created = await createOrderResponse.Content.ReadFromJsonAsync<CheckoutConfirmResponseDto>();
 
-        // This test covers the legacy customer-confirmation path, which must keep working for
-        // orders created before the handover/PIN contract.
-        using (var scope = _factory.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-            var legacyOrder = await db.Orders.SingleAsync(x => x.Id == created!.OrderId);
-            legacyOrder.PaymentMethod = PaymentMethod.CardOnDelivery;
-            await db.SaveChangesAsync();
-        }
-
         await AdvanceOrderStatusToAsync(sellerClient, created!.OrderId, OrderStatus.Delivered);
 
         var confirmResponse = await customerClient.PostAsync($"/api/orders/{created.OrderId}/delivery-confirmation", null);

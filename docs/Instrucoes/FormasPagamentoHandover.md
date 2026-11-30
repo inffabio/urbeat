@@ -90,10 +90,35 @@ Invariantes preservados:
 - Em links públicos, a confirmação de recebimento e o PIN válido são persistidos **atomicamente**:
   PIN incorreto ou bloqueado atualiza apenas o contador de tentativas e nunca marca o pagamento,
   não grava valores de dinheiro e não cria auditoria de handover.
-- Pedidos novos com entrega não podem ser concluídos por caminho alternativo: a confirmação do
-  cliente (`/delivery-confirmation`) e a conclusão do lojista exigem handover/pagamento **e** PIN.
-  Se o lojista marcar `Delivered` antes, o pedido continua pendente até o motoboy concluir pelo link
-  público. Pedidos legados e retiradas mantêm o fluxo anterior.
+- Pedidos novos com entrega não podem ser concluídos por caminho alternativo **do link público**:
+  o PIN e a conferência de recebimento/pagamento continuam obrigatórios na rota/entrega do motoboy.
+  Fora do link público, a confirmação do cliente (`/delivery-confirmation`) e a conclusão do lojista
+  (board) não passam por PIN — ver "Confirmação do cliente e conclusão do lojista" abaixo.
+  Pedidos legados e retiradas mantêm o fluxo anterior.
+
+## Confirmação do cliente e conclusão do lojista
+
+O motoboy não tem app. Depois que a entrega é marcada `Delivered` (pelo board do lojista ou pelo
+link público da rota), o pedido fica em **Em entrega** no board com o rótulo "Aguardando confirmação
+do cliente" e o storefront abre um botão de confirmar entrega com uma pergunta "Tem certeza?".
+
+- `POST /api/orders/{orderId}/delivery-confirmation` (`CustomerOnly`) preenche
+  `DeliveryConfirmedAtUtc`, grava a auditoria `OrderDeliveryConfirmed` e publica um
+  `OrderStatusChanged` com `source = "Customer"` **sem trocar o status**. Só vale para entrega em
+  `Delivered`; é idempotente.
+- `POST /api/orders/{orderId}/complete` (`StoreAccess`) preenche `SellerCompletedAtUtc`, grava
+  `OrderSellerCompleted` e publica `OrderStatusChanged` com `source = "Seller"`, também sem trocar o
+  status. Exige `Delivered` na entrega e `Ready` na retirada; **não** espera o cliente.
+- Com o cliente confirmado, o pedido passa para **Concluído** no board. Se o cliente não confirmar,
+  o lojista finaliza pelo botão "Finalizar entrega": o pedido sai do board e o storefront do cliente
+  volta ao cardápio.
+- A notificação durável de status ignora o evento quando `NewStatus == PreviousStatus`; o push
+  SignalR continua saindo para o cliente em toda mudança de status, e para a loja quando a origem do
+  evento é `Customer` (regra do `OrderSignalRHandler`), para o board e o acompanhamento reagirem ao
+  vivo pelo `changedAtUtc`. A conclusão pelo lojista (`source = "Seller"`) não é reenviada ao hub da
+  loja, que já é quem disparou a ação.
+- O PIN de 4 dígitos continua existindo apenas no link público da rota/entrega e não foi reintroduzido
+  no fluxo autenticado.
 
 ## Compatibilidade explícita
 
@@ -206,9 +231,9 @@ Frontend:
 ## Validação executada
 
 - `dotnet build backend/Urbeat.sln`
-- `dotnet test backend/tests/Urbeat.UnitTests` (931 testes)
-- `dotnet test backend/tests/Urbeat.IntegrationTests` (261 testes)
-- `npx jest --no-coverage` no `frontend/` (109 suítes / 1884 testes)
+- `dotnet test backend/tests/Urbeat.UnitTests` (1710 testes)
+- `dotnet test backend/tests/Urbeat.IntegrationTests` (484 testes)
+- `npx jest --no-coverage` no `frontend/` (155 suítes / 2808 testes)
 - `npx ng build --configuration production`
 - `powershell -NoProfile -File scripts/postman/Test-PostmanCollection.ps1`
 - `powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1`

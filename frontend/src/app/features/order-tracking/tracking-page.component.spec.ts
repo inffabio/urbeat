@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
-import { BehaviorSubject, Observable, Subject, of } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, of, throwError } from 'rxjs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -18,6 +18,7 @@ import { CartService } from '../../core/services/cart.service';
 import { CartCheckoutActionService } from '../../core/services/cart-checkout-action.service';
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreContextService } from '../../core/services/store-context.service';
+import { ToastService } from '../../core/services/toast.service';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
@@ -46,6 +47,15 @@ describe('TrackingPageComponent', () => {
 
   const tick = () => new Promise<void>((resolve) => setTimeout(resolve));
 
+  /** Pushes a live status event for order1, as the customer hub would. */
+  const emitOrderStatus = (
+    listeners: Record<string, (data: OrderStatusUpdateEvent) => void>,
+    status: OrderStatus,
+    changedAtUtc = '2026-07-28T12:20:00Z',
+  ): void => {
+    listeners['OrderStatusUpdated']({ orderId: 'order1', orderCode: 'ABC123', status, changedAtUtc });
+  };
+
   let getOrderMock: jest.Mock;
   let confirmDeliveryMock: jest.Mock;
   let startCustomerHubMock: jest.Mock;
@@ -55,6 +65,7 @@ describe('TrackingPageComponent', () => {
   let onCustomerStateChangeMock: jest.Mock;
   let routerMock: { navigate: jest.Mock; url: string };
   let logoutMock: jest.Mock;
+  let toastMock: Record<'showError' | 'showSuccess' | 'showWarning' | 'showInfo' | 'showGrouped', jest.Mock>;
   let listeners: Record<string, (data: OrderStatusUpdateEvent) => void>;
   let paramMap: BehaviorSubject<ParamMap>;
 
@@ -78,6 +89,7 @@ describe('TrackingPageComponent', () => {
         { provide: StoreContextService, useValue: { storeId: signal('store1'), phoneNumber: signal('22999999999'), storeName: signal('Loja Teste') } },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: jest.fn().mockReturnValue('order1') } }, paramMap: params } },
         { provide: Router, useValue: routerMock },
+        { provide: ToastService, useValue: toastMock },
       ],
     }).compileComponents();
   };
@@ -98,6 +110,13 @@ describe('TrackingPageComponent', () => {
     onCustomerStateChangeMock = jest.fn(() => jest.fn());
     routerMock = { navigate: jest.fn(), url: '/loja/pedido/order1' };
     logoutMock = jest.fn();
+    toastMock = {
+      showError: jest.fn().mockResolvedValue(undefined),
+      showSuccess: jest.fn().mockResolvedValue(undefined),
+      showWarning: jest.fn().mockResolvedValue(undefined),
+      showInfo: jest.fn().mockResolvedValue(undefined),
+      showGrouped: jest.fn().mockResolvedValue(undefined),
+    };
     paramMap = new BehaviorSubject<ParamMap>(makeParamMap('order1'));
 
     await configureTrackingModule();
@@ -173,87 +192,27 @@ describe('TrackingPageComponent', () => {
     fixture.destroy();
   });
 
-  it('shows the 4-digit delivery PIN with the motoboy instruction while the order is on delivery', () => {
+  it.each([
+    ['on delivery', { status: OrderStatus.OnDelivery }],
+    ['delivered', { status: OrderStatus.Delivered }],
+    ['delivered and confirmed', { status: OrderStatus.Delivered, deliveryConfirmedAtUtc: '2026-07-28T12:30:00Z' }],
+    ['pickup', { status: OrderStatus.Delivered, fulfillmentType: FulfillmentType.PickUp }],
+  ])('never shows the motoboy delivery PIN card for a %s order', (_name, overrides) => {
     getOrderMock.mockReturnValue(of({
       ...baseOrder,
-      status: OrderStatus.OnDelivery,
       deliveryPin: '1234',
+      ...(overrides as Partial<OrderDetails>),
     }));
 
     const fixture = TestBed.createComponent(TrackingPageComponent);
     fixture.detectChanges();
 
-    const card = fixture.debugElement.query(By.css('.delivery-pin-card'));
-    expect(card).not.toBeNull();
-    expect(card.nativeElement.textContent).toContain('1234');
-    expect(card.nativeElement.textContent).toContain('Informe este código ao motoboy');
-    expect(card.nativeElement.textContent).toContain('últimos 4 dígitos do seu celular');
-
-    fixture.destroy();
-  });
-
-  it('never shows the delivery PIN before the order enters OnDelivery', () => {
-    getOrderMock.mockReturnValue(of({
-      ...baseOrder,
-      status: OrderStatus.Ready,
-      deliveryPin: '1234',
-    }));
-
-    const fixture = TestBed.createComponent(TrackingPageComponent);
-    fixture.detectChanges();
-
+    // The motoboy app is gone: the handover is the seller's job with the printed receipt,
+    // so the storefront never asks the customer for a PIN.
     expect(fixture.debugElement.query(By.css('.delivery-pin-card'))).toBeNull();
-
-    fixture.destroy();
-  });
-
-  it('keeps the delivery PIN visible after Delivered while customer confirmation is pending', () => {
-    getOrderMock.mockReturnValue(of({
-      ...baseOrder,
-      status: OrderStatus.Delivered,
-      deliveryPin: '1234',
-    }));
-
-    const fixture = TestBed.createComponent(TrackingPageComponent);
-    fixture.detectChanges();
-
-    const card = fixture.debugElement.query(By.css('.delivery-pin-card'));
-    expect(card).not.toBeNull();
-    expect(card.nativeElement.textContent).toContain('1234');
-    expect(card.nativeElement.textContent).toContain('Informe este código ao motoboy para confirmar o recebimento');
-    expect(card.nativeElement.textContent).toContain('Use este código apenas para confirmar o recebimento');
-
-    fixture.destroy();
-  });
-
-  it('hides the delivery PIN after the delivery is confirmed', () => {
-    getOrderMock.mockReturnValue(of({
-      ...baseOrder,
-      status: OrderStatus.Delivered,
-      deliveryPin: '1234',
-      deliveryConfirmedAtUtc: '2026-07-28T12:30:00Z',
-    }));
-
-    const fixture = TestBed.createComponent(TrackingPageComponent);
-    fixture.detectChanges();
-
-    expect(fixture.debugElement.query(By.css('.delivery-pin-card'))).toBeNull();
-
-    fixture.destroy();
-  });
-
-  it('never shows the delivery PIN for pickup orders', () => {
-    getOrderMock.mockReturnValue(of({
-      ...baseOrder,
-      fulfillmentType: FulfillmentType.PickUp,
-      status: OrderStatus.Delivered,
-      deliveryPin: '1234',
-    }));
-
-    const fixture = TestBed.createComponent(TrackingPageComponent);
-    fixture.detectChanges();
-
-    expect(fixture.debugElement.query(By.css('.delivery-pin-card'))).toBeNull();
+    expect(fixture.debugElement.query(By.css('.delivery-pin'))).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Informe este código ao motoboy');
+    expect(fixture.nativeElement.textContent).not.toContain('1234');
 
     fixture.destroy();
   });
@@ -906,6 +865,242 @@ describe('TrackingPageComponent', () => {
     expect(routerMock.navigate).not.toHaveBeenCalled();
 
     fixture.destroy();
+  });
+
+  describe('delivery confirmation ask', () => {
+    const deliveredOrder = (overrides: Partial<OrderDetails> = {}): OrderDetails => ({
+      ...baseOrder,
+      status: OrderStatus.Delivered,
+      history: [
+        ...baseOrder.history,
+        { createdAtUtc: '2026-07-28T12:20:00Z', previousStatus: OrderStatus.OnDelivery, newStatus: OrderStatus.Delivered },
+      ],
+      ...overrides,
+    });
+
+    const confirmedOrder = (): OrderDetails =>
+      deliveredOrder({ deliveryConfirmedAtUtc: '2026-07-28T12:30:00Z' });
+
+    it('opens the "Tem certeza?" ask from the FAB without confirming anything', async () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      fixture.debugElement.query(By.css('.confirm-delivery-fab')).nativeElement.click();
+      fixture.detectChanges();
+
+      const dialog = fixture.debugElement.query(By.css('.confirm-delivery-overlay [role="dialog"]'));
+      expect(dialog).not.toBeNull();
+      expect(dialog.nativeElement.getAttribute('aria-modal')).toBe('true');
+      expect(dialog.nativeElement.textContent).toContain('Tem certeza?');
+      expect(dialog.nativeElement.textContent).toContain('Confirme somente se já recebeu o pedido.');
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-cancel')).nativeElement.textContent.trim()).toBe('Cancelar');
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement.textContent.trim()).toBe('Sim, confirmar');
+      expect(confirmDeliveryMock).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+
+      fixture.destroy();
+    });
+
+    it('closes the ask through "Cancelar" without confirming the delivery', async () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      fixture.debugElement.query(By.css('.confirm-delivery-fab')).nativeElement.click();
+      fixture.detectChanges();
+      fixture.debugElement.query(By.css('.confirm-delivery-cancel')).nativeElement.click();
+      fixture.detectChanges();
+
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-overlay'))).toBeNull();
+      expect(fixture.componentInstance.confirmAskOpen()).toBe(false);
+      expect(confirmDeliveryMock).not.toHaveBeenCalled();
+      expect(toastMock['showSuccess']).not.toHaveBeenCalled();
+
+      fixture.destroy();
+    });
+
+    it('confirms the delivery once when the customer answers "Sim, confirmar"', async () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+      confirmDeliveryMock.mockReturnValue(of(confirmedOrder()));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      fixture.debugElement.query(By.css('.confirm-delivery-fab')).nativeElement.click();
+      fixture.detectChanges();
+      fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement.click();
+      await tick();
+      fixture.detectChanges();
+
+      expect(confirmDeliveryMock).toHaveBeenCalledTimes(1);
+      expect(confirmDeliveryMock).toHaveBeenCalledWith('order1');
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-overlay'))).toBeNull();
+      expect(toastMock['showSuccess']).toHaveBeenCalledWith('Entrega confirmada. Obrigado!');
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+
+      fixture.destroy();
+    });
+
+    it('keeps the ask open with the reason when the confirmation fails', async () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+      confirmDeliveryMock.mockReturnValue(throwError(() => new Error('boom')));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      fixture.debugElement.query(By.css('.confirm-delivery-fab')).nativeElement.click();
+      fixture.detectChanges();
+      fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement.click();
+      await tick();
+      fixture.detectChanges();
+
+      const error = fixture.debugElement.query(By.css('.confirm-delivery-error'));
+      expect(error).not.toBeNull();
+      expect(error.nativeElement.getAttribute('role')).toBe('alert');
+      expect(error.nativeElement.textContent.trim()).toBe('Não foi possível confirmar a entrega. Tente novamente.');
+      expect(fixture.componentInstance.confirmAskOpen()).toBe(true);
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement.disabled).toBe(false);
+      expect(toastMock['showSuccess']).not.toHaveBeenCalled();
+
+      fixture.destroy();
+    });
+
+    it('disables both answers while the confirmation is in flight', async () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+      const pending = new Subject<OrderDetails>();
+      confirmDeliveryMock.mockReturnValue(pending.asObservable());
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      fixture.debugElement.query(By.css('.confirm-delivery-fab')).nativeElement.click();
+      fixture.detectChanges();
+      fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement.click();
+      fixture.detectChanges();
+
+      const approve = fixture.debugElement.query(By.css('.confirm-delivery-approve')).nativeElement;
+      const cancel = fixture.debugElement.query(By.css('.confirm-delivery-cancel')).nativeElement;
+      expect(approve.disabled).toBe(true);
+      expect(approve.getAttribute('aria-busy')).toBe('true');
+      expect(approve.textContent.trim()).toBe('Confirmando...');
+      expect(cancel.disabled).toBe(true);
+      expect(confirmDeliveryMock).toHaveBeenCalledTimes(1);
+
+      pending.next(confirmedOrder());
+      pending.complete();
+      await tick();
+      fixture.detectChanges();
+
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-overlay'))).toBeNull();
+
+      fixture.destroy();
+    });
+
+    it('offers "Confirmar entrega" inside the "Bom apetite!" celebration', async () => {
+      const tracking = TestBed.inject(CustomerOrderTrackingService);
+      await tracking.start();
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+
+      getOrderMock.mockReturnValue(of(deliveredOrder({
+        history: [
+          ...baseOrder.history,
+          { createdAtUtc: '2026-07-28T12:20:00Z', previousStatus: OrderStatus.OnDelivery, newStatus: OrderStatus.Delivered },
+        ],
+      })));
+      emitOrderStatus(listeners, OrderStatus.Delivered);
+      await tick();
+      fixture.detectChanges();
+
+      const celebration = fixture.debugElement.query(By.css('.delivered-celebration-modal'));
+      expect(celebration).not.toBeNull();
+      const action = celebration.query(By.css('.celebration-confirm-action'));
+      expect(action.nativeElement.textContent.trim()).toBe('Confirmar entrega');
+
+      action.nativeElement.click();
+      fixture.detectChanges();
+
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-overlay'))).not.toBeNull();
+      expect(celebration.nativeElement.getAttribute('aria-hidden')).toBe('true');
+      expect(confirmDeliveryMock).not.toHaveBeenCalled();
+
+      fixture.destroy();
+    });
+
+    it('hides the confirmation action once the store finished the order', () => {
+      getOrderMock.mockReturnValue(of(deliveredOrder({ sellerCompletedAtUtc: '2026-07-28T12:40:00Z' })));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.canConfirmDelivery()).toBe(false);
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-fab'))).toBeNull();
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-overlay'))).toBeNull();
+
+      fixture.destroy();
+    });
+
+    it('leaves the confirmation wait when the store finishes a live delivered order', async () => {
+      const tracking = TestBed.inject(CustomerOrderTrackingService);
+      await tracking.start();
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+
+      getOrderMock.mockReturnValue(of(deliveredOrder()));
+      emitOrderStatus(listeners, OrderStatus.Delivered);
+      await tick();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.deliveredCelebrationOpen()).toBe(true);
+
+      getOrderMock.mockReturnValue(of(deliveredOrder({ sellerCompletedAtUtc: '2026-07-28T12:40:00Z' })));
+      emitOrderStatus(listeners, OrderStatus.Delivered, '2026-07-28T12:40:00Z');
+      await tick();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.deliveredCelebrationOpen()).toBe(false);
+      expect(fixture.componentInstance.confirmAskOpen()).toBe(false);
+      expect(toastMock['showInfo']).toHaveBeenCalledWith('O pedido foi finalizado pela loja.');
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/', 'loja']);
+
+      fixture.destroy();
+    });
+
+    it('does not leave the screen when an already finished order is opened from the history', async () => {
+      const tracking = TestBed.inject(CustomerOrderTrackingService);
+      await tracking.start();
+
+      getOrderMock.mockReturnValue(of(deliveredOrder({ sellerCompletedAtUtc: '2026-07-28T12:40:00Z' })));
+
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      await tick();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.order()?.sellerCompletedAtUtc).toBe('2026-07-28T12:40:00Z');
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+      expect(toastMock['showInfo']).not.toHaveBeenCalled();
+      expect(fixture.debugElement.query(By.css('.confirm-delivery-fab'))).toBeNull();
+      expect(fixture.debugElement.query(By.css('.delivered-celebration-overlay'))).toBeNull();
+
+      fixture.destroy();
+    });
   });
 
   it('reacts to orderId changes via paramMap and selects the new order without recreating', async () => {

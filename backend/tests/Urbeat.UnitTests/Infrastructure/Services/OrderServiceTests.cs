@@ -686,8 +686,11 @@ public sealed class OrderServiceTests : IDisposable
         _db.Orders.Add(order);
         await _db.SaveChangesAsync();
 
-        var first = await _sut.ConfirmDeliveryAsync(customerUserId, order.Id, "127.0.0.1");
-        var second = await _sut.ConfirmDeliveryAsync(customerUserId, order.Id, "127.0.0.1");
+        // The real OutboxWriter keeps the enqueue visible in the test database.
+        var sut = CreateService(_db);
+
+        var first = await sut.ConfirmDeliveryAsync(customerUserId, order.Id, "127.0.0.1");
+        var second = await sut.ConfirmDeliveryAsync(customerUserId, order.Id, "127.0.0.1");
 
         first.Order.Should().NotBeNull();
         first.Order!.DeliveryConfirmedAtUtc.Should().NotBeNull();
@@ -695,6 +698,46 @@ public sealed class OrderServiceTests : IDisposable
         second.Order.Should().NotBeNull();
         second.Order!.DeliveryConfirmedAtUtc.Should().Be(first.Order.DeliveryConfirmedAtUtc);
         (await _db.AuditLogs.CountAsync()).Should().Be(1);
+
+        // The confirmation must reach the seller board live so the card leaves the delivery
+        // column. It travels as a status event with no transition, emitted exactly once.
+        var message = _db.OutboxMessages.Single(x => x.Type == OutboxEventTypes.OrderStatusChanged);
+        message.AggregateId.Should().Be(order.Id);
+        var payload = JsonSerializer.Deserialize<OrderStatusChangedEvent>(message.Payload, JsonOptions);
+        payload!.Source.Should().Be("Customer");
+        payload.PreviousStatus.Should().Be(OrderStatus.Delivered);
+        payload.NewStatus.Should().Be(OrderStatus.Delivered);
+        payload.SellerUserId.Should().Be(sellerUserId);
+        payload.CustomerUserId.Should().Be(customerUserId);
+        payload.ChangedAtUtc.Should().Be(first.Order.DeliveryConfirmedAtUtc!.Value);
+        payload.Sequence.Should().Be(order.StatusVersion);
+    }
+
+    [Fact]
+    public async Task ConfirmDeliveryAsync_ShouldNotEnqueue_WhenStateIsInvalid()
+    {
+        var customerUserId = Guid.NewGuid();
+        var sellerUserId = Guid.NewGuid();
+        var store = new Store { OwnerUserId = sellerUserId, Name = "Loja Teste", Slug = "loja-teste", PhoneNumber = "11999999999" };
+        var order = new Order
+        {
+            Code = "123",
+            CustomerUserId = customerUserId,
+            StoreId = store.Id,
+            FulfillmentType = FulfillmentType.Delivery,
+            Status = OrderStatus.OnDelivery,
+            Total = 42.5m
+        };
+        _db.Stores.Add(store);
+        _db.Orders.Add(order);
+        await _db.SaveChangesAsync();
+
+        var sut = CreateService(_db);
+
+        var result = await sut.ConfirmDeliveryAsync(customerUserId, order.Id, null);
+
+        result.InvalidState.Should().BeTrue();
+        _db.OutboxMessages.Should().BeEmpty();
     }
 
     [Fact]
@@ -1305,8 +1348,10 @@ public sealed class OrderServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CompleteForSellerBoardAsync_ShouldNotComplete_Delivery_WithoutDeliveryConfirmedAtUtc()
+    public async Task CompleteForSellerBoardAsync_ShouldComplete_Delivery_WithoutCustomerConfirmation()
     {
+        // The seller owns the day board: an order the customer never confirmed must still be
+        // closeable so the card does not wait forever on the delivery column.
         var sellerUserId = Guid.NewGuid();
         var customerUserId = Guid.NewGuid();
         var store = new Store { OwnerUserId = sellerUserId, Name = "Loja Teste", Slug = "loja-teste", PhoneNumber = "11999999999" };
@@ -1317,17 +1362,34 @@ public sealed class OrderServiceTests : IDisposable
             StoreId = store.Id,
             FulfillmentType = FulfillmentType.Delivery,
             Status = OrderStatus.Delivered,
+            StatusVersion = 4,
             Total = 42.5m
         };
         _db.Stores.Add(store);
         _db.Orders.Add(order);
         await _db.SaveChangesAsync();
 
-        var result = await _sut.CompleteForSellerBoardAsync(sellerUserId, order.Id, "127.0.0.1");
+        var sut = CreateService(_db);
 
-        result.InvalidState.Should().BeTrue();
-        result.Order.Should().BeNull();
-        (await _db.Orders.SingleAsync()).SellerCompletedAtUtc.Should().BeNull();
+        var result = await sut.CompleteForSellerBoardAsync(sellerUserId, order.Id, "127.0.0.1");
+
+        result.InvalidState.Should().BeFalse();
+        result.Order.Should().NotBeNull();
+        result.Order!.SellerCompletedAtUtc.Should().NotBeNull();
+        result.Order.DeliveryConfirmedAtUtc.Should().BeNull();
+        (await _db.Orders.SingleAsync()).SellerCompletedAtUtc.Should().NotBeNull();
+
+        // The storefront must leave the "waiting for confirmation" state, so the completion
+        // travels to the customer hub as a status event without a transition.
+        var message = _db.OutboxMessages.Single(x => x.Type == OutboxEventTypes.OrderStatusChanged);
+        var payload = JsonSerializer.Deserialize<OrderStatusChangedEvent>(message.Payload, JsonOptions);
+        payload!.Source.Should().Be("Seller");
+        payload.PreviousStatus.Should().Be(OrderStatus.Delivered);
+        payload.NewStatus.Should().Be(OrderStatus.Delivered);
+        payload.SellerUserId.Should().Be(sellerUserId);
+        payload.CustomerUserId.Should().Be(customerUserId);
+        payload.ChangedAtUtc.Should().Be(result.Order.SellerCompletedAtUtc!.Value);
+        payload.Sequence.Should().Be(4);
     }
 
     [Fact]

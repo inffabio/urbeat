@@ -1468,7 +1468,7 @@ public sealed class DeliveryDriverFlowTests : IClassFixture<TestWebApplicationFa
     }
 
     [Fact]
-    public async Task SellerDelivered_ShouldNotAllowCustomerConfirmationToBypassHandoverAndPin()
+    public async Task SellerDelivered_ShouldLetTheCustomerConfirmWithoutThePin()
     {
         var (sellerClient, storeId) = await CreateStoreAsync("BYPASS");
         var driver = await CreateSimpleDriverAsync(
@@ -1486,14 +1486,6 @@ public sealed class DeliveryDriverFlowTests : IClassFixture<TestWebApplicationFa
             $"/api/orders/{order.OrderId}");
         detailsBeforeDelivered!.DeliveryPin.Should().MatchRegex(@"^\d{4}$");
 
-        var share = await sellerClient.PostAsync(
-            $"/api/orders/store/{order.OrderId}/delivery-link",
-            null);
-        share.StatusCode.Should().Be(HttpStatusCode.OK, await share.Content.ReadAsStringAsync());
-        var token = ExtractRouteToken(
-            (await share.Content.ReadFromJsonAsync<ShareIndividualDeliveryResultDto>())!.ShareUrl!);
-
-        // A seller can mark the order Delivered, but that must not finish the delivery.
         var sellerDelivered = await sellerClient.PatchAsJsonAsync(
             $"/api/orders/{order.OrderId}/status",
             new UpdateOrderStatusRequestDto { NewStatus = OrderStatus.Delivered });
@@ -1502,41 +1494,63 @@ public sealed class DeliveryDriverFlowTests : IClassFixture<TestWebApplicationFa
         var detailsAfterSellerDelivered = await order.CustomerClient.GetFromJsonAsync<OrderDetailsResponseDto>(
             $"/api/orders/{order.OrderId}");
         detailsAfterSellerDelivered!.DeliveryPin.Should().Be(detailsBeforeDelivered.DeliveryPin,
-            "the customer still needs the PIN after a seller-marked delivery while confirmation is pending");
+            "the PIN is still visible while the delivery is pending confirmation");
 
-        var customerBypass = await order.CustomerClient.PostAsync(
+        // The motoboy app is gone: the customer is the one who confirms the delivery from the
+        // storefront, and the PIN-only handover is no longer a gate in front of that action.
+        var confirmation = await order.CustomerClient.PostAsync(
             $"/api/orders/{order.OrderId}/delivery-confirmation",
             null);
-        customerBypass.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        (await customerBypass.Content.ReadAsStringAsync()).Should().Contain("PIN");
-
-        var completeBeforePin = await sellerClient.PostAsync($"/api/orders/{order.OrderId}/complete", null);
-        completeBeforePin.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        confirmation.StatusCode.Should().Be(HttpStatusCode.OK, await confirmation.Content.ReadAsStringAsync());
+        var confirmed = await confirmation.Content.ReadFromJsonAsync<OrderDetailsResponseDto>();
+        confirmed!.DeliveryConfirmedAtUtc.Should().NotBeNull();
+        confirmed.DeliveryPin.Should().BeNull("the PIN is hidden once the delivery is confirmed");
 
         using (var scope = _factory.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
             var stored = await db.Orders.AsNoTracking().SingleAsync(x => x.Id == order.OrderId);
-            stored.DeliveryConfirmedAtUtc.Should().BeNull();
-            stored.DeliveryPinConfirmedAtUtc.Should().BeNull();
+            stored.DeliveryPinConfirmedAtUtc.Should().BeNull(
+                "confirming from the storefront never goes through the motoboy PIN");
         }
 
-        var publicClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
-        var pin = await publicClient.PostAsJsonAsync(
-            $"/api/public/deliveries/{token}/deliver",
-            new ConfirmDeliveryPinRequestDto
-            {
-                Pin = detailsBeforeDelivered.DeliveryPin!,
-                HandoverConfirmed = true
-            });
-        pin.StatusCode.Should().Be(HttpStatusCode.OK, await pin.Content.ReadAsStringAsync());
+        var completeAfterConfirmation = await sellerClient.PostAsync($"/api/orders/{order.OrderId}/complete", null);
+        completeAfterConfirmation.StatusCode.Should().Be(
+            HttpStatusCode.OK, await completeAfterConfirmation.Content.ReadAsStringAsync());
+    }
 
-        var detailsAfterPin = await order.CustomerClient.GetFromJsonAsync<OrderDetailsResponseDto>(
-            $"/api/orders/{order.OrderId}");
-        detailsAfterPin!.DeliveryPin.Should().BeNull("the PIN is hidden once the delivery is confirmed");
+    [Fact]
+    public async Task SellerDelivered_ShouldLetTheSellerCompleteWhileConfirmationIsPending()
+    {
+        var (sellerClient, storeId) = await CreateStoreAsync("SELLERFINISH");
+        var driver = await CreateSimpleDriverAsync(
+            sellerClient, "Entregador Finish", "11999990002", null, isActive: true);
 
-        var completeAfterPin = await sellerClient.PostAsync($"/api/orders/{order.OrderId}/complete", null);
-        completeAfterPin.StatusCode.Should().Be(HttpStatusCode.OK, await completeAfterPin.Content.ReadAsStringAsync());
+        var order = await CreateNewContractDeliveryOrderAsync(sellerClient, storeId);
+        var assign = await sellerClient.PutAsJsonAsync(
+            $"/api/orders/store/{order.OrderId}/delivery-driver",
+            new AssignDeliveryDriverRequestDto { DeliveryDriverId = driver.Id });
+        assign.StatusCode.Should().Be(HttpStatusCode.OK, await assign.Content.ReadAsStringAsync());
+
+        await StartDeliveryAsync(sellerClient, order.OrderId, driver.Id);
+
+        var sellerDelivered = await sellerClient.PatchAsJsonAsync(
+            $"/api/orders/{order.OrderId}/status",
+            new UpdateOrderStatusRequestDto { NewStatus = OrderStatus.Delivered });
+        sellerDelivered.StatusCode.Should().Be(HttpStatusCode.OK, await sellerDelivered.Content.ReadAsStringAsync());
+
+        // The customer never confirmed. The seller owns the day board and must be able to close
+        // the card so it does not wait forever on the delivery column.
+        var completeResponse = await sellerClient.PostAsync($"/api/orders/{order.OrderId}/complete", null);
+        completeResponse.StatusCode.Should().Be(HttpStatusCode.OK, await completeResponse.Content.ReadAsStringAsync());
+        var completed = await completeResponse.Content.ReadFromJsonAsync<OrderDetailsResponseDto>();
+        completed!.SellerCompletedAtUtc.Should().NotBeNull();
+        completed.DeliveryConfirmedAtUtc.Should().BeNull("only the customer can confirm the delivery");
+
+        var completeAgain = await sellerClient.PostAsync($"/api/orders/{order.OrderId}/complete", null);
+        completeAgain.StatusCode.Should().Be(HttpStatusCode.OK, await completeAgain.Content.ReadAsStringAsync());
+        var completedAgain = await completeAgain.Content.ReadFromJsonAsync<OrderDetailsResponseDto>();
+        completedAgain!.SellerCompletedAtUtc.Should().Be(completed.SellerCompletedAtUtc);
     }
 
     private async Task<(Guid OrderId, HttpClient CustomerClient)> CreateNewContractDeliveryOrderAsync(

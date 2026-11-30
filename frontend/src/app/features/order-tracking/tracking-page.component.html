@@ -221,23 +221,6 @@
         </div>
       </div>
 
-      @if (showDeliveryPin() && o.deliveryPin; as pin) {
-        <div class="card delivery-pin-card">
-          <h2>PIN de entrega</h2>
-          @if (o.status === OrderStatus.Delivered) {
-            <p>Informe este código ao motoboy para confirmar o recebimento. Ele é formado pelos últimos 4 dígitos do seu celular.</p>
-          } @else {
-            <p>Informe este código ao motoboy no momento da entrega. Ele é formado pelos últimos 4 dígitos do seu celular.</p>
-          }
-          <strong class="delivery-pin" aria-label="PIN de entrega">{{ pin }}</strong>
-          @if (o.status === OrderStatus.Delivered) {
-            <small>Use este código apenas para confirmar o recebimento.</small>
-          } @else {
-            <small>Não compartilhe o PIN antes de receber o pedido.</small>
-          }
-        </div>
-      }
-
       <button type="button" class="card help-card" (click)="openHelp()">
         <div>
           <h3>Precisa de ajuda?</h3>
@@ -249,9 +232,12 @@
 
     @if (canConfirmDelivery()) {
       <button
+        #confirmFab
         type="button"
         class="confirm-delivery-fab"
-        (click)="confirmDelivery()"
+        (click)="requestConfirmDelivery('fab')"
+        aria-haspopup="dialog"
+        [attr.aria-expanded]="confirmAskOpen() ? 'true' : null"
         [disabled]="confirmLoading()"
         [attr.aria-busy]="confirmLoading() ? 'true' : null"
       >
@@ -269,15 +255,75 @@
         aria-modal="true"
         aria-labelledby="delivered-celebration-title"
         aria-describedby="delivered-celebration-description"
+        [attr.aria-hidden]="confirmAskOpen() ? 'true' : null"
+        [attr.inert]="confirmAskOpen() ? '' : null"
       >
         <span class="celebration-icon" aria-hidden="true">
           <ion-icon name="checkmark-circle"></ion-icon>
         </span>
         <h2 id="delivered-celebration-title">Bom apetite!</h2>
         <p id="delivered-celebration-description">Obrigado pelo pedido. Quando quiser, volte ao cardápio.</p>
+        @if (canConfirmDelivery()) {
+          <button
+            #celebrationConfirmAction
+            type="button"
+            class="celebration-confirm-action"
+            (click)="requestConfirmDelivery('celebration')"
+            aria-haspopup="dialog"
+            [attr.aria-expanded]="confirmAskOpen() ? 'true' : null"
+          >
+            <ion-icon name="checkmark-circle-outline" aria-hidden="true"></ion-icon>
+            Confirmar entrega
+          </button>
+        }
         <button #celebrationAction type="button" class="celebration-action" (click)="finishDeliveredOrder()">
           Voltar ao cardápio
         </button>
+      </section>
+    </div>
+  }
+
+  @if (confirmAskOpen()) {
+    <div class="confirm-delivery-overlay" role="presentation" (click)="dismissConfirmDelivery()">
+      <section
+        class="confirm-delivery-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-delivery-title"
+        aria-describedby="confirm-delivery-description"
+        (click)="$event.stopPropagation()"
+        (keydown.escape)="dismissConfirmDelivery()"
+      >
+        <span class="confirm-delivery-icon" aria-hidden="true">
+          <ion-icon name="bag-check-outline"></ion-icon>
+        </span>
+        <h2 id="confirm-delivery-title">Tem certeza?</h2>
+        <p id="confirm-delivery-description">
+          Confirme somente se já recebeu o pedido. Esta ação não pode ser desfeita.
+        </p>
+        @if (confirmError(); as error) {
+          <p class="confirm-delivery-error" role="alert">{{ error }}</p>
+        }
+        <div class="confirm-delivery-actions">
+          <button
+            #confirmAskCancel
+            type="button"
+            class="confirm-delivery-cancel"
+            (click)="dismissConfirmDelivery()"
+            [disabled]="confirmLoading()"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            class="confirm-delivery-approve"
+            (click)="confirmDelivery()"
+            [disabled]="confirmLoading()"
+            [attr.aria-busy]="confirmLoading() ? 'true' : null"
+          >
+            {{ confirmLoading() ? 'Confirmando...' : 'Sim, confirmar' }}
+          </button>
+        </div>
       </section>
     </div>
   }

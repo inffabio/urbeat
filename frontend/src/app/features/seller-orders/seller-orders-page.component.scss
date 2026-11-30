@@ -403,6 +403,11 @@
     background: #fdecec;
     color: #b3261e;
   }
+
+  &.is-awaiting-confirmation {
+    background: var(--orders-purple-tint);
+    color: var(--orders-purple-ink);
+  }
 }
 
 .card-meta {
