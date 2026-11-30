@@ -69,7 +69,7 @@ O `docker/` é o stack de deploy na OCI Oracle (nginx em `80/443`, WebApi `5000:
 - Observabilidade: Serilog, Prometheus (`/metrics`), health checks `/health` (container), `/health/live` (sem dependências) e `/health/ready`, Swagger e dashboard Hangfire em `/hangfire` com Basic Auth.
 - Integrações: Mercado Pago (pagamentos), Asaas (assinaturas/webhook), WhatsApp Cloud API, e-mail SMTP (ou `LogOnly`), Cloudinary, OSRM (rotas, chamado pelo frontend) e SMS Infobip (provider `Fake` por padrão).
 - O backend é autoritativo para validação, preços, descontos, taxas e totais do checkout, além de transições de pagamento/pedido/loja. `PublishStoreAsync` exige `CanPublish`; loja com assinatura bloqueada não abre; checkout exige `IsOpen` e `!IsSubscriptionBlocked`.
-- Persistir timestamps em UTC; os helpers de São Paulo existem apenas para exibição e limites de calendário.
+- Fuso oficial do negócio: **America/Sao_Paulo (UTC-3)**. Todo horário exibido ao usuário e todo limite de dia/semana/mês é São Paulo. Persistir timestamps em UTC e converter pelos helpers de `SaoPauloCalendar`/`TimeZoneInfo` — nunca codificar um deslocamento fixo de `-3h` em contas ou comparações.
 
 ### Frontend (`frontend/`)
 

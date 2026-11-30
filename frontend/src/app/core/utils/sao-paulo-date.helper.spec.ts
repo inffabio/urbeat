@@ -64,6 +64,39 @@ describe('sao-paulo-date.helper', () => {
     expect(saoPauloTodayEndExclusive(new Date('invalid'))).toBe('');
   });
 
+  it('uses the zone offset of the day instead of a fixed -3h — São Paulo had DST until 2019', () => {
+    // 15/12/2018 was inside daylight saving time: local midnight is 02:00 UTC, not 03:00.
+    expect(saoPauloPeriodRange('today', new Date('2018-12-15T12:00:00.000Z')))
+      .toEqual({ startDateUtc: '2018-12-15T02:00:00.000Z', endDateUtc: '2018-12-15T12:00:00.000Z' });
+    expect(saoPauloTodayEndExclusive(new Date('2018-12-15T12:00:00.000Z')))
+      .toBe('2018-12-16T02:00:00.000Z');
+    // One day earlier, the same instants would be off by an hour under a fixed offset.
+    expect(saoPauloTodayEndExclusive(new Date('2018-12-14T12:00:00.000Z')))
+      .toBe('2018-12-15T02:00:00.000Z');
+  });
+
+  it('starts the day at the first instant that exists when midnight is skipped', () => {
+    // Daylight saving time began at 00:00 on 04/11/2018, so that day began at 01:00 local (03:00 UTC).
+    expect(saoPauloPeriodRange('today', new Date('2018-11-04T12:00:00.000Z')).startDateUtc)
+      .toBe('2018-11-04T03:00:00.000Z');
+  });
+
+  it('takes the earliest instant when the clock falls back through midnight', () => {
+    // DST ended at 00:00 on 17/02/2019: local time ran 23:59:59 (-2) → 23:00:00 (-3), so the
+    // repeated hour belongs to 16/02 and that day has 25 hours. 17/02 still starts at 03:00 UTC.
+    expect(saoPauloTodayEndExclusive(new Date('2019-02-16T12:00:00.000Z')))
+      .toBe('2019-02-17T03:00:00.000Z');
+    expect(saoPauloPeriodRange('today', new Date('2019-02-17T12:00:00.000Z')).startDateUtc)
+      .toBe('2019-02-17T03:00:00.000Z');
+  });
+
+  it('walks back whole local days for the week and month ranges', () => {
+    expect(saoPauloPeriodRange('week', new Date('2026-07-29T12:00:00.000Z')).startDateUtc)
+      .toBe('2026-07-23T03:00:00.000Z');
+    expect(saoPauloPeriodRange('month', new Date('2026-07-29T12:00:00.000Z')).startDateUtc)
+      .toBe('2026-06-30T03:00:00.000Z');
+  });
+
   it('formats a civil ISO date without shifting the day', () => {
     expect(formatSaoPauloIsoDate('2026-10-29')).toBe('29/10/2026');
     expect(formatSaoPauloIsoDate('invalid')).toBe('');

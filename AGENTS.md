@@ -31,7 +31,7 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 - Never use `dotnet ef database update` against a deployment database; startup applies committed migrations. Seeder changes must work with existing rows.
 - `PublishStoreAsync` requires `CanPublish`; publishing does not gate opening or checkout. Opening is blocked for subscription-blocked stores, and checkout requires `IsOpen` and `!IsSubscriptionBlocked`. Recompute prices, discounts, fees, and totals server-side.
 - Preserve the neighborhood snapshot contract in `backend/scripts/import/neighborhood_snapshot.py`: empty Latitude/Longitude pairs mean pending neighborhoods; one-sided or invalid pairs are rejected; restore uses `COALESCE`, so existing coordinates are kept and empty fields stay empty.
-- Store timestamps in UTC; use existing São Paulo helpers only for display and calendar boundaries.
+- Business timezone is always America/Sao_Paulo (UTC-3): every user-facing time and every calendar boundary is São Paulo. Store timestamps in UTC and convert through the existing São Paulo helpers (`SaoPauloCalendar`, `TimeZoneInfo`) — never hard-code a `-3h` offset in arithmetic or comparisons.
 
 ## Frontend rules
 

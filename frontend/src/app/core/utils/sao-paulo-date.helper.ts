@@ -2,6 +2,15 @@ export type DashboardPeriod = 'all' | 'today' | 'week' | 'month';
 
 const SAO_PAULO_TIME_ZONE = 'America/Sao_Paulo';
 
+// Built once: resolving a day boundary formats ~17 instants, and constructing an
+// Intl.DateTimeFormat each time is by far the expensive part of it.
+const SAO_PAULO_DAY_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SAO_PAULO_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export function formatSaoPauloTime(value: string | Date): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
@@ -32,27 +41,20 @@ export function saoPauloPeriodRange(period: DashboardPeriod, now = new Date()): 
   if (period === 'all') return {};
   if (Number.isNaN(now.getTime())) return {};
 
-  const today = saoPauloDateParts(now);
-  const start = new Date(Date.UTC(today.year, today.month - 1, today.day, 3, 0, 0, 0));
-  if (period === 'week') start.setUTCDate(start.getUTCDate() - 6);
-  if (period === 'month') start.setUTCDate(start.getUTCDate() - 29);
+  const daysBack = period === 'week' ? 6 : period === 'month' ? 29 : 0;
+  const startDay = shiftSaoPauloDay(saoPauloDateParts(now), -daysBack);
 
-  return { startDateUtc: start.toISOString(), endDateUtc: now.toISOString() };
+  return {
+    startDateUtc: saoPauloDayStartUtc(startDay.year, startDay.month, startDay.day).toISOString(),
+    endDateUtc: now.toISOString(),
+  };
 }
 
 function saoPauloDateParts(value: Date): { year: number; month: number; day: number } {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: SAO_PAULO_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(value);
+  const parts = SAO_PAULO_DAY_FORMAT.formatToParts(value);
+  const read = (type: string): number => Number(parts.find((part) => part.type === type)?.value);
 
-  return {
-    year: Number(parts.find((part) => part.type === 'year')?.value),
-    month: Number(parts.find((part) => part.type === 'month')?.value),
-    day: Number(parts.find((part) => part.type === 'day')?.value),
-  };
+  return { year: read('year'), month: read('month'), day: read('day') };
 }
 
 /** Local civil date (yyyy-MM-dd) in America/Sao_Paulo, without recalculating per request. */
@@ -71,8 +73,45 @@ export function saoPauloTodayIso(now = new Date()): string {
  */
 export function saoPauloTodayEndExclusive(now = new Date()): string {
   if (Number.isNaN(now.getTime())) return '';
-  const parts = saoPauloDateParts(now);
-  return new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1, 3, 0, 0, 0)).toISOString();
+  const nextDay = shiftSaoPauloDay(saoPauloDateParts(now), 1);
+  return saoPauloDayStartUtc(nextDay.year, nextDay.month, nextDay.day).toISOString();
+}
+
+/** Shifts a civil date by whole days without going through an instant, so DST never moves it. */
+function shiftSaoPauloDay(parts: { year: number; month: number; day: number }, days: number): { year: number; month: number; day: number } {
+  const shifted = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days));
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
+}
+
+/**
+ * First instant of a São Paulo civil day, in UTC.
+ *
+ * The offset is read from America/Sao_Paulo instead of assumed: a fixed -3h shifts every range
+ * before 2019, when the zone still had DST. Mirrors `SaoPauloCalendar.StartOfDayUtc` on the
+ * backend, whose rules fall out of "first instant whose local date is that day": a skipped
+ * midnight lands on the day's first existing instant, an ambiguous one on its earliest.
+ */
+function saoPauloDayStartUtc(year: number, month: number, day: number): Date {
+  const target = Date.UTC(year, month - 1, day);
+  let low = target - 36 * 60 * 60 * 1000;
+  let high = target + 36 * 60 * 60 * 1000;
+
+  while (low < high) {
+    const mid = low + Math.floor((high - low) / 2);
+    if (saoPauloDayKey(new Date(mid)) >= target) {
+      high = mid;
+    } else {
+      low = mid + 1;
+    }
+  }
+
+  return new Date(low);
+}
+
+/** Civil date of an instant as a UTC-encoded day number, comparable across a zone transition. */
+function saoPauloDayKey(value: Date): number {
+  const parts = saoPauloDateParts(value);
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
 }
 
 /** Formats a civil yyyy-MM-dd date as dd/MM/yyyy without timezone conversion. */
