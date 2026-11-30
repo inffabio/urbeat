@@ -47,6 +47,21 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Claims purchased orders and prints the receipt on the store's Wi-Fi printer while the app is not on screen." />
         </service>
+
+        <!-- Starts the print agent again after a reboot or after an update replaces the APK, so the
+             store keeps printing without anyone opening the app. Not exported: the senders are the
+             system and the package installer. `directBootAware` is off on purpose — before the first
+             unlock the keystore key is unreadable and the token store would erase the pairing. -->
+        <receiver
+            android:name="com.urbeat.nativeprint.PrintAgentBootReceiver"
+            android:enabled="true"
+            android:exported="false"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Permissions -->
@@ -76,4 +91,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Lets PrintAgentBootReceiver (above) start the agent after the phone restarts. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 </manifest>

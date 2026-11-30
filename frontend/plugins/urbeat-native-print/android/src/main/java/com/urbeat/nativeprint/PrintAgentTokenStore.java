@@ -127,8 +127,9 @@ public final class PrintAgentTokenStore {
     }
 
     /**
-     * Remembers where the API lives, so a service restarted by the system (START_STICKY) can poll
-     * without the WebView that started it.
+     * Remembers where the API lives, so the service can be started by PrintAgentBootReceiver at
+     * boot, or restarted by the system (START_STICKY) after a kill, and still poll without the
+     * WebView that paired it.
      */
     public void saveApiBaseUrl(String apiBaseUrl) {
         prefs().edit().putString(KEY_API_BASE_URL, apiBaseUrl).apply();

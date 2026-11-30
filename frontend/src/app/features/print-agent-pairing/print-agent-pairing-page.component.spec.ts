@@ -1,4 +1,4 @@
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { NativePrintAgentClient, NativePrintAgentStatus } from '../seller-printing/native/native-print-agent.client';
 import { PrintAgentPairingPageComponent } from './print-agent-pairing-page.component';
@@ -36,6 +36,7 @@ describe('PrintAgentPairingPageComponent', () => {
     onAgentError: jest.Mock;
   };
   let listeners: Map<string, Listener>;
+  let fixture: ComponentFixture<PrintAgentPairingPageComponent>;
 
   /** `ngOnInit` awaits the native round trip, so the test has to let those microtasks land. */
   const settle = async (): Promise<void> => {
@@ -49,7 +50,7 @@ describe('PrintAgentPairingPageComponent', () => {
       providers: [provideRouter([]), { provide: NativePrintAgentClient, useValue: client }],
     }).compileComponents();
 
-    const fixture = TestBed.createComponent(PrintAgentPairingPageComponent);
+    fixture = TestBed.createComponent(PrintAgentPairingPageComponent);
     fixture.detectChanges();
     await fixture.whenStable();
     await settle();
@@ -264,5 +265,22 @@ describe('PrintAgentPairingPageComponent', () => {
     const page = await create();
 
     expect(page.lastSeenLabel()).toMatch(/15:00/);
+  });
+
+  it('tells the seller the agent comes back after a reboot, and what to do when the phone blocks it', async () => {
+    client.status.mockResolvedValue(status({ paired: true, running: true }));
+
+    await create();
+
+    const bullets = Array.from(
+      fixture.nativeElement.querySelectorAll('.pairing-copy-card li') as NodeListOf<HTMLElement>,
+    ).map((item) => item.textContent ?? '');
+    const reboot = bullets.find((text) => text.includes('reiniciar')) ?? '';
+    const icon = bullets.find((text) => text.includes('perto da bateria')) ?? '';
+
+    expect(reboot).toContain('a impressao volta sozinha');
+    expect(reboot).toContain('sem precisar abrir o app');
+    expect(reboot).toContain('Voltar a imprimir');
+    expect(icon).toContain('permissao de notificacoes');
   });
 });

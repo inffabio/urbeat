@@ -204,13 +204,19 @@
   gap: 8px;
 }
 
-.tips-card code {
+.tips-card code,
+.android-sideload-steps code {
   padding: 2px 6px;
   border-radius: 6px;
   background: #f3efe9;
   color: var(--app-text-primary);
   font-size: 12px;
   font-weight: 800;
+}
+
+/* Menu paths do Android sao longos: quebram dentro do cartao em vez de estourar a largura. */
+.android-sideload-steps code {
+  overflow-wrap: anywhere;
 }
 
 .printer-card p {
@@ -324,6 +330,50 @@
 
 .agent-download-item small {
   font-size: 12px;
+}
+
+.android-sideload-block {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--app-border-light);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(255, 248, 240, 0.7), #fff);
+}
+
+.android-sideload-head h3 {
+  margin: 0;
+  color: var(--app-text-primary);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.android-sideload-head p {
+  margin: 6px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.55;
+}
+
+.android-sideload-steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.android-sideload-warning {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(246, 165, 0, 0.28);
+  border-radius: 14px;
+  background: rgba(255, 248, 230, 0.85);
+  color: var(--app-text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.55;
 }
 
 .agent-download-footer {

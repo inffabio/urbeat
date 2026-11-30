@@ -26,6 +26,15 @@ interface PlatformGuide {
   tone: 'neutral' | 'recommended' | 'warning';
 }
 
+interface AndroidInstallStep {
+  number: string;
+  title: string;
+  /** Sentence that precedes the highlighted path, when the step names one. */
+  detail: string;
+  /** Route or Android/Chrome menu path rendered as <code>. */
+  path?: string;
+}
+
 @Component({
   selector: 'app-seller-install-page',
   standalone: true,
@@ -114,6 +123,53 @@ export class SellerInstallPageComponent {
       href: '/downloads/urbeat-print-agent/linux/Urbeat.PrintAgent-linux-x64.tar.gz',
       description: 'Use em mini PC ou terminal Linux com impressão local automática.',
       badges: ['Linux', 'CUPS', 'Automático'],
+    },
+  ];
+  readonly androidInstallSteps: AndroidInstallStep[] = [
+    {
+      number: '01',
+      title: 'Abra esta página no celular',
+      detail:
+        'Use o Chrome no celular Android que vai ficar perto da impressora, com a conta da loja já conectada, e acesse',
+      path: '/app/instalar',
+    },
+    {
+      number: '02',
+      title: 'Baixe o APK',
+      detail:
+        'Na lista de downloads acima, toque no botão do Android e confirme o download. Se o link abrir dentro de outro app, como Instagram ou WhatsApp, escolha Abrir no Chrome.',
+    },
+    {
+      number: '03',
+      title: 'Autorize o Chrome a instalar apps desconhecidos',
+      detail:
+        'Ao abrir o arquivo, o Android mostra o aviso de segurança e leva direto às permissões do Chrome. Ative Permitir desta fonte. Se a tela não aparecer, o caminho manual, que varia por fabricante, é',
+      path: 'Configurações > Apps (em versões antigas, Apps e notificações) > Acesso especial > Instalar apps desconhecidos > Chrome',
+    },
+    {
+      number: '04',
+      title: 'Confirme no Play Protect',
+      detail:
+        'Se o Play Protect avisar que o app não é reconhecido, toque em Instalar mesmo assim, ou no botão equivalente como Instalar ou Continuar. O ícone do urbeat aparece na tela inicial quando a instalação termina.',
+    },
+    {
+      number: '05',
+      title: 'Gere o código de pareamento no painel',
+      detail:
+        'No painel da loja, abra Configurações > Impressão e, no cartão Agente Android, gere o código de 6 caracteres e toque em Estou com o celular Android em mãos. No app, a tela de pareamento fica em',
+      path: '/app/impressao/celular',
+    },
+    {
+      number: '06',
+      title: 'Autorize os avisos e o Bluetooth quando o app pedir',
+      detail:
+        'Digite o código e toque em Parear celular. O Android pode pedir para mostrar notificações: aceite, porque é a notificação fixa que mostra, na barra do topo perto da bateria, que a impressão está ativa. Se a impressora for Bluetooth, ele também pede Dispositivos por perto, que é o acesso à impressora.',
+    },
+    {
+      number: '07',
+      title: 'Deixe o celular ligado e no Wi-Fi da loja',
+      detail:
+        'Com o pareamento ativo, o celular imprime os pedidos aceitos mesmo com o painel fechado. Se o aparelho reiniciar, a impressão volta sozinha, sem precisar abrir o app: basta manter o celular ligado e no Wi-Fi da loja. Se o ícone da impressora desaparecer da barra do topo depois de reiniciar, o gerenciador de inicialização do fabricante barrou essa volta: abra o app e toque em Voltar a imprimir.',
     },
   ];
   readonly agentGuideHref = '/downloads/urbeat-print-agent/README.md';

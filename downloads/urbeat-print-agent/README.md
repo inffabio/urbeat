@@ -26,8 +26,9 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
-- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 2, versão 1.0.164),
-  assinado com `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
+- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 3, versão 1.0.165),
+  SHA-256 `ded64892421efc09cf0180df242ee9976b79b0a454f50b3371a6b64ee1cf8a08`, assinado com
+  `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
   `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
   `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave
   não há atualização in-place dos aparelhos já instalados. O APK fica fora do Git (`*.apk` no
@@ -56,6 +57,28 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
 - O pacote Windows deve ser acompanhado por script de instalação e opção de inicialização automática.
 - O pacote Linux deve conter o binário publicado, `appsettings.json` e a documentação de instalação.
 - O arquivo `POSPrinterDriverSetup58mm.exe` é servido no mesmo root de `/downloads/`.
+- **Comportamento do app Android** (a partir da versão 1.0.165):
+  - Depois de pareado, o agente sobe sozinho após um reboot ou quando o APK é atualizado por cima —
+    `PrintAgentBootReceiver` escuta `BOOT_COMPLETED` e `MY_PACKAGE_REPLACED` e inicia o mesmo
+    `PrintAgentService` (`specialUse`, que o Android 15 permite iniciar a partir de um receiver de
+    boot). Nada sobe se o aparelho não estiver pareado.
+  - O receiver **não** é direct-boot: antes do primeiro desbloqueio a chave do AndroidKeyStore não é
+    legível, e `PrintAgentTokenStore.load()` apaga a sessão que não consegue decifrar. O agente espera
+    o `BOOT_COMPLETED` normal, que só chega depois do desbloqueio.
+  - "Parar impressão" é pausa até alguém tocar em "Voltar a imprimir"; ela **não** sobrevive a um
+    reboot, de propósito, para um toque acidental na notificação não deixar a loja sem imprimir por
+    dias. O desligamento persistente é "Desconectar celular".
+  - Com a impressão ativa o Android mantém uma notificação fixa (canal `IMPORTANCE_LOW`, silenciosa)
+    que é o que põe o ícone da impressora na barra do topo, perto da bateria; tocar nele abre o app.
+    Sem `POST_NOTIFICATIONS` liberado não há ícone.
+  - **Limite de fabricante:** gerenciadores de inicialização automática (MIUI, EMUI, Samsung, etc.)
+    podem barrar o auto-start depois que o app é fechado ou o aparelho reinicia. O app não tem API
+    para se autorizar nesses sistemas; se o ícone desaparecer, abra o app e toque em "Voltar a
+    imprimir".
+  - **Ícone:** o launcher, o ícone adaptativo e a splash usam o emblema do urbeat (balão + garfo)
+    sobre fundo branco, gerados em `frontend/android/app/src/main/res/` (não são os do template do
+    Capacitor). No ícone temático do Android 13+ o sistema ignora o fundo branco e tinge a silhueta
+    do emblema com a cor do tema, a partir do canal alpha do `<monochrome>`.
 - Para publicar uma nova versão do agente, substitua os artefatos aqui e rode o passo
   `application`; não copie arquivos direto para `/opt/urbeat/downloads/`, porque o deploy
   substitui o diretório inteiro.

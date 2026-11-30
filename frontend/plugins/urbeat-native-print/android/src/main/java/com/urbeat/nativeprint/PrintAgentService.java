@@ -64,8 +64,9 @@ public class PrintAgentService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        // Started by the system after a reboot the plugin may never have loaded, so the service
-        // installs the Bluetooth context itself rather than relying on the WebView.
+        // This service outlives the WebView: the system restarts it after a process kill
+        // (START_STICKY), and PrintAgentBootReceiver starts it after a reboot, when the plugin has
+        // never loaded. So it installs the Bluetooth context itself instead of trusting the app.
         EscPosBluetoothSender.installAppContext(this);
         createNotificationChannel();
     }
@@ -440,6 +441,12 @@ public class PrintAgentService extends Service {
         if (manager != null) manager.createNotificationChannel(channel);
     }
 
+    /**
+     * The seller's only always-visible sign that printing is on: the channel's IMPORTANCE_LOW keeps
+     * this silent but still puts the printer icon next to the battery. IMMEDIATE skips the ~10 s
+     * delay Android applies to a foreground service started from the background, which is exactly
+     * the boot path, and SHOW_WHEN off keeps it looking like state instead of an event.
+     */
     private Notification buildNotification(String text) {
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         PendingIntent open = launch == null
@@ -454,12 +461,16 @@ public class PrintAgentService extends Service {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Impressao da loja ativa")
+            .setContentTitle("Impressao automatica ativa")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_urbeat_print)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .addAction(0, "Parar", stop);
 
         if (open != null) builder.setContentIntent(open);

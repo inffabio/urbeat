@@ -103,8 +103,9 @@
 
         @if (notificationsDenied()) {
           <p class="helper-copy">
-            Sem a permissao de notificacoes o aviso de impressao ativa nao aparece no celular. Voce pode liberar
-            isso nas configuracoes do Android.
+            Sem a permissao de notificacoes o aviso de impressao ativa nao aparece no celular — nem o
+            icone da impressora na barra do topo, perto da bateria. Voce pode liberar isso nas
+            configuracoes do Android.
           </p>
         }
 
@@ -136,6 +137,8 @@
           } @else {
             <li>Precisa ficar ligado, no Wi-Fi da loja e com o app instalado.</li>
           }
+          <li>Com a permissao de notificacoes liberada, o Android mostra um icone fixo da impressora na barra do topo, perto da bateria; toque nele para abrir o app.</li>
+          <li>Se o celular reiniciar, a impressao volta sozinha, sem precisar abrir o app. Se o icone nao aparecer depois de reiniciar, o gerenciador de inicializacao do fabricante pode ter barrado a volta: abra o app e toque em Voltar a imprimir.</li>
           <li>Enquanto nenhum celular estiver pareado, os pedidos esperam no servidor.</li>
         </ul>
       </aside>

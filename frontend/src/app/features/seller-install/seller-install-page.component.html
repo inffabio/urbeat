@@ -160,6 +160,32 @@
       }
     </div>
 
+    <section class="android-sideload-block" aria-labelledby="android-sideload-title">
+      <div class="android-sideload-head">
+        <h3 id="android-sideload-title">Como instalar o app Android sem a Play Store</h3>
+        <p>O APK é instalado direto no celular da loja, pelo Chrome. Siga os passos na ordem, com o celular em mãos.</p>
+      </div>
+      <ol class="android-sideload-steps" role="list">
+        @for (step of androidInstallSteps; track step.number) {
+          <li class="install-step-item">
+            <div class="install-step-number" aria-hidden="true">{{ step.number }}</div>
+            <div class="install-step-copy">
+              <div class="install-step-head">
+                <strong>{{ step.title }}</strong>
+              </div>
+              <p>
+                {{ step.detail }}
+                @if (step.path) {
+                  <code>{{ step.path }}</code>
+                }
+              </p>
+            </div>
+          </li>
+        }
+      </ol>
+      <p class="android-sideload-warning">O app não se atualiza sozinho: quando sair uma versão nova, baixe o APK de novo nesta página e instale por cima, com o mesmo celular e a mesma assinatura.</p>
+    </section>
+
     <div class="agent-download-footer">
       <a class="seller-dark-button" [href]="agentGuideHref" target="_blank" rel="noopener noreferrer">Guia de instalação do agent</a>
       <a class="seller-secondary-link" routerLink="/app/configuracoes/impressao">Ir para configuração de impressão</a>
