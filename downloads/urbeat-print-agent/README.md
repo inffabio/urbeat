@@ -26,6 +26,11 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   repositório nem é gerado pelo deploy. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura.
+- **APK publicado em 2026-11-30 é de debug** (assinado pela debug keystore, `com.urbeat.app`, versão
+  1.0.163) para teste em aparelho de loja. Ele não atualiza uma instalação release e a Play/atualização
+  oficial exige o build release com `keystore.properties`. Gerado com JDK 21: o AGP 8.13 falha no
+  `jlink` do Java 26. O APK fica fora do Git (`*.apk` no `.gitignore`), mas é empacotado pelo passo
+  `application` do deploy por já estar em `downloads/`.
 - O MSI Windows é self-contained, instala o agente como serviço de inicialização automática e não
   exige runtime .NET separado.
 - O ZIP Windows permanece como fallback framework-dependent e contém o executável, configuração e
