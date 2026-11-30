@@ -9,10 +9,12 @@ namespace Urbeat.Infrastructure.Outbox.Handlers;
 /// Best-effort print delivery for a newly created order.
 ///
 /// Printing is driven by the <see cref="OrderPrintJob"/> rows written when the seller accepts the
-/// order; the Android print agent (<c>frontend/plugins/urbeat-native-print</c>) or the seller
-/// dashboard claims them via <c>POST /api/print-agent/jobs/next</c>. This handler delivers nothing
-/// itself: it logs the skip at warning level and reports success so the durable outbox message is
-/// processed (marked complete) instead of becoming Failed and blocking the order/event pipeline.
+/// order: ServerAgent rows are claimed by the paired Android print agent
+/// (<c>frontend/plugins/urbeat-native-print</c>) through <c>POST /api/print-agent/jobs/next</c>,
+/// Browser rows are listed to the seller dashboard through
+/// <c>GET /api/seller/printing/jobs</c>. This handler delivers nothing itself: it logs the skip at
+/// warning level and reports success so the durable outbox message is processed (marked complete)
+/// instead of becoming Failed and blocking the order/event pipeline.
 /// </summary>
 public sealed class PrintHandler : IOutboxEventHandler
 {

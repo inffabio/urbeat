@@ -156,7 +156,7 @@ export class SellerInstallPageComponent {
       number: '05',
       title: 'Gere o código de pareamento no painel',
       detail:
-        'No painel da loja, abra Configurações > Impressão e, no cartão Agente Android, gere o código de 6 caracteres e toque em Estou com o celular Android em mãos. No app, a tela de pareamento fica em',
+        'No painel da loja, abra Configurações > Impressão e, no cartão Agente Android, gere o código de 6 caracteres e toque em Estou com o celular Android em maos. No app, a tela de pareamento fica em',
       path: '/app/impressao/celular',
     },
     {
