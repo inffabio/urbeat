@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cream-palette",
+        "value": "*",
+        "files": [
+          "frontend/android/app/src/main/assets/public/index.html"
+        ],
+        "createdAt": "2026-11-30T17:29:36.945Z",
+        "reason": "Agent: cream #ede9e3 is the documented --app-bg brand token (DESIGN.md section 2.1, bordeaux+cream product direction); file is a gitignored Capacitor build artifact regenerated from frontend/src"
+      }
+    ]
+  }
+}
