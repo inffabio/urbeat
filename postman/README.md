@@ -291,6 +291,13 @@ Notas de captura:
 - `GET /api/seller/printing/agent/status` mostra `paired` e `isOnline`; o
   aparelho conta como online enquanto pairou, buscou job ou enviou
   `POST /api/print-agent/heartbeat` nos últimos 2 minutos.
+- Quando o aparelho fica 10 minutos sem contato e a loja usa `autoPrint` com
+  `deliveryMode = server-agent`, o job recorrente `print-agent-offline-watch`
+  (a cada 5 min, fila `business`) grava uma notificação de vendedor `type: 11`
+  (`PrintAgentOffline`, título `Impressão automática parou`, `orderId` zerado) em
+  `GET /api/seller/notifications` e a publica no hub. É uma por queda: quando o
+  aparelho volta a responder, a próxima queda gera outra. O indicador `isOnline`
+  acima continua usando 2 minutos e não dispara notificação.
 - `GET /api/seller/printing/agent/jobs` lista os jobs do canal `server-agent` que
   o aparelho reportou como `failed` ou `ambiguous`, do mais recente para o mais
   antigo (no máximo 50). O aparelho não os repete sozinho; a decisão de reimprimir

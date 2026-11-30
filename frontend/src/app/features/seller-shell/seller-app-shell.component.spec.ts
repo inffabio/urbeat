@@ -259,6 +259,65 @@ describe('SellerAppShellComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Regularizar mensalidade');
   });
 
+  describe('printer offline banner', () => {
+    const warning = 'Impressão automática ligada, mas o celular da impressão está fora. Os pedidos não estão saindo no papel.';
+
+    it('renders the facade printer warning above the routed screen', () => {
+      facadeMock.printerWarning.mockReturnValue(warning);
+      fixture.detectChanges();
+
+      const banner = fixture.nativeElement.querySelector('.printer-offline-banner') as HTMLElement | null;
+      expect(banner).not.toBeNull();
+      expect(banner!.getAttribute('role')).toBe('alert');
+      expect(banner!.textContent).toContain('Pedidos saindo sem papel');
+      expect(banner!.textContent).toContain(warning);
+
+      const link = banner!.querySelector('a') as HTMLAnchorElement;
+      expect(link.getAttribute('href')).toBe('/app/configuracoes/impressao');
+      expect(link.textContent).toContain('Verificar impressão');
+    });
+
+    it('keeps the correction link at a 44px touch target', () => {
+      const source = readFileSync(resolve(__dirname, './seller-app-shell.component.scss'), 'utf8');
+
+      expect(source).toContain('.printer-offline-banner a');
+      expect(source).toMatch(/\.printer-offline-banner a\s*\{[^}]*min-height: 44px/);
+    });
+
+    it('renders nothing while the facade reports no warning', () => {
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector('.printer-offline-banner')).toBeNull();
+    });
+
+    it('stays visible in the detached orders window, where the operator spends the day', async () => {
+      facadeMock.printerWarning.mockReturnValue(warning);
+      const router = TestBed.inject(Router);
+      await router.navigateByUrl('/app/pedidos-separados');
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector('.printer-offline-banner')).not.toBeNull();
+    });
+
+    it('never shows the seller warning in delegated administrator mode', () => {
+      adminSessionMock.session.mockReturnValue({
+        token: 'opaque-token',
+        contextId: 'context-1',
+        storeId: 'store-1',
+        storeName: 'Loja Teste',
+        storeSlug: 'loja-teste',
+        adminUserId: 'admin-1',
+        expiresAtUtc: '2026-11-16T12:30:00Z',
+        returnUrl: '/admin/lojas?page=2',
+      });
+      adminSessionMock.isAdminMode.mockReturnValue(true);
+      facadeMock.printerWarning.mockReturnValue(warning);
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelector('.printer-offline-banner')).toBeNull();
+    });
+  });
+
   it('renders a scrollable sidebar-nav in both desktop and mobile sidebars, separate from seller-main', () => {
     fixture.detectChanges();
 

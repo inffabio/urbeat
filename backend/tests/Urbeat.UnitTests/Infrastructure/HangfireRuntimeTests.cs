@@ -201,7 +201,8 @@ public sealed class HangfireRuntimeTests
         manager.Registrations.Select(registration => registration.Id).Should().BeEquivalentTo(
             HangfireRecurringJobs.OperationalHeartbeatJobId,
             HangfireRecurringJobs.SellerSubscriptionNotificationJobId,
-            HangfireRecurringJobs.RolePromotionEmailRecoveryJobId);
+            HangfireRecurringJobs.RolePromotionEmailRecoveryJobId,
+            HangfireRecurringJobs.PrintAgentOfflineWatchJobId);
 #pragma warning disable CS0618 // Hangfire 1.8 stores the recurring queue on RecurringJobOptions.
         manager.Registrations
             .All(registration => registration.Options is not null

@@ -257,6 +257,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IIndividualDeliveryLinkService, IndividualDeliveryLinkService>();
         services.AddScoped<IOrderPrintingService, OrderPrintingService>();
         services.AddScoped<IPrintAgentService, PrintAgentService>();
+        services.AddScoped<IPrintAgentWatchService, PrintAgentWatchService>();
         services.AddScoped<IPaymentService, PaymentService>();
         services.AddScoped<IPaymentWebhookService, PaymentWebhookService>();
         services.AddScoped<ISubscriptionWebhookService, SubscriptionWebhookService>();
@@ -445,6 +446,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<SendAdminAccountEmailJob>();
         services.AddScoped<SendAdminEmailChangedNoticeJob>();
         services.AddScoped<RolePromotionEmailRecoveryJob>();
+        services.AddScoped<PrintAgentOfflineWatchJob>();
         services.AddScoped<ImportAllCitiesNeighborhoodsJob>();
         services.AddScoped<ImportStoreNeighborhoodsJob>();
         services.AddScoped<ImportUfNeighborhoodsJob>();

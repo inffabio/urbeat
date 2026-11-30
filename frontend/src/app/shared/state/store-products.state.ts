@@ -8,6 +8,7 @@ import { SubscriptionService } from '../../core/services/subscription.service';
 import { ToastService } from '../../core/services/toast.service';
 import { Product, ProductAdditional, ProductCategory, ProductChoiceOption, ProductOptionGroup, ProductOptionGroupTemplate, ProductOptionItem, ProductVariation, ProductSaleMode, ProductSpecialClassification, ProductWeightConfig } from '../models/product.model';
 import { IMAGE_ACCEPT_ATTRIBUTE, IMAGE_FORMAT_ERROR, IMAGE_MAX_BYTES, IMAGE_OVER_LIMIT_ERROR, isAllowedImageFile } from '../utils/image-upload.utils';
+import { formatSaoPauloDate } from '../../core/utils/sao-paulo-date.helper';
 import { compressImage } from '../utils/image-compression.utils';
 import { PRODUCT_SPECIAL_CLASSIFICATION_LABELS, resolveProductSpecialClassification } from '../utils/product-special-classification.utils';
 
@@ -249,7 +250,7 @@ export abstract class StoreProductsState implements OnInit {
     this.subscriptionService.getMySubscription().subscribe({
       next: (sub) => {
         if (sub.nextDueDateUtc) {
-          this.subscriptionDueDate.set(new Date(sub.nextDueDateUtc).toLocaleDateString('pt-BR'));
+          this.subscriptionDueDate.set(formatSaoPauloDate(sub.nextDueDateUtc));
         }
         if (sub.storeBlocked) {
           this.subscriptionStatus.set('overdue');

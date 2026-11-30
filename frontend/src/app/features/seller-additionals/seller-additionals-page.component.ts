@@ -8,6 +8,7 @@ import { calendarOutline, chevronDownOutline, createOutline, notificationsOutlin
 import { forkJoin } from 'rxjs';
 import { StoreService } from '../../core/services/store.service';
 import { ToastService } from '../../core/services/toast.service';
+import { saoPauloTodayLongLabel } from '../../core/utils/sao-paulo-date.helper';
 import { CardapioMenuTabsComponent } from '../../shared/components/cardapio-menu-tabs/cardapio-menu-tabs.component';
 import { StoreAdditional, StoreAdditionalGroup, StoreAdditionalRequest } from '../../shared/models/product.model';
 
@@ -36,7 +37,7 @@ export class SellerAdditionalsPageComponent implements OnInit {
   readonly formGroupId = signal('');
   readonly formPrice = signal<number | null>(0);
   readonly formIsActive = signal(true);
-  readonly headerSummary = computed(() => `Hoje, ${new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' }).format(new Date())}`);
+  readonly headerSummary = computed(() => `Hoje, ${saoPauloTodayLongLabel()}`);
   readonly formTitle = computed(() => this.editingAdditionalId() ? 'Editar adicional' : 'Novo adicional');
 
   ngOnInit(): void { this.load(); }

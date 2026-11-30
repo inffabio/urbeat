@@ -370,4 +370,23 @@ describe('BrowserPrintAdapter', () => {
       code: 'ABC123', total: 30, createdAtUtc: new Date().toISOString(),
     }, defaultConfig)).resolves.toBeUndefined();
   });
+
+  it('ends every ticket with the paper margin the next print needs', async () => {
+    await adapter.printOrder({
+      code: 'ABC123', total: 30, createdAtUtc: new Date().toISOString(),
+    }, defaultConfig);
+
+    const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
+    // Six feed blocks mirror the ESC/POS tail: the ticket stops a little below its last line.
+    expect(html.match(/<div class="feed"><\/div>/g)).toHaveLength(6);
+  });
+
+  it('keeps the same margin with auto cut on, since the browser cannot cut', async () => {
+    await adapter.printOrder({
+      code: 'ABC123', total: 30, createdAtUtc: new Date().toISOString(),
+    }, { ...defaultConfig, autoCut: true });
+
+    const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
+    expect(html.match(/<div class="feed"><\/div>/g)).toHaveLength(6);
+  });
 });

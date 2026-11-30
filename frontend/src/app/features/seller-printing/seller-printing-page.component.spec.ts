@@ -219,6 +219,29 @@ describe('SellerPrintingPageComponent', () => {
     expect(boxes.every((box) => !box.disabled)).toBe(true);
   });
 
+  it('states that auto cut is off by default and that the ticket still ends with a margin', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(fixture.componentInstance.form().autoCut).toBe(false);
+    expect(text).toContain('Corte automatico (guilhotina)');
+    expect(text).toContain('Corte desligado (padrao)');
+  });
+
+  it('says the browser transport cannot cut the paper when auto cut is on', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('browser-print');
+    fixture.componentInstance.updateFlag('autoCut', true);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('A impressao pelo navegador nao corta o papel.');
+    expect(text).toContain('margem de papel');
+  });
+
   it('renders a listbox for explicit printer selection with catalog and installed groups', () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();

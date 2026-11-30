@@ -6,7 +6,6 @@ import { EMPTY, of, Subject, throwError } from 'rxjs';
 import { OrderService } from '../../core/services/order.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
 import { SellerShellFacade } from '../seller-shell/seller-shell.facade';
-import { SellerPrintingService } from '../seller-printing/seller-printing.service';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
@@ -120,13 +119,6 @@ describe('SellerDashboardPageComponent', () => {
           },
         },
         { provide: SellerShellFacade, useValue: shellFacadeMock },
-        {
-          provide: SellerPrintingService,
-          useValue: {
-            config: jest.fn(() => ({ autoPrint: false, connectionType: 'browser-print' })),
-            bluetoothState: jest.fn(() => ({ status: 'disconnected' })),
-          },
-        },
       ],
     });
   });

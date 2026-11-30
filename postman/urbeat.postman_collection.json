@@ -3918,7 +3918,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.List\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: sellerNotificationId ← items[0].id (se vazio)"
+                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.List\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nResposta: { unreadCount, items[] }; cada item traz id, orderId, type, title, message, isRead e createdAtUtc. type é o NotificationType numérico (1–11), e o valor 11 (PrintAgentOffline) chega com orderId zerado e título \"Impressão automática parou\" quando o celular pareado para impressão automática fica 10 min sem contato (job print-agent-offline-watch, a cada 5 min).\nCaptura: sellerNotificationId ← items[0].id (se vazio)"
               },
               "response": [],
               "event": [

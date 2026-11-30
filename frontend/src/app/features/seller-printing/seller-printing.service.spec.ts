@@ -8,6 +8,7 @@ import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 import { SellerPrintingService } from './seller-printing.service';
+import { PrinterAdapterRegistry } from './printer-adapter-registry';
 
 describe('SellerPrintingService', () => {
   let apiServiceMock: { get: jest.Mock; put: jest.Mock; post: jest.Mock; delete: jest.Mock };
@@ -886,6 +887,99 @@ describe('SellerPrintingService', () => {
       ok: false,
       message: 'Impressora sem papel',
     }));
+  });
+
+  describe('success toast destination', () => {
+    /**
+     * Registers a stand-in over the transport under test so the toast can be asserted without a
+     * real printer, Bluetooth bond or print dialog.
+     */
+    const stubAdapter = (id: string) => {
+      const adapter = {
+        id,
+        name: 'stub',
+        manufacturer: 'stub',
+        description: 'stub',
+        isAvailable: () => true,
+        platform: () => 'web' as const,
+        printTestPage: jest.fn().mockResolvedValue(undefined),
+        printOrder: jest.fn().mockResolvedValue(undefined),
+      };
+      TestBed.inject(PrinterAdapterRegistry).register(adapter as never);
+      return adapter;
+    };
+
+    it('names the browser dialog when the transport is the browser and there is no printer name', async () => {
+      const service = TestBed.inject(SellerPrintingService);
+      stubAdapter('browser-print');
+      service.saveConfig({
+        ...service.config(),
+        connectionType: 'browser-print',
+        adapterId: 'browser-print',
+        printerName: '',
+      });
+
+      const result = await service.printReceipt({
+        code: 'URB-77',
+        total: 10,
+        createdAtUtc: '2026-11-30T18:00:00.000Z',
+      });
+
+      expect(result.message).toBe('Pedido #URB-77 enviado para a impressora do navegador.');
+    });
+
+    it('never calls a Wi-Fi printer the browser printer when no name was typed', async () => {
+      const service = TestBed.inject(SellerPrintingService);
+      stubAdapter('wifi-escpos');
+      service.saveConfig({
+        ...service.config(),
+        connectionType: 'wifi',
+        adapterId: 'wifi-escpos',
+        printerName: '',
+      });
+
+      const result = await service.printReceipt({
+        code: 'URB-78',
+        total: 10,
+        createdAtUtc: '2026-11-30T18:00:00.000Z',
+      });
+
+      expect(result.message).toBe('Pedido #URB-78 enviado para a impressora da loja.');
+    });
+
+    it('uses the configured printer name when there is one', async () => {
+      const service = TestBed.inject(SellerPrintingService);
+      stubAdapter('wifi-escpos');
+      service.saveConfig({
+        ...service.config(),
+        connectionType: 'wifi',
+        adapterId: 'wifi-escpos',
+        printerName: ' Elgin i9 ',
+      });
+
+      const result = await service.printReceipt({
+        code: 'URB-79',
+        total: 10,
+        createdAtUtc: '2026-11-30T18:00:00.000Z',
+      });
+
+      expect(result.message).toBe('Pedido #URB-79 enviado para Elgin i9.');
+    });
+
+    it('applies the same naming to the test page', async () => {
+      const service = TestBed.inject(SellerPrintingService);
+      stubAdapter('browser-print');
+      service.saveConfig({
+        ...service.config(),
+        connectionType: 'browser-print',
+        adapterId: 'browser-print',
+        printerName: '',
+      });
+
+      const result = await service.printTestReceipt();
+
+      expect(result.message).toBe('Teste enviado para a impressora do navegador.');
+    });
   });
 
   describe('Android print agent', () => {

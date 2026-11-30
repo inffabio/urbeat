@@ -11,5 +11,6 @@ public enum NotificationType
     OrderCancelled = 7,
     SubscriptionDueSoon = 8,
     SubscriptionOverdue = 9,
-    StoreBlockedBySubscription = 10
+    StoreBlockedBySubscription = 10,
+    PrintAgentOffline = 11
 }

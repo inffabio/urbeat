@@ -11,6 +11,16 @@
         ],
         "createdAt": "2026-11-30T17:29:36.945Z",
         "reason": "Agent: cream #ede9e3 is the documented --app-bg brand token (DESIGN.md section 2.1, bordeaux+cream product direction); file is a gitignored Capacitor build artifact regenerated from frontend/src"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "sfmono-regular",
+        "createdAt": "2026-11-30T19:32:49.487Z"
+      },
+      {
+        "rule": "design-system-font",
+        "value": "courier new",
+        "createdAt": "2026-11-30T19:32:54.558Z"
       }
     ]
   }

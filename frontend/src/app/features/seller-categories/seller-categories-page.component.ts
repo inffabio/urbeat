@@ -10,7 +10,7 @@ import {
 } from 'ionicons/icons';
 import { forkJoin, of } from 'rxjs';
 import { catchError } from 'rxjs/operators';
-import { formatSaoPauloDate } from '../../core/utils/sao-paulo-date.helper';
+import { formatSaoPauloDate, saoPauloTodayLongLabel } from '../../core/utils/sao-paulo-date.helper';
 import { StoreService } from '../../core/services/store.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -58,7 +58,7 @@ export class SellerCategoriesPageComponent implements OnInit {
   readonly subscriptionDueDate = signal('');
 
   readonly sortedCategories = computed(() => [...this.categories()].sort((a, b) => a.displayOrder - b.displayOrder));
-  readonly headerSummary = computed(() => `Hoje, ${new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long' }).format(new Date())}`);
+  readonly headerSummary = computed(() => `Hoje, ${saoPauloTodayLongLabel()}`);
   readonly subscriptionMessage = computed(() => {
     const date = this.subscriptionDueDate();
     if (this.subscriptionStatus() === 'overdue') return 'Sua mensalidade está pendente. Regularize para continuar recebendo pedidos.';

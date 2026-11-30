@@ -37,6 +37,11 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`
   com `JAVA_HOME` apontando para um JDK 21 **fora do repositório**: o passo `application` do deploy
   aborta com a árvore suja se um JDK portátil for extraído dentro do projeto.
+- **Pendente de publicação:** o código do watchdog e da isenção de bateria já está em
+  `frontend/android/app/build.gradle` como `versionCode 4` / `1.0.166`, mas o APK desta versão
+  ainda **não** foi gerado nem copiado para cá — o que está em
+  `android/urbeat-print-agent.apk` continua sendo o 1.0.165 acima (versionCode 3, mesmo SHA-256).
+  Enquanto o build não rodar com JDK 21, os aparelhos instalados seguem na 1.0.165.
 - Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
   teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o
   app antes de instalar o APK de release.
@@ -71,6 +76,16 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   - Com a impressão ativa o Android mantém uma notificação fixa (canal `IMPORTANCE_LOW`, silenciosa)
     que é o que põe o ícone da impressora na barra do topo, perto da bateria; tocar nele abre o app.
     Sem `POST_NOTIFICATIONS` liberado não há ícone.
+  - **Watchdog (a partir da 1.0.166):** um `AlarmManager.setAndAllowWhileIdle` a cada 15 minutos
+    (`PrintAgentWatchdog` + `PrintAgentWatchdogReceiver`) verifica se o serviço ainda está de pé e o
+    ressuscita quando o fabricante o derrubou sem passar pelo `onDestroy`. É inexato de propósito:
+    não exige `SCHEDULE_EXACT_ALARM` e ainda assim dispara no Doze. "Parar impressão" e
+    "Desconectar celular" desarmam o alarme; um serviço morto pelo sistema o mantém.
+  - **Isenção de bateria (a partir da 1.0.166):** depois de parear, a tela oferece o diálogo
+    `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`; sem essa isenção o Doze corta a rede de um
+    serviço em segundo plano e o Android 12+ recusa reiniciá-lo pelo watchdog. A isenção não é
+    obrigatória nem silenciosa: se o lojista recusar (ou o fabricante remover o diálogo), a tela
+    mantém um aviso com o botão "Liberar bateria" e a impressão continua enquanto o app está aberto.
   - **Limite de fabricante:** gerenciadores de inicialização automática (MIUI, EMUI, Samsung, etc.)
     podem barrar o auto-start depois que o app é fechado ou o aparelho reinicia. O app não tem API
     para se autorizar nesses sistemas; se o ícone desaparecer, abra o app e toque em "Voltar a

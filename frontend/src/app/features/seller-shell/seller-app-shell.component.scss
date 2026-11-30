@@ -503,6 +503,65 @@
   clip: rect(0 0 0 0);
 }
 
+/**
+ * Solid brand-red rather than the pale cards of the other banners: this one says that the orders
+ * the seller is watching are not reaching the paper, which is an operational stop, not a hint.
+ */
+.printer-offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 14px 24px 0;
+  border: 1px solid var(--app-brand-dark, #b63a41);
+  border-radius: 18px;
+  background: var(--app-brand, #d54a51);
+  color: #fff;
+  padding: 13px 15px;
+}
+
+.printer-offline-banner ion-icon {
+  flex: none;
+  font-size: 22px;
+}
+
+.printer-offline-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.printer-offline-copy strong {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.printer-offline-copy span {
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.printer-offline-banner a {
+  margin-left: auto;
+  flex: none;
+  min-height: 44px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--app-brand-dark, #b63a41);
+  display: inline-flex;
+  align-items: center;
+  padding: 0 16px;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.printer-offline-banner a:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
 @media (max-width: 899px) {
   .seller-shell,
   .seller-shell.is-collapsed {
@@ -619,6 +678,16 @@
     flex-direction: column;
   }
 
+  .printer-offline-banner {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .printer-offline-banner a {
+    width: 100%;
+    justify-content: center;
+  }
+
   .subscription-banner a {
     justify-content: center;
   }
@@ -630,7 +699,8 @@
   }
 
   .realtime-fallback,
-  .subscription-banner {
+  .subscription-banner,
+  .printer-offline-banner {
     margin-left: 14px;
     margin-right: 14px;
   }

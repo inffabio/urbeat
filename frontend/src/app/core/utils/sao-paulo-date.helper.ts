@@ -37,6 +37,44 @@ export function formatSaoPauloDateTime(value: string | Date): string {
   });
 }
 
+/**
+ * A pt-BR formatter pinned to the business zone, for the screens that need a shape the three
+ * formatters above do not produce (date + time without seconds, for example). The zone is merged
+ * last on purpose: a caller can pass any option except the one that decides whose clock is shown.
+ */
+export function saoPauloFormatter(options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat('pt-BR', { ...options, timeZone: SAO_PAULO_TIME_ZONE });
+}
+
+const SAO_PAULO_DAY_MONTH_FORMAT = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: SAO_PAULO_TIME_ZONE,
+  day: 'numeric',
+  month: 'long',
+});
+
+const SAO_PAULO_YEAR_FORMAT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: SAO_PAULO_TIME_ZONE,
+  year: 'numeric',
+});
+
+/**
+ * The "30 de novembro" half of a screen header, read from São Paulo instead of the device clock:
+ * a tablet set to another zone must not open a seller screen on yesterday's or tomorrow's date.
+ */
+export function saoPauloTodayLongLabel(now = new Date()): string {
+  if (Number.isNaN(now.getTime())) return '';
+  return SAO_PAULO_DAY_MONTH_FORMAT.format(now);
+}
+
+/**
+ * The civil year in São Paulo. At 21:00 on 31 December the business year is still the one that
+ * ends that night, whatever the device clock already flipped to.
+ */
+export function saoPauloYear(now = new Date()): number {
+  if (Number.isNaN(now.getTime())) return Number.NaN;
+  return Number(SAO_PAULO_YEAR_FORMAT.format(now));
+}
+
 export function saoPauloPeriodRange(period: DashboardPeriod, now = new Date()): { startDateUtc?: string; endDateUtc?: string } {
   if (period === 'all') return {};
   if (Number.isNaN(now.getTime())) return {};

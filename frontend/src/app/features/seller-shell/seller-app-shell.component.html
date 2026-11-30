@@ -251,6 +251,17 @@
       }
     </div>
 
+    @if (!isAdminDelegated() && facade.printerWarning(); as warning) {
+      <div class="printer-offline-banner" role="alert">
+        <ion-icon name="print-outline" aria-hidden="true"></ion-icon>
+        <div class="printer-offline-copy">
+          <strong>Pedidos saindo sem papel</strong>
+          <span>{{ warning }}</span>
+        </div>
+        <a routerLink="/app/configuracoes/impressao">Verificar impressão</a>
+      </div>
+    }
+
     <router-outlet />
   </main>
 </div>

@@ -41,8 +41,10 @@ public class PrintAgentBootReceiver extends BroadcastReceiver {
             // ForegroundServiceStartNotAllowedException, or an OEM power policy refusing the start.
             // There is no UI to show from here and the notification would be misleading, so the
             // seller's fallback stays "Voltar a imprimir" on the pairing screen, which reports the
-            // real state.
+            // real state. The heartbeat stays booked anyway: the next window is another chance to
+            // start the agent, and one alarm every fifteen minutes costs nothing.
             PrintAgentState.setRunning(false);
+            PrintAgentWatchdog.arm(context);
         }
     }
 }

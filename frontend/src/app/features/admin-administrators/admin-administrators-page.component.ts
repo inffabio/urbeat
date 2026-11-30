@@ -17,6 +17,7 @@ import { Observable, Subject, debounceTime, distinctUntilChanged } from 'rxjs';
 import { AdminAccountService } from '../../core/services/admin-account.service';
 import { AuthService } from '../../core/services/auth.service';
 import { extractApiErrorMessage } from '../../core/utils/api-error.helper';
+import { saoPauloFormatter } from '../../core/utils/sao-paulo-date.helper';
 import {
   AdminAccountStatus,
   AdminAdministrator,
@@ -456,7 +457,9 @@ export class AdminAdministratorsPageComponent implements OnInit {
 
   formatDate(value: string): string {
     if (!value || value.startsWith('1970-01-01')) return '—';
-    return new Intl.DateTimeFormat('pt-BR', {
+    // "Criado em" is read by people in the business zone, not in whatever the admin's machine is
+    // set to; `saoPauloFormatter` pins the clock without giving up the date + time shape here.
+    return saoPauloFormatter({
       dateStyle: 'short',
       timeStyle: 'short',
     }).format(new Date(value));

@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { signal } from '@angular/core';
 import { EMPTY, of, Subject, throwError } from 'rxjs';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
 import { SignalRService } from '../../core/services/signalr.service';
@@ -22,7 +23,13 @@ describe('SellerShellFacade', () => {
     isSellerConnected: jest.Mock;
   };
   let soundServiceMock: { enabled: any; needsActivation: any; playNewOrder: jest.Mock; enable: jest.Mock; disable: jest.Mock };
-  let printingServiceMock: { autoPrintOrder: jest.Mock; config: jest.Mock };
+  let printingServiceMock: {
+    autoPrintOrder: jest.Mock;
+    config: jest.Mock;
+    bluetoothState: jest.Mock;
+    agentStatus: any;
+    loadAgentStatus: jest.Mock;
+  };
   let adminSessionMock: { session: jest.Mock; isAdminMode: jest.Mock };
 
   beforeEach(() => {
@@ -46,6 +53,9 @@ describe('SellerShellFacade', () => {
     printingServiceMock = {
       autoPrintOrder: jest.fn().mockResolvedValue(undefined),
       config: jest.fn(() => ({ autoPrint: true })),
+      bluetoothState: jest.fn(() => ({ status: 'disconnected' })),
+      agentStatus: signal(null),
+      loadAgentStatus: jest.fn().mockResolvedValue(undefined),
       setLogoUrl: jest.fn(),
       setStoreName: jest.fn(),
     };
@@ -608,5 +618,198 @@ describe('SellerShellFacade', () => {
     expect(notificationServiceMock.list).not.toHaveBeenCalled();
     expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
     expect(printingServiceMock.setLogoUrl).not.toHaveBeenCalled();
+  });
+
+  describe('printer warning', () => {
+    const storeFixture = {
+      id: 'store1',
+      ownerUserId: 'owner1',
+      name: 'Loja Teste',
+      slug: 'loja-teste',
+      phoneNumber: '11999999999',
+      cuisineType: 'Pizzaria',
+      isOpen: true,
+      isSubscriptionBlocked: false,
+      supportsDelivery: true,
+      supportsPickup: false,
+      minimumOrderValue: 20,
+      deliveryAreas: [],
+      averageRating: 0,
+      totalReviews: 0,
+    };
+
+    function withPrintingConfig(config: Record<string, unknown>): void {
+      printingServiceMock.config.mockReturnValue({ autoPrint: true, ...config });
+    }
+
+    beforeEach(() => {
+      storeServiceMock.getMyStore.mockReturnValue(of(storeFixture));
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 0, items: [] }));
+    });
+
+    afterEach(() => {
+      facade.reset();
+    });
+
+    it('warns when automatic printing is on but the configured Bluetooth printer is not connected', () => {
+      withPrintingConfig({ connectionType: 'android-bluetooth', deliveryMode: 'browser' });
+      printingServiceMock.bluetoothState.mockReturnValue({ status: 'disconnected' });
+
+      expect(facade.printerWarning()).toContain('impressora não está conectada');
+    });
+
+    it('stays quiet while the Bluetooth printer is connected', () => {
+      withPrintingConfig({ connectionType: 'android-bluetooth', deliveryMode: 'browser' });
+      printingServiceMock.bluetoothState.mockReturnValue({ status: 'connected' });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('stays quiet with automatic printing off, whatever the transport is doing', () => {
+      printingServiceMock.config.mockReturnValue({
+        autoPrint: false,
+        connectionType: 'android-bluetooth',
+        deliveryMode: 'server-agent',
+      });
+      printingServiceMock.bluetoothState.mockReturnValue({ status: 'disconnected' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: false });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('warns when the paired phone that owns the server queue is offline', () => {
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: false });
+
+      expect(facade.printerWarning()).toBe(
+        'Impressão automática ligada, mas o celular da impressão está fora. Os pedidos não estão saindo no papel.',
+      );
+    });
+
+    it('stays quiet on server-agent while the paired phone keeps polling', () => {
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: true });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('ignores this browser\'s Bluetooth bond when the phone owns the queue', () => {
+      // `android-bluetooth` is how the store configures the printer the phone talks to; the state
+      // read here is the browser's own adapter, which is never connected on that setup.
+      withPrintingConfig({ connectionType: 'android-bluetooth', deliveryMode: 'server-agent' });
+      printingServiceMock.bluetoothState.mockReturnValue({ status: 'disconnected' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: true });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('reports the offline phone, not a Bluetooth bond, when both look wrong', () => {
+      withPrintingConfig({ connectionType: 'android-bluetooth', deliveryMode: 'server-agent' });
+      printingServiceMock.bluetoothState.mockReturnValue({ status: 'disconnected' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: false });
+
+      expect(facade.printerWarning()).toContain('celular da impressão está fora');
+    });
+
+    it('stays quiet about an unknown agent: no pairing read yet or the request failed', () => {
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+      printingServiceMock.agentStatus.set(null);
+
+      expect(facade.printerWarning()).toBeNull();
+
+      printingServiceMock.agentStatus.set({ paired: false, isOnline: false });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('ignores the offline phone when the store prints through the browser queue', () => {
+      withPrintingConfig({ connectionType: 'browser-print', deliveryMode: 'browser' });
+      printingServiceMock.agentStatus.set({ paired: true, isOnline: false });
+
+      expect(facade.printerWarning()).toBeNull();
+    });
+
+    it('reads the agent status on init and keeps polling it while the panel is visible', async () => {
+      jest.useFakeTimers();
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+
+      await facade.init();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(2);
+
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops polling while the tab is hidden and reads once when it comes back', async () => {
+      jest.useFakeTimers();
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+      const visibility = jest.spyOn(document, 'visibilityState', 'get');
+
+      await facade.init();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      visibility.mockReturnValue('hidden');
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(2);
+
+      visibility.mockRestore();
+    });
+
+    it('never reads the paired phone in delegated administrator mode', async () => {
+      jest.useFakeTimers();
+      adminSessionMock.session.mockReturnValue({
+        token: 'opaque-token',
+        contextId: 'context-1',
+        storeId: 'store1',
+        storeName: 'Loja Teste',
+        storeSlug: 'loja-teste',
+        adminUserId: 'admin-1',
+        expiresAtUtc: '2026-11-16T12:30:00Z',
+        returnUrl: '/admin/lojas',
+      });
+      adminSessionMock.isAdminMode.mockReturnValue(true);
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+
+      await facade.init();
+      jest.advanceTimersByTime(180_000);
+      await Promise.resolve();
+
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+    });
+
+    it('stops polling and listening for visibility after reset', async () => {
+      jest.useFakeTimers();
+      withPrintingConfig({ connectionType: 'wifi-escpos', deliveryMode: 'server-agent' });
+      const removeListener = jest.spyOn(document, 'removeEventListener');
+
+      await facade.init();
+      facade.reset();
+
+      expect(removeListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
+
+      jest.advanceTimersByTime(180_000);
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      removeListener.mockRestore();
+    });
   });
 });

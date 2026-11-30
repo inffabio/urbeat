@@ -31,17 +31,24 @@ describe('PrintAgentPairingPageComponent', () => {
     ensureNotificationPermission: jest.Mock<Promise<boolean>, []>;
     ensureBluetoothPermission: jest.Mock<Promise<boolean>, []>;
     needsBluetoothPermission: jest.Mock<boolean, [NativePrintAgentStatus]>;
+    checkBatteryExemption: jest.Mock;
+    requestBatteryExemption: jest.Mock;
     onStatusChanged: jest.Mock;
     onPrinted: jest.Mock;
     onAgentError: jest.Mock;
   };
   let listeners: Map<string, Listener>;
-  let fixture: ComponentFixture<PrintAgentPairingPageComponent>;
+  /** Assigned by every `create()`; the `!` is what lets `settle()` render without a null check. */
+  let fixture!: ComponentFixture<PrintAgentPairingPageComponent>;
 
-  /** `ngOnInit` awaits the native round trip, so the test has to let those microtasks land. */
+  /**
+   * `ngOnInit` awaits the native round trip, so the test has to let those microtasks land; the
+   * second render is what puts a signal written after that round trip into the DOM.
+   */
   const settle = async (): Promise<void> => {
     await new Promise((resolve) => setTimeout(resolve));
     await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
   };
 
   const create = async (): Promise<PrintAgentPairingPageComponent> => {
@@ -78,6 +85,8 @@ describe('PrintAgentPairingPageComponent', () => {
       needsBluetoothPermission: jest.fn(
         (agentStatus: NativePrintAgentStatus) => agentStatus.paired && agentStatus.connectionType === 'android-bluetooth',
       ),
+      checkBatteryExemption: jest.fn().mockResolvedValue({ exempt: true, sdkInt: 34 }),
+      requestBatteryExemption: jest.fn().mockResolvedValue({ exempt: false, sdkInt: 34 }),
       onStatusChanged: register('agentStatus'),
       onPrinted: register('printed'),
       onAgentError: register('agentError'),
@@ -187,12 +196,82 @@ describe('PrintAgentPairingPageComponent', () => {
     expect(client.start).toHaveBeenCalledWith('');
   });
 
-  it('never sends a code that is not six characters', async () => {    const page = await create();
+  it('never sends a code that is not six characters', async () => {
+    const page = await create();
     page.code.set('AB2');
 
     await page.pair();
 
     expect(client.pair).not.toHaveBeenCalled();
+  });
+
+  it('asks for the battery exemption after pairing, once the phone is already printing', async () => {
+    const page = await create();
+    page.code.set('K7M2QP');
+    await page.pair();
+
+    expect(client.requestBatteryExemption).toHaveBeenCalledTimes(1);
+    // The battery screen takes the app out of the foreground, so nothing may be left to do after.
+    expect(client.start.mock.invocationCallOrder[0]).toBeLessThan(
+      client.requestBatteryExemption.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps the pairing when Android refuses to open the battery screen', async () => {
+    client.requestBatteryExemption.mockRejectedValue(new Error('O Android nao abriu a tela de bateria.'));
+
+    const page = await create();
+    page.code.set('K7M2QP');
+    await page.pair();
+
+    expect(page.status()?.running).toBe(true);
+    expect(page.error()).toMatch(/tela de bateria/);
+    // Still optimised, so the card keeps offering the screen the seller can open by hand.
+    expect(page.batteryOptimized()).toBe(true);
+  });
+
+  it('shows the battery warning only for a paired phone Android may still pause', async () => {
+    client.status.mockResolvedValue(status({ paired: true, running: true }));
+    client.checkBatteryExemption.mockResolvedValue({ exempt: false, sdkInt: 34 });
+
+    await create();
+
+    const warning = fixture.nativeElement.querySelector('.pairing-warning button') as HTMLButtonElement | null;
+    expect(warning?.textContent).toContain('Liberar bateria');
+  });
+
+  it('hides the battery warning when Android already leaves the app alone', async () => {
+    client.status.mockResolvedValue(status({ paired: true, running: true }));
+    client.checkBatteryExemption.mockResolvedValue({ exempt: true, sdkInt: 34 });
+
+    await create();
+
+    expect(fixture.nativeElement.querySelector('.pairing-warning button')).toBeNull();
+  });
+
+  it('opens the battery screen from the warning card', async () => {
+    client.status.mockResolvedValue(status({ paired: true, running: true }));
+    client.checkBatteryExemption.mockResolvedValue({ exempt: false, sdkInt: 34 });
+
+    await create();
+    const button = fixture.nativeElement.querySelector('.pairing-warning button') as HTMLButtonElement;
+    button.click();
+    await settle();
+
+    expect(client.requestBatteryExemption).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the battery grant when the seller comes back from the system screen', async () => {
+    client.status.mockResolvedValue(status({ paired: true, running: true }));
+    const page = await create();
+    const before = client.checkBatteryExemption.mock.calls.length;
+
+    client.checkBatteryExemption.mockResolvedValue({ exempt: false, sdkInt: 34 });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+
+    expect(client.checkBatteryExemption.mock.calls.length).toBeGreaterThan(before);
+    expect(page.batteryOptimized()).toBe(true);
   });
 
   it('reads the agent state on open and relays what it prints', async () => {

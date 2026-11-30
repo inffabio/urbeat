@@ -1,9 +1,13 @@
 package com.urbeat.nativeprint;
 
 import android.Manifest;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -292,6 +296,60 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Battery exemption
+
+    /** Reports whether Android may still kill this app to save power, without opening any screen. */
+    @PluginMethod
+    public void checkBatteryExemption(PluginCall call) {
+        call.resolve(describeBattery());
+    }
+
+    /**
+     * Opens the one Android dialog that answers "may this app keep running with the screen off?".
+     *
+     * <p>Without the exemption, Doze and the OEM power managers stop a foreground service from
+     * getting network, which is indistinguishable from the printer breaking: the store accepts
+     * orders and nothing comes out. The seller is asked right after pairing, the only moment with
+     * the context to answer it.
+     *
+     * <p>The dialog is asynchronous — the app loses focus while it is up and the answer only exists
+     * after the seller comes back — so this resolves with the state as it is now and the screen
+     * re-reads it when it becomes visible again.
+     */
+    @PluginMethod
+    public void requestBatteryExemption(PluginCall call) {
+        if (isBatteryExempt()) {
+            call.resolve(describeBattery());
+            return;
+        }
+
+        Context context = getContext();
+        Intent ask = new Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:" + context.getPackageName()));
+        ask.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        try {
+            context.startActivity(ask);
+        } catch (ActivityNotFoundException | SecurityException noDirectDialog) {
+            // Some OEM ROMs removed the direct dialog. The list is worse — the seller has to find
+            // the app and pick "no restrictions" — but it is better than a button that does nothing.
+            Intent settings = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                context.startActivity(settings);
+            } catch (ActivityNotFoundException | SecurityException noSettings) {
+                call.reject(
+                    "O Android nao abriu a tela de bateria. Libere em Configuracoes > Apps > urbeat > Bateria.",
+                    "BATTERY_SETTINGS_UNAVAILABLE");
+                return;
+            }
+        }
+
+        call.resolve(describeBattery());
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // PrintAgentState.Listener
 
     @Override
@@ -320,7 +378,11 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
         Intent intent = new Intent(getContext(), PrintAgentService.class)
             .setAction(PrintAgentService.ACTION_STOP);
         // stopService rather than startService: an ACTION_STOP sent through startService would work
-        // too, but this one also stops a service that is not currently in the foreground.
+        // too, but this one also stops a service that is not currently in the foreground. Because it
+        // goes straight to onDestroy, `stopEverything()` never runs here — so the watchdog has to be
+        // disarmed explicitly, or fifteen minutes later it would start the agent back up and undo the
+        // pause the seller just asked for.
+        PrintAgentWatchdog.disarm(getContext());
         getContext().stopService(intent);
         PrintAgentState.setRunning(false);
     }
@@ -395,6 +457,23 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
         result.put("sdkInt", Build.VERSION.SDK_INT);
         result.put("missing", new JSArray(granted ? new ArrayList<>() : singletonList("BLUETOOTH_CONNECT")));
         return result;
+    }
+
+    private JSObject describeBattery() {
+        JSObject result = new JSObject();
+        result.put("exempt", isBatteryExempt());
+        result.put("sdkInt", Build.VERSION.SDK_INT);
+        return result;
+    }
+
+    /**
+     * Below Android 6 there is no battery optimization to be exempt from; from 6 on the app is
+     * either on the system's doze allowlist or it is not.
+     */
+    private boolean isBatteryExempt() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        PowerManager power = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        return power != null && power.isIgnoringBatteryOptimizations(getContext().getPackageName());
     }
 
     private String pairingError(PrintAgentApi.Response response) {

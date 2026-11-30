@@ -1678,7 +1678,9 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.HasIndex("RecipientUserId");
 
                     b.HasIndex("RecipientUserId", "OrderId", "Type")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasDatabaseName("IX_Notifications_RecipientUserId_OrderId_Type")
+                        .HasFilter("\"Type\" <> 11");
 
                     b.ToTable("Notifications");
                 });

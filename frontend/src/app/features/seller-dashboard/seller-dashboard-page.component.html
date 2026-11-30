@@ -48,17 +48,6 @@
     <span>{{ subscriptionNotice().message }}</span>
   </div>
 
-  @if (printerWarning(); as warning) {
-    <div class="seller-inline-banner is-danger printer-warning" role="alert">
-      <ion-icon name="print-outline" aria-hidden="true"></ion-icon>
-      <div>
-        <strong>Atenção</strong>
-        <p>{{ warning }}</p>
-      </div>
-      <a routerLink="/app/configuracoes/impressao">Verificar</a>
-    </div>
-  }
-
   <p class="dashboard-update-status" aria-live="polite">
     @if (refreshing()) {
       Atualizando

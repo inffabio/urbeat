@@ -996,13 +996,18 @@ export class SellerOrdersPageComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * Manual print is available once a motoboy is assigned to a delivery order. It is independent
-   * from the automatic acceptance print (`autoPrint`) and can be repeated.
+   * Manual reprint is offered on every open order of every column, whatever its fulfillment type or
+   * status: it is the operator's fallback when the paper tore, ran out, jammed, or the automatic
+   * path missed the ticket. It needs a configured transport, and a cancelled order has no ticket
+   * worth handing to anyone. The printer configuration is loaded by the board itself (every `load()`
+   * reconciles the automatic queue, which calls `loadStoreConfig`), so the predicate settles as soon
+   * as that request finishes.
    */
   canPrintOrder(order: OrderSummary): boolean {
-    return order.fulfillmentType === FulfillmentType.Delivery
-      && !!order.deliveryDriverId
-      && !order.sellerCompletedAtUtc;
+    if (order.status === OrderStatus.Cancelled) return false;
+    const config = this.printing.config();
+    // The browser fallback opens the system dialog and needs no configured printer name.
+    return config.connectionType === 'browser-print' || !!config.printerName.trim();
   }
 
   /**
@@ -1031,7 +1036,9 @@ export class SellerOrdersPageComponent implements OnInit, OnDestroy {
       });
 
       if (result.ok) {
-        void this.toast.showSuccess(`Pedido #${order.code} enviado para ${this.printing.config().printerName}.`);
+        // `printReceipt` already names the printer; on the browser fallback it says "navegador"
+        // instead of leaving the name empty.
+        void this.toast.showSuccess(result.message || `Pedido #${order.code} enviado para a impressora.`);
       } else {
         void this.toast.showError(result.message || 'A impressora não confirmou a impressão.');
       }

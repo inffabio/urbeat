@@ -2049,6 +2049,48 @@ Atualiza o nome do vendedor. **Request:** `UpdateSellerProfileRequestDto`
 ### GET `/api/seller/notifications`
 **`[SellerOnly]`** — Lista notificações.
 
+**Response 200:**
+```json
+{
+  "unreadCount": 1,
+  "items": [
+    {
+      "id": "0199a1b2-...",
+      "orderId": "00000000-0000-0000-0000-000000000000",
+      "type": 11,
+      "title": "Impressão automática parou",
+      "message": "O celular \"Celular da cozinha\" parou de responder (sem contato desde 18/08 às 12:30). Os pedidos aceitos não estão saindo no papel. Confira o aparelho na tela de impressão.",
+      "isRead": false,
+      "createdAtUtc": "2026-08-18T15:40:00Z"
+    }
+  ]
+}
+```
+
+**`type`** (enum `NotificationType`):
+
+| Valor | Nome | Origem |
+|---|---|---|
+| 1 | `NewOrder` | Novo pedido aceito pela loja |
+| 2 | `OrderReceived` | Pedido recebido |
+| 3 | `OrderPreparing` | Pedido em preparo |
+| 4 | `OrderReady` | Pedido pronto |
+| 5 | `OrderOnDelivery` | Pedido saiu para entrega |
+| 6 | `OrderDelivered` | Pedido entregue |
+| 7 | `OrderCancelled` | Pedido cancelado |
+| 8 | `SubscriptionDueSoon` | Assinatura perto do vencimento |
+| 9 | `SubscriptionOverdue` | Assinatura vencida |
+| 10 | `StoreBlockedBySubscription` | Loja bloqueada por assinatura |
+| 11 | `PrintAgentOffline` | Celular pareado para impressão automática parou de responder |
+
+`PrintAgentOffline` (11) vem com `orderId` zerado (`00000000-0000-0000-0000-000000000000`): o aviso é
+sobre o canal de impressão, não sobre um pedido, então o painel não deve tentar abrir um cupom a
+partir dele. É gerado por um job recorrente (`print-agent-offline-watch`, a cada 5 min, fila
+`business`) quando o `lastSeenAtUtc` do `PrintAgentDevice` passa de 10 min para uma loja com
+`autoPrint` ligado e `deliveryMode = "server-agent"`. Uma notificação por queda: quando o aparelho
+volta a responder, a próxima queda gera uma nova. Também é publicado ao vivo pelo hub
+`/hubs/seller-notifications` no evento `ReceiveSellerNotification`.
+
 ### PATCH `/api/seller/notifications/{notificationId}/read`
 **`[SellerOnly]`** — Marca como lida. **Response:** 204
 

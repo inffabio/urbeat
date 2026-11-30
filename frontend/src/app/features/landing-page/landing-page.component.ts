@@ -5,6 +5,7 @@ import { Title, Meta } from '@angular/platform-browser';
 
 import { LandingPageService, LandingPageContent } from '../../core/services/landing-page.service';
 import { PlanOfferService } from '../../core/services/plan-offer.service';
+import { saoPauloYear } from '../../core/utils/sao-paulo-date.helper';
 import {
   PlanPeriodOption,
   PublicPlanOfferItem,
@@ -83,7 +84,7 @@ export class LandingPageComponent implements OnInit {
   readonly content = signal<LandingPageContent[]>([]);
   readonly loading = signal(true);
   readonly menuOpen = signal(false);
-  readonly currentYear = new Date().getFullYear();
+  readonly currentYear = saoPauloYear();
 
   private readonly offerPlans = signal<PublicPlanOfferItem[] | null>(null);
   private readonly selectedPeriods = signal<Record<string, SubscriptionBillingPeriod>>({});

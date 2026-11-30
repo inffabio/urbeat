@@ -1,3 +1,4 @@
+import { DOCUMENT } from '@angular/common';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom, timeout } from 'rxjs';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
@@ -22,14 +23,22 @@ export interface OrderActivityPulse {
  */
 const PANEL_BOOTSTRAP_TIMEOUT_MS = 15_000;
 
+/**
+ * How often the shell asks whether the paired Android agent is still polling. Two minutes of silence
+ * already means "offline" server-side, so a shorter interval only re-reads the same answer; this is
+ * frequent enough that a seller notices the phone died while orders keep arriving.
+ */
+const AGENT_STATUS_POLL_MS = 90_000;
+
 @Injectable({ providedIn: 'root' })
 export class SellerShellFacade {
   private readonly storeService = inject(StoreService);
   private readonly signalR = inject(SignalRService);
   private readonly notificationsApi = inject(SellerNotificationService);
-    private readonly sound = inject(OrderSoundAlertService);
-    private readonly printing = inject(SellerPrintingService);
+  private readonly sound = inject(OrderSoundAlertService);
+  private readonly printing = inject(SellerPrintingService);
   private readonly adminStoreSession = inject(AdminStoreSessionService);
+  private readonly document = inject(DOCUMENT);
 
   /**
    * Delegated administrator mode. Notifications, the seller hub and printing belong to the seller
@@ -51,12 +60,32 @@ export class SellerShellFacade {
   readonly realtimeConnected = this.signalR.isSellerConnected;
   readonly storeName = computed(() => this.store()?.name ?? 'Minha loja');
 
+  /**
+   * Automatic printing is on but nothing is reaching the paper. Two transports can fail silently:
+   * the Bluetooth printer this browser talks to directly, and the paired Android phone that claims
+   * the server queue — if that phone dies, orders keep being accepted and never leave the screen.
+   * This is the one place the rule lives, so every seller screen warns the same way.
+   */
   readonly printerWarning = computed(() => {
     const cfg = this.printing.config();
     if (!cfg.autoPrint) return null;
-    if (cfg.connectionType === 'android-bluetooth' && this.printing.bluetoothState().status !== 'connected') {
-      return 'Impressora desconectada';
+
+    const agentOwnsQueue = cfg.deliveryMode === 'server-agent';
+
+    // The Bluetooth state below is this browser's own bond with the printer. With the store on the
+    // server-agent channel that bond is irrelevant — the phone does the printing, over Bluetooth or
+    // Wi-Fi — and reading it would report "printer disconnected" while the phone prints normally.
+    if (!agentOwnsQueue
+      && cfg.connectionType === 'android-bluetooth'
+      && this.printing.bluetoothState().status !== 'connected') {
+      return 'Impressão automática ligada, mas a impressora não está conectada.';
     }
+
+    const agent = this.printing.agentStatus();
+    if (agentOwnsQueue && agent?.paired && !agent.isOnline) {
+      return 'Impressão automática ligada, mas o celular da impressão está fora. Os pedidos não estão saindo no papel.';
+    }
+
     return null;
   });
 
@@ -64,6 +93,7 @@ export class SellerShellFacade {
   private initVersion = 0;
   private statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
   private sellerNotificationListener?: (notification: SellerNotification) => void;
   private sellerStateUnsubscribe?: () => void;
 
@@ -116,6 +146,7 @@ export class SellerShellFacade {
       this.registerSellerNotificationListener();
       this.subscribeToSellerState(currentVersion);
       void this.startRealtime(currentVersion);
+      this.startAgentStatusWatch(currentVersion);
     } catch {
       if (currentVersion === this.initVersion) {
         this.error.set('Nao foi possivel carregar o painel do lojista.');
@@ -175,6 +206,56 @@ export class SellerShellFacade {
     }
   }
 
+  /**
+   * Keeps `printerWarning` honest for the server-agent transport: the answering side is the phone,
+   * so the only way to know it is alive is to ask the backend on an interval. A hidden tab stops
+   * asking — the seller is not looking at the warning anyway — and comes back with a fresh read the
+   * moment the board is on screen again.
+   */
+  private startAgentStatusWatch(version: number): void {
+    this.document.addEventListener('visibilitychange', this.onVisibilityChange);
+    void this.refreshAgentStatus();
+    this.scheduleAgentStatusRefresh(version);
+  }
+
+  private readonly onVisibilityChange = (): void => {
+    if (!this.initialized || this.isAdminDelegated()) return;
+    if (this.document.visibilityState === 'hidden') return;
+    void this.refreshAgentStatus();
+  };
+
+  private async refreshAgentStatus(): Promise<void> {
+    if (!this.initialized || this.isAdminDelegated()) return;
+    if (this.document.visibilityState === 'hidden') return;
+    // Nothing on this screen can warn about the phone when the store prints from the dashboard, so
+    // asking every 90 s would only keep a request nobody reads on the wire.
+    if (this.printing.config().deliveryMode !== 'server-agent') return;
+    await this.printing.loadAgentStatus();
+  }
+
+  private scheduleAgentStatusRefresh(version: number): void {
+    this.clearAgentStatusTimer();
+    this.agentStatusTimer = setTimeout(() => {
+      this.agentStatusTimer = null;
+      if (!this.initialized || version !== this.initVersion || this.isAdminDelegated()) return;
+      void this.refreshAgentStatus().finally(() => {
+        if (!this.initialized || version !== this.initVersion || this.isAdminDelegated()) return;
+        this.scheduleAgentStatusRefresh(version);
+      });
+    }, AGENT_STATUS_POLL_MS);
+  }
+
+  private clearAgentStatusTimer(): void {
+    if (!this.agentStatusTimer) return;
+    clearTimeout(this.agentStatusTimer);
+    this.agentStatusTimer = null;
+  }
+
+  private stopAgentStatusWatch(): void {
+    this.document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.clearAgentStatusTimer();
+  }
+
   mergeStore(store: StoreResponse): void {
     this.store.set(store);
     this.scheduleStoreStatusRefresh(store);
@@ -206,6 +287,7 @@ export class SellerShellFacade {
       this.sellerStateUnsubscribe = undefined;
     }
     this.clearRealtimeRetry();
+    this.stopAgentStatusWatch();
     if (this.sellerNotificationListener) {
       this.signalR.removeSellerListener('ReceiveSellerNotification', this.sellerNotificationListener);
       this.sellerNotificationListener = undefined;

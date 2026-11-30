@@ -1,9 +1,5 @@
 import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
 import { finalize } from 'rxjs';
-import { addIcons } from 'ionicons';
-import { printOutline } from 'ionicons/icons';
-import { IonIcon } from '@ionic/angular/standalone';
-import { RouterModule } from '@angular/router';
 import { OrderService } from '../../core/services/order.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
 import {
@@ -15,6 +11,7 @@ import {
   formatSaoPauloIsoDate,
   formatSaoPauloTime,
   saoPauloTodayIso,
+  saoPauloYear,
 } from '../../core/utils/sao-paulo-date.helper';
 import {
   OrderSummary,
@@ -29,7 +26,6 @@ import {
   SellerSubscriptionMyResponse,
 } from '../../shared/models/subscription.model';
 import { SellerShellFacade } from '../seller-shell/seller-shell.facade';
-import { SellerPrintingService } from '../seller-printing/seller-printing.service';
 import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
@@ -43,10 +39,6 @@ import {
   AnalyticsBarChartComponent,
   BarDatum,
 } from '../../shared/components/analytics-bar-chart/analytics-bar-chart.component';
-
-addIcons({
-  'print-outline': printOutline,
-});
 
 const IN_PROGRESS_STATUSES: OrderStatus[] = [
   OrderStatus.Received,
@@ -94,8 +86,6 @@ interface PaymentRow {
   selector: 'app-seller-dashboard-page',
   standalone: true,
   imports: [
-    IonIcon,
-    RouterModule,
     DashboardPeriodFilterComponent,
     DashboardSalesGridComponent,
     AnalyticsDonutChartComponent,
@@ -108,7 +98,6 @@ export class SellerDashboardPageComponent implements OnInit {
   private readonly orders = inject(OrderService);
   private readonly subscriptionService = inject(SubscriptionService);
   readonly shell = inject(SellerShellFacade);
-  readonly printing = inject(SellerPrintingService);
 
   readonly todayIso = saoPauloTodayIso();
 
@@ -144,7 +133,7 @@ export class SellerDashboardPageComponent implements OnInit {
   private requestedSalesPage = 1;
   private lastActivityPulseId: string | null = null;
 
-  readonly currentYear = computed(() => Number(this.todayIso.slice(0, 4)) || new Date().getFullYear());
+  readonly currentYear = computed(() => Number(this.todayIso.slice(0, 4)) || saoPauloYear());
 
   readonly yearOptions = computed<readonly number[]>(() => {
     const values = new Set<number>(this.analytics()?.availableYears ?? []);
@@ -312,15 +301,6 @@ export class SellerDashboardPageComponent implements OnInit {
               : 'Carregando informações da mensalidade.',
         };
     }
-  });
-
-  readonly printerWarning = computed(() => {    const config = this.printing.config();
-    if (!config.autoPrint) return null;
-    const state = this.printing.bluetoothState();
-    if (config.connectionType === 'android-bluetooth' && state.status !== 'connected') {
-      return 'Impressão automática ativada, mas a impressora não está conectada.';
-    }
-    return null;
   });
 
   readonly hasInProgress = computed(() => this.inProgressOrders().length > 0);

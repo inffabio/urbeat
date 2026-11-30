@@ -247,6 +247,27 @@
   p {
     margin: 0;
   }
+
+  /* The warning's own fix: the seller reads what stops and, right there, opens the screen that
+     allows it. Full 44px target because this is tapped on a phone at the counter. */
+  button {
+    min-height: 44px;
+    margin-top: 8px;
+    border: 1px solid var(--app-error-border, #fecaca);
+    border-radius: 12px;
+    background: var(--app-surface, #fff);
+    color: var(--app-error, #d32f2f);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    padding: 0 14px;
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+  }
 }
 
 .error-msg {

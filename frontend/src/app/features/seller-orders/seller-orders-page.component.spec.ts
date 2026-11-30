@@ -1362,7 +1362,7 @@ describe('SellerOrdersPageComponent', () => {
     expect(scss).not.toContain('assigned-driver-whatsapp');
   });
 
-  it('offers the manual print only after a motoboy is assigned to a delivery order', () => {
+  it('offers the manual reprint on every open order of every column', () => {
     orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
       if (status === OrderStatus.Ready) {
         return of({
@@ -1375,6 +1375,31 @@ describe('SellerOrdersPageComponent', () => {
               deliveryDriverId: undefined,
               deliveryDriverName: undefined,
             }),
+            buildDeliveryOrder({
+              id: 'pickup',
+              code: 'PKP-1',
+              status: OrderStatus.Ready,
+              fulfillmentType: FulfillmentType.PickUp,
+              deliveryDriverId: undefined,
+              deliveryDriverName: undefined,
+            }),
+          ],
+          totalItems: 3,
+        });
+      }
+      if (status === OrderStatus.Delivered) {
+        return of({
+          items: [
+            // A completed delivery leaves the board; a completed pickup is what the terminal column
+            // shows next to the cancelled orders.
+            buildOrder({
+              id: 'concluded-pickup',
+              code: 'DONE-1',
+              status: OrderStatus.Ready,
+              fulfillmentType: FulfillmentType.PickUp,
+              sellerCompletedAtUtc: '2026-08-04T12:00:00Z',
+            }),
+            buildOrder({ id: 'cancelled', code: 'CXL-1', status: OrderStatus.Cancelled }),
           ],
           totalItems: 2,
         });
@@ -1385,21 +1410,59 @@ describe('SellerOrdersPageComponent', () => {
     const fixture = TestBed.createComponent(SellerOrdersPageComponent);
     fixture.detectChanges();
 
-    const assigned = fixture.componentInstance.statusGroups().ready.find((order) => order.id === 'assigned')!;
-    const unassigned = fixture.componentInstance.statusGroups().ready.find((order) => order.id === 'unassigned')!;
-    expect(fixture.componentInstance.canPrintOrder(assigned)).toBe(true);
-    expect(fixture.componentInstance.canPrintOrder(unassigned)).toBe(false);
+    for (const orderId of ['assigned', 'unassigned', 'pickup', 'concluded-pickup']) {
+      const order = fixture.componentInstance.orders().find((item) => item.id === orderId)!;
+      expect(fixture.componentInstance.canPrintOrder(order)).toBe(true);
 
-    expandOrderCard(fixture, 'assigned');
-    expandOrderCard(fixture, 'unassigned');
+      const card = expandOrderCard(fixture, orderId);
+      expect(card.querySelector('.card-print-button')).not.toBeNull();
+    }
+
+    // The cancelled card shares the terminal column but has no ticket worth handing out.
+    const cancelled = fixture.componentInstance.orders().find((item) => item.id === 'cancelled')!;
+    expect(fixture.componentInstance.canPrintOrder(cancelled)).toBe(false);
+    expect(expandOrderCard(fixture, 'cancelled').querySelector('.card-print-button')).toBeNull();
+
+    const card = findOrderCard(fixture, 'assigned');
+    const printButton = card.querySelector<HTMLButtonElement>('.card-print-button')!;
+    expect(printButton.textContent).toContain('Imprimir pedido');
+    expect(printButton.getAttribute('aria-label')).toContain('ASG-1');
+  });
+
+  it('hides the manual reprint on a cancelled order and when no printer is configured', () => {
+    orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
+      if (status === OrderStatus.Cancelled) {
+        return of({
+          items: [buildOrder({ id: 'cancelled', code: 'CXL-1', status: OrderStatus.Cancelled })],
+          totalItems: 1,
+        });
+      }
+      if (status === OrderStatus.Ready) {
+        return of({
+          items: [buildDeliveryOrder({ id: 'ready', code: 'RDY-1', status: OrderStatus.Ready })],
+          totalItems: 1,
+        });
+      }
+      return of({ items: [], totalItems: 0 });
+    });
+
+    const fixture = TestBed.createComponent(SellerOrdersPageComponent);
     fixture.detectChanges();
 
-    const assignedCard = findOrderCard(fixture, 'assigned');
-    const printButton = assignedCard.querySelector<HTMLButtonElement>('.card-print-button');
-    expect(printButton).not.toBeNull();
-    expect(printButton!.textContent).toContain('Imprimir pedido');
-    expect(printButton!.getAttribute('aria-label')).toContain('ASG-1');
-    expect(findOrderCard(fixture, 'unassigned').querySelector('.card-print-button')).toBeNull();
+    const cancelled = fixture.componentInstance.visibleOrders().find((order) => order.id === 'cancelled')!;
+    expect(fixture.componentInstance.canPrintOrder(cancelled)).toBe(false);
+    expect(expandOrderCard(fixture, 'cancelled').querySelector('.card-print-button')).toBeNull();
+
+    // A transport that needs a named printer, with none chosen, hides the button instead of
+    // letting the seller press it only to be told to configure one.
+    printingServiceMock.config.set({ printerName: '  ', connectionType: 'local-agent' });
+    fixture.detectChanges();
+    expect(expandOrderCard(fixture, 'ready').querySelector('.card-print-button')).toBeNull();
+
+    // The browser fallback prints through the system dialog and needs no device name.
+    printingServiceMock.config.set({ printerName: '', connectionType: 'browser-print' });
+    fixture.detectChanges();
+    expect(findOrderCard(fixture, 'ready').querySelector('.card-print-button')).not.toBeNull();
   });
 
   it('prints the expanded order through the configured printer with the motoboy name', async () => {
@@ -1417,6 +1480,12 @@ describe('SellerOrdersPageComponent', () => {
       items: [{ productName: 'X-burguer', quantity: 1, unitPrice: 20, totalPrice: 20 }],
       history: [],
     }));
+    printingServiceMock.printOrderFromDetails.mockResolvedValue({
+      ok: true,
+      mode: 'local-agent',
+      message: 'Pedido #PRT-1 enviado para POS-58 Balcão.',
+      printedAtUtc: '2026-08-20T00:00:00.000Z',
+    });
 
     const fixture = TestBed.createComponent(SellerOrdersPageComponent);
     fixture.detectChanges();
@@ -1433,6 +1502,8 @@ describe('SellerOrdersPageComponent', () => {
     expect(details.items[0].productName).toBe('X-burguer');
     expect(operationKey).toMatch(/^manual:order-print:/);
     expect(options).toEqual({ deliveryDriverName: 'Ana Motoboy' });
+    // The toast carries the transport's own message, so the browser fallback never reads
+    // "enviado para ." on a printer that has no configured name.
     expect(toastServiceMock.showSuccess).toHaveBeenCalledWith('Pedido #PRT-1 enviado para POS-58 Balcão.');
     expect(fixture.componentInstance.printingOrderId()).toBeNull();
   });

@@ -384,4 +384,9 @@ describe('AdminStoresPageComponent', () => {
     const status = fixture.nativeElement.querySelector('.sr-only[role="status"]') as HTMLElement;
     expect(status.textContent).toContain('página 1 de 3');
   });
+
+  it('shows the update date on the São Paulo calendar, not the device one', () => {
+    // 02:00 UTC on 14/11 is still 13/11 in São Paulo; a machine past UTC-3 would show the 14th.
+    expect(component.formatDate('2026-11-14T02:00:00Z')).toBe('13/11/2026');
+  });
 });

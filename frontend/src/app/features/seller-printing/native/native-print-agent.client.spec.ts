@@ -24,6 +24,8 @@ const plugin = {
   requestNotificationPermission: jest.fn<Promise<{ granted: boolean; sdkInt: number; missing: string[] }>, []>(),
   checkBluetoothPermission: jest.fn<Promise<{ granted: boolean; sdkInt: number; missing: string[] }>, []>(),
   requestBluetoothPermission: jest.fn<Promise<{ granted: boolean; sdkInt: number; missing: string[] }>, []>(),
+  checkBatteryExemption: jest.fn<Promise<{ exempt: boolean; sdkInt: number }>, []>(),
+  requestBatteryExemption: jest.fn<Promise<{ exempt: boolean; sdkInt: number }>, []>(),
   addListener: jest.fn(async (eventName: string, listener: Listener) => {
     listeners.set(eventName, listener);
     return { remove: jest.fn(async () => listeners.delete(eventName)) };
@@ -221,6 +223,38 @@ describe('NativePrintAgentClient', () => {
     });
   });
 
+  describe('battery exemption', () => {
+    it('reads the grant without opening any system screen', async () => {
+      plugin.checkBatteryExemption.mockResolvedValue({ exempt: false, sdkInt: 34 });
+
+      await expect(client.checkBatteryExemption()).resolves.toEqual({ exempt: false, sdkInt: 34 });
+      expect(plugin.requestBatteryExemption).not.toHaveBeenCalled();
+    });
+
+    it('treats an unreadable grant as exempt so the warning card does not appear on a guess', async () => {
+      plugin.checkBatteryExemption.mockRejectedValue(new Error('boom'));
+
+      await expect(client.checkBatteryExemption()).resolves.toEqual({ exempt: true, sdkInt: 0 });
+    });
+
+    it('relays the native sentence when Android refuses to open the battery screen', async () => {
+      plugin.requestBatteryExemption.mockRejectedValue(
+        nativeError(
+          'BATTERY_SETTINGS_UNAVAILABLE',
+          'O Android nao abriu a tela de bateria. Libere em Configuracoes > Apps > urbeat > Bateria.',
+        ),
+      );
+
+      await expect(client.requestBatteryExemption()).rejects.toThrow(/Configuracoes/);
+    });
+
+    it('translates the native code when the rejection carries no text', async () => {
+      plugin.requestBatteryExemption.mockRejectedValue(nativeError('BATTERY_SETTINGS_UNAVAILABLE'));
+
+      await expect(client.requestBatteryExemption()).rejects.toThrow(/tela de bateria/);
+    });
+  });
+
   describe('service reports', () => {
     it('relays a finished ticket to the printed handler', async () => {
       const printed = jest.fn();
@@ -256,6 +290,7 @@ describe('NativePrintAgentClient', () => {
       expect(describeAgentError('NOT_PAIRED', 'fallback')).toMatch(/nao esta pareado/);
       expect(describeAgentError('LEASE_LOST', 'fallback')).toMatch(/nao sera reimpresso/);
       expect(describeAgentError('PRINT_INTERRUPTED', 'fallback')).toMatch(/Confira a impressora/);
+      expect(describeAgentError('WATCHDOG_UNAVAILABLE', 'fallback')).toMatch(/verificacao periodica/);
     });
 
     it('keeps the service message for a code it does not know', () => {

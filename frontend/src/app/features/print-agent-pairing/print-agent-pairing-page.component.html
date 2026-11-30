@@ -117,6 +117,21 @@
           </p>
         }
 
+        @if (status()?.paired && batteryOptimized()) {
+          <div class="pairing-warning">
+            <ion-icon name="battery-half-outline"></ion-icon>
+            <div>
+              <p>
+                O Android ainda pode pausar este app para economizar bateria, e a impressao para ate
+                alguem abrir o app.
+              </p>
+              <button type="button" (click)="requestBatteryExemption()" [disabled]="busy()">
+                Liberar bateria
+              </button>
+            </div>
+          </div>
+        }
+
         @if (lastErrorLabel(); as lastError) {
           <div class="pairing-warning">
             <ion-icon name="alert-circle-outline"></ion-icon>
@@ -138,6 +153,7 @@
             <li>Precisa ficar ligado, no Wi-Fi da loja e com o app instalado.</li>
           }
           <li>Com a permissao de notificacoes liberada, o Android mostra um icone fixo da impressora na barra do topo, perto da bateria; toque nele para abrir o app.</li>
+          <li>Com a bateria liberada para o app, o Android nao pausa a impressao sozinho quando a tela apaga.</li>
           <li>Se o celular reiniciar, a impressao volta sozinha, sem precisar abrir o app. Se o icone nao aparecer depois de reiniciar, o gerenciador de inicializacao do fabricante pode ter barrado a volta: abra o app e toque em Voltar a imprimir.</li>
           <li>Enquanto nenhum celular estiver pareado, os pedidos esperam no servidor.</li>
         </ul>

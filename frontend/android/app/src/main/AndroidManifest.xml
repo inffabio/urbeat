@@ -62,6 +62,15 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- The heartbeat that outlives the service: a `setAndAllowWhileIdle` alarm every fifteen
+             minutes that starts the agent again when the process is gone. It has no intent-filter
+             because the alarm's PendingIntent names it explicitly; `exported="false"` then means
+             only this app can deliver to it. -->
+        <receiver
+            android:name="com.urbeat.nativeprint.PrintAgentWatchdogReceiver"
+            android:enabled="true"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
@@ -93,4 +102,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Lets PrintAgentBootReceiver (above) start the agent after the phone restarts. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Asks the seller to take the app off the system's battery optimisation list, which is what
+         keeps Doze from silencing a paired phone behind the counter. Declared, not to be granted
+         silently: without it the dialog is unavailable and the screen falls back to the settings
+         list. Play accepts it for this use when the request is the user's own action. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 </manifest>

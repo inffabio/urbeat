@@ -7,7 +7,10 @@ import {
   analyticsWeekBlockLabel,
   analyticsWeekBlockStartIso,
   formatSaoPauloIsoDate,
+  saoPauloFormatter,
   saoPauloTodayIso,
+  saoPauloTodayLongLabel,
+  saoPauloYear,
 } from './sao-paulo-date.helper';
 
 describe('sao-paulo-date.helper', () => {
@@ -37,6 +40,41 @@ describe('sao-paulo-date.helper', () => {
     expect(formatSaoPauloTime('invalid')).toBe('');
     expect(formatSaoPauloDate('not-a-date')).toBe('');
     expect(formatSaoPauloDateTime('')).toBe('');
+  });
+
+  it('pins a caller formatter to São Paulo even when the options say nothing about the zone', () => {
+    // 02:00 UTC on 30/11 is still 29/11 in São Paulo; a device in UTC would render the 30th.
+    const formatted = saoPauloFormatter({ dateStyle: 'short', timeStyle: 'short' })
+      .format(new Date('2026-11-30T02:00:00.000Z'));
+
+    expect(formatted).toContain('29/11/2026');
+    expect(formatted).toContain('23:00');
+  });
+
+  it('let the zone win over a timeZone the caller tries to pass', () => {
+    // Merging the business zone last is what keeps "always São Paulo" true at every call site.
+    const formatted = saoPauloFormatter({ timeStyle: 'short', timeZone: 'UTC' })
+      .format(new Date('2026-11-30T02:00:00.000Z'));
+
+    expect(formatted).toContain('23:00');
+  });
+
+  it('reads pre-2019 instants at the real offset instead of a fixed -3h', () => {
+    // January 2018 was inside daylight saving time in São Paulo (UTC-2): 12:00 UTC was 10:00 local.
+    expect(saoPauloFormatter({ timeStyle: 'short' }).format(new Date('2018-01-15T12:00:00.000Z')))
+      .toContain('10:00');
+  });
+
+  it('labels today in São Paulo, not in the device zone', () => {
+    expect(saoPauloTodayLongLabel(new Date('2026-11-30T02:00:00.000Z'))).toBe('29 de novembro');
+    expect(saoPauloTodayLongLabel(new Date('invalid'))).toBe('');
+  });
+
+  it('reports the São Paulo civil year across the New Year boundary', () => {
+    // At 23:30 on 31/12 in São Paulo a UTC device already reads 01/01/2027.
+    expect(saoPauloYear(new Date('2027-01-01T02:30:00.000Z'))).toBe(2026);
+    expect(saoPauloYear(new Date('2027-01-01T03:30:00.000Z'))).toBe(2027);
+    expect(saoPauloYear(new Date('invalid'))).toBeNaN();
   });
 
   it('returns an empty range for an invalid now date', () => {

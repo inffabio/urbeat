@@ -9,6 +9,7 @@ export enum NotificationType {
   SubscriptionDueSoon = 8,
   SubscriptionOverdue = 9,
   StoreBlockedBySubscription = 10,
+  PrintAgentOffline = 11,
 }
 
 export interface SellerNotification {

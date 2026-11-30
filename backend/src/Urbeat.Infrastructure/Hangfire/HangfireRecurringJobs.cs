@@ -12,6 +12,7 @@ public static class HangfireRecurringJobs
     public const string OperationalHeartbeatJobId = "operational-heartbeat";
     public const string SellerSubscriptionNotificationJobId = "seller-subscription-notifications";
     public const string RolePromotionEmailRecoveryJobId = "role-promotion-email-recovery";
+    public const string PrintAgentOfflineWatchJobId = "print-agent-offline-watch";
 
     public static bool IsRecurringScheduler(HangfireRole role) =>
         role is HangfireRole.Business or HangfireRole.All;
@@ -50,6 +51,15 @@ public static class HangfireRecurringJobs
             RolePromotionEmailRecoveryJobId,
             job => job.ExecuteAsync(),
             Cron.Minutely(),
+            new RecurringJobOptions { QueueName = HangfireQueues.Business });
+
+        // Every five minutes: a paired phone that stopped polling is how a silent printing outage
+        // looks from the server. The ten-minute grace inside the watcher keeps a restart or a Wi-Fi
+        // rejoin from alerting; this cadence bounds how late the seller hears about a real death.
+        manager.AddOrUpdate<PrintAgentOfflineWatchJob>(
+            PrintAgentOfflineWatchJobId,
+            job => job.ExecuteAsync(),
+            Cron.MinuteInterval(5),
             new RecurringJobOptions { QueueName = HangfireQueues.Business });
 #pragma warning restore CS0618
 

@@ -162,7 +162,15 @@
         <label><input type="checkbox" [ngModel]="form().highlightOrderNumber" (ngModelChange)="updateFlag('highlightOrderNumber', $event)" /> Pedido em destaque</label>
       </div>
       @if (form().autoCut) {
-        <p class="helper-copy">So ligue o corte se a impressora tiver guilhotina: em POS-58 sem guilhotina o comando de corte nao tem efeito e pode gerar alimentacao extra de papel.</p>
+        <p class="helper-copy">
+          So ligue o corte se a impressora tiver guilhotina: em POS-58 sem guilhotina o comando de corte nao tem efeito e pode gerar alimentacao extra de papel.
+          @if (form().connectionType === 'browser-print') {
+            A impressao pelo navegador nao corta o papel.
+          }
+          Nos dois casos o cupom termina com margem de papel, para a proxima impressao nao comecar colada no fim deste.
+        </p>
+      } @else {
+        <p class="helper-copy">Corte desligado (padrao): o cupom termina logo abaixo da ultima linha, com a margem de papel que separa uma impressao da seguinte.</p>
       }
 
       <fieldset class="config-fieldset">

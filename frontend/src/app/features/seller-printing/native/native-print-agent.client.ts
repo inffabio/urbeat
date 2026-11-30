@@ -50,6 +50,15 @@ export interface NativePrintAgentNotificationState {
   missing: string[];
 }
 
+/**
+ * Whether Android may still kill this app to save power. Asked at pairing time and re-read when the
+ * seller comes back from the system screen, because the answer only exists after they choose.
+ */
+export interface NativePrintAgentBatteryState {
+  exempt: boolean;
+  sdkInt: number;
+}
+
 interface PrintAgentNative {
   pair(options: { code: string; apiBaseUrl: string }): Promise<NativePrintAgentStatus>;
   unpair(): Promise<NativePrintAgentStatus>;
@@ -60,6 +69,8 @@ interface PrintAgentNative {
   requestNotificationPermission(): Promise<NativePrintAgentNotificationState>;
   checkBluetoothPermission(): Promise<NativePrintAgentNotificationState>;
   requestBluetoothPermission(): Promise<NativePrintAgentNotificationState>;
+  checkBatteryExemption(): Promise<NativePrintAgentBatteryState>;
+  requestBatteryExemption(): Promise<NativePrintAgentBatteryState>;
   addListener(
     eventName: 'agentStatus' | 'printed' | 'agentError',
     listener: (payload: NativePrintAgentJobResult | NativePrintAgentStatusEvent) => void,
@@ -168,6 +179,32 @@ export class NativePrintAgentClient {
     }
   }
 
+  /** Reports the battery grant without opening anything. */
+  async checkBatteryExemption(): Promise<NativePrintAgentBatteryState> {
+    try {
+      return await this.plugin().checkBatteryExemption();
+    } catch {
+      // An unreadable grant is not a denial worth blocking the screen on; the pairing copy already
+      // says what happens when the phone is optimised, and the heartbeat covers the rest.
+      return { exempt: true, sdkInt: 0 };
+    }
+  }
+
+  /**
+   * Opens Android's own "may this app keep running with the screen off?" dialog.
+   *
+   * Resolves with the state read *before* the seller answers, on purpose: the dialog is
+   * asynchronous and takes the app out of the foreground. The screen re-reads the grant when the
+   * seller comes back, which is the only moment the answer exists.
+   */
+  async requestBatteryExemption(): Promise<NativePrintAgentBatteryState> {
+    try {
+      return await this.plugin().requestBatteryExemption();
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
   /** Subscribes to the service's reports; every listener must be removed on destroy. */
   async onStatusChanged(handler: (status: NativePrintAgentStatusEvent) => void): Promise<PluginListenerHandle> {
     return this.plugin().addListener('agentStatus', (payload) => handler(payload as NativePrintAgentStatusEvent));
@@ -211,6 +248,8 @@ export class NativePrintAgentClient {
         return 'Nao foi possivel falar com o servidor. Confira a internet do celular.';
       case 'NOT_PAIRED':
         return 'Este celular ainda nao esta pareado com a loja.';
+      case 'BATTERY_SETTINGS_UNAVAILABLE':
+        return 'O Android nao abriu a tela de bateria. Libere em Configuracoes > Apps > urbeat > Bateria.';
       default:
         return 'Nao foi possivel configurar a impressao neste aparelho.';
     }
@@ -228,6 +267,8 @@ export function describeAgentError(code: string, fallback: string): string {
       return 'Um cupom perdeu a reserva antes da confirmacao e nao sera reimpresso sozinho.';
     case 'PRINT_INTERRUPTED':
       return 'Uma impressao foi interrompida e pode ter saido parcialmente. Confira a impressora.';
+    case 'WATCHDOG_UNAVAILABLE':
+      return 'O Android nao deixou agendar a verificacao periodica. Mantenha o app aberto para imprimir.';
     default:
       return fallback;
   }

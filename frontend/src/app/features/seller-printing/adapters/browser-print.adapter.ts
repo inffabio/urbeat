@@ -8,6 +8,14 @@ import { buildItemDetailLines, composeItemName } from '../printable-item.mapper'
 import { PrintableOrder, PrintingConfig } from '../seller-printing.models';
 import { AdapterPlatform, PrinterAdapter } from './printer-adapter.abstract';
 
+/**
+ * Blank space left after the last printed line, in 12px blocks. It mirrors the ESC/POS tail
+ * (four line feeds to clear the tear bar, then two more after an optional cut), so a browser
+ * receipt stops a little below the end of the ticket on every transport — with a margin for the
+ * next print instead of starting the next one against this one.
+ */
+const PAPER_FEED_LINES = 6;
+
 @Injectable({ providedIn: 'root' })
 export class BrowserPrintAdapter extends PrinterAdapter {
   override readonly id = 'browser-print';
@@ -32,7 +40,7 @@ export class BrowserPrintAdapter extends PrinterAdapter {
       this.tag('p', {}, formatSaoPauloDateTime(new Date())),
       this.tag('div', { cls: 'line' }),
       this.tag('p', {}, this.esc(config.footerText)),
-      ...this.feedLines(3),
+      ...this.feedLines(PAPER_FEED_LINES),
     ], this.posStyles(w));
 
     for (let i = 0; i < config.copies; i++) {
@@ -112,7 +120,7 @@ export class BrowserPrintAdapter extends PrinterAdapter {
           parts.push(this.tag('p', { align: 'center', small: true, muted: true }, `Via ${via + 1} de ${config.copies}`));
         }
 
-        parts.push(...this.feedLines(3));
+        parts.push(...this.feedLines(PAPER_FEED_LINES));
 
         const html = this.wrapHtml(w, parts, this.posStyles(w));
         await this.silentPrint(html);
@@ -188,6 +196,12 @@ export class BrowserPrintAdapter extends PrinterAdapter {
     return `<!doctype html><html><head><meta charset="utf-8"><style>${extraStyles ?? ''}</style></head><body style="width:${width}">${parts.join('')}</body></html>`;
   }
 
+  /**
+   * The browser has no ESC/POS and no cutter: the margin is blank space at the end of the page.
+   * It is emitted for both the ticket and the test page, and it is the only part of the tail this
+   * transport can honour — `config.autoCut` is described as unavailable on this screen instead of
+   * being silently ignored.
+   */
   private feedLines(count: number): string[] {
     return Array(count).fill('<div class="feed"></div>');
   }

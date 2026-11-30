@@ -100,6 +100,9 @@ public class PrintAgentService extends Service {
         PrintAgentState.clearError();
         PrintAgentState.setRunning(true);
         ensureWorker();
+        // Booked on every start path (screen, boot receiver, watchdog itself): one PendingIntent, so
+        // this moves the same alarm instead of adding another.
+        PrintAgentWatchdog.arm(this);
         updateNotification("Aguardando pedidos aceitos.");
         return START_STICKY;
     }
@@ -420,6 +423,10 @@ public class PrintAgentService extends Service {
         Thread running = worker;
         if (running != null) running.interrupt();
         releaseWakeLock();
+        // Every caller is a deliberate stop — the seller's "Parar", an unpaired phone, a revoked
+        // token — so the heartbeat goes with it. It is deliberately not in onDestroy: a service the
+        // system kills is exactly the case the alarm exists to recover, and it has to stay booked.
+        PrintAgentWatchdog.disarm(this);
         stopForegroundCompat();
         stopSelf();
     }

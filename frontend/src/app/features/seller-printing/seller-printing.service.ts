@@ -567,7 +567,7 @@ export class SellerPrintingService {
         const result: PrintResult = {
           ok: true,
           mode: cfg.connectionType,
-          message: `Teste enviado para ${cfg.printerName}.`,
+          message: `Teste enviado para ${this.printTargetLabel(cfg)}.`,
           printedAtUtc: new Date().toISOString(),
         };
         this.lastResult.set(result);
@@ -621,7 +621,9 @@ export class SellerPrintingService {
       const result: PrintResult = {
         ok: true,
         mode: cfg.connectionType,
-        message: `Pedido #${order.code} enviado para ${cfg.printerName}.`,
+        // The browser fallback has no printer name to show; `printTargetLabel` names it without
+        // claiming a browser printer on the transports that do have a configured device.
+        message: `Pedido #${order.code} enviado para ${this.printTargetLabel(cfg)}.`,
         printedAtUtc: new Date().toISOString(),
       };
       this.lastResult.set(result);
@@ -898,6 +900,17 @@ export class SellerPrintingService {
       this.lastResult.set(result);
       return result;
     }
+  }
+
+  /**
+   * What to call the destination in a success toast. Only the browser fallback may be described
+   * without a name — every other transport prints to a configured device, and saying "a impressora
+   * do navegador" there would point the seller at a printer that was never involved.
+   */
+  private printTargetLabel(cfg: PrintingConfig): string {
+    const name = cfg.printerName.trim();
+    if (name) return name;
+    return cfg.connectionType === 'browser-print' ? 'a impressora do navegador' : 'a impressora da loja';
   }
 
   private toApiPayload(config: PrintingConfig): Record<string, unknown> {

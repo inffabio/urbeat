@@ -767,7 +767,16 @@ public sealed class ApplicationDbContext
         {
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.RecipientUserId);
-            entity.HasIndex(x => new { x.RecipientUserId, x.OrderId, x.Type }).IsUnique();
+            // One notification per (recipient, order, type). Print-agent outages are the exception:
+            // they carry no order, so the scope would be "this seller, forever" and the second real
+            // outage of the day would be rejected by the constraint. Those alerts dedupe by episode
+            // in PrintAgentWatchService instead, so the index skips that type.
+            entity.HasIndex(x => new { x.RecipientUserId, x.OrderId, x.Type })
+                .IsUnique()
+                .HasDatabaseName("IX_Notifications_RecipientUserId_OrderId_Type")
+                // Interpolated from the enum: a renumbered NotificationType must not silently point
+                // this filter at some other type.
+                .HasFilter($"\"Type\" <> {(int)NotificationType.PrintAgentOffline}");
             entity.Property(x => x.Title).HasMaxLength(120);
             entity.Property(x => x.Message).HasMaxLength(500);
         });

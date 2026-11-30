@@ -4,6 +4,8 @@ import {
   analyticsDaysInMonth,
   analyticsMaxWeekBlock,
   analyticsWeekBlockLabel,
+  saoPauloTodayIso,
+  saoPauloYear,
 } from '../../../../core/utils/sao-paulo-date.helper';
 
 interface MonthOption {
@@ -58,12 +60,15 @@ export class DashboardPeriodFilterComponent {
 
   readonly currentYear = computed(() => {
     const year = Number(this.todayIso().slice(0, 4));
-    return Number.isFinite(year) && year > 0 ? year : new Date().getFullYear();
+    return Number.isFinite(year) && year > 0 ? year : saoPauloYear();
   });
 
   readonly currentMonth = computed(() => {
     const month = Number(this.todayIso().slice(5, 7));
-    return Number.isFinite(month) && month >= 1 && month <= 12 ? month : new Date().getMonth() + 1;
+    // Same clock as `currentYear`: a device in another zone must not contribute its month.
+    return Number.isFinite(month) && month >= 1 && month <= 12
+      ? month
+      : Number(saoPauloTodayIso().slice(5, 7));
   });
 
   readonly anchorYear = computed(() => this.parts(this.anchorDate()).year);

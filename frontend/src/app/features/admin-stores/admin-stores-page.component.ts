@@ -16,6 +16,7 @@ import { Subject, catchError, debounceTime, distinctUntilChanged, map, of, switc
 import { AdminStoresService } from '../../core/services/admin-stores.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
 import { ToastService } from '../../core/services/toast.service';
+import { saoPauloFormatter } from '../../core/utils/sao-paulo-date.helper';
 import { StoreLogoAvatarComponent } from '../../shared/components/store-logo-avatar/store-logo-avatar.component';
 import {
   AdminStoreSummary,
@@ -323,7 +324,9 @@ export class AdminStoresPageComponent implements OnInit {
   formatDate(value: string | null): string {
     if (!value) return '—';
 
-    return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short' }).format(new Date(value));
+    // "Atualizada" is a São Paulo date: an admin working after 21:00 local time must not see the
+    // next day, which is what formatting in the browser zone does today.
+    return saoPauloFormatter({ dateStyle: 'short' }).format(new Date(value));
   }
 
   private applyFilterChange(): void {

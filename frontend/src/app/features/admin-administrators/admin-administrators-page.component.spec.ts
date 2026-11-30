@@ -522,4 +522,11 @@ describe('AdminAdministratorsPageComponent', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[role="alertdialog"]')).toBeNull();
   }));
+
+  it('shows "created at" on the São Paulo clock, not the device clock', () => {
+    create([administrator({ id: 'id-4' })]);
+
+    // 02:00 UTC on 14/11 is still 23:00 on 13/11 in São Paulo.
+    expect(fixture.componentInstance.formatDate('2026-11-14T02:00:00Z')).toBe('13/11/2026, 23:00');
+  });
 });
