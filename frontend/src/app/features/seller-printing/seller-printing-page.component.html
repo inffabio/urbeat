@@ -153,7 +153,7 @@
       </div>
 
       <div class="toggle-grid">
-        <label><input type="checkbox" [ngModel]="form().autoPrint" (ngModelChange)="updateFlag('autoPrint', $event)" /> Imprimir automaticamente ao chegar novo pedido</label>
+        <label><input type="checkbox" [ngModel]="form().autoPrint" (ngModelChange)="updateFlag('autoPrint', $event)" /> Imprimir automaticamente ao aceitar o pedido</label>
         <label><input type="checkbox" [ngModel]="form().autoCut" (ngModelChange)="updateFlag('autoCut', $event)" /> Corte automatico (guilhotina)</label>
         <label><input type="checkbox" [ngModel]="form().printKitchenCopy" (ngModelChange)="updateFlag('printKitchenCopy', $event)" /> Via cozinha</label>
         <label><input type="checkbox" [ngModel]="form().printCounterCopy" (ngModelChange)="updateFlag('printCounterCopy', $event)" /> Via balcao</label>

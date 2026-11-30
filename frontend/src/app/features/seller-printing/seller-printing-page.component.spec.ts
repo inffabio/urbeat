@@ -478,6 +478,16 @@ describe('SellerPrintingPageComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('A impressao automatica esta desligada');
   });
 
+  it('labels auto print by the acceptance trigger, not by the order arrival', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const text: string = fixture.nativeElement.textContent;
+
+    expect(text).toContain('Imprimir automaticamente ao aceitar o pedido');
+    expect(text).not.toContain('ao chegar novo pedido');
+  });
+
   it('shows the unpaired state with the code button', () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
