@@ -22,15 +22,21 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
 ## Observações
 
 - O APK Android é gerado a partir de `frontend/` (`npx ng build --configuration production`,
-  `npx cap sync android`, `./gradlew assembleRelease`) e publicado por upload manual: não entra no
-  repositório nem é gerado pelo deploy. Ele assina com o keystore de release configurado em
+  `npx cap sync android`, `./gradlew assembleRelease`) e publicado copiando o artefato para cá; não
+  entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
-  mesma assinatura.
-- **APK publicado em 2026-11-30 é de debug** (assinado pela debug keystore, `com.urbeat.app`, versão
-  1.0.163) para teste em aparelho de loja. Ele não atualiza uma instalação release e a Play/atualização
-  oficial exige o build release com `keystore.properties`. Gerado com JDK 21: o AGP 8.13 falha no
-  `jlink` do Java 26. O APK fica fora do Git (`*.apk` no `.gitignore`), mas é empacotado pelo passo
-  `application` do deploy por já estar em `downloads/`.
+  mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
+- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 2, versão 1.0.164),
+  assinado com `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
+  `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
+  `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave
+  não há atualização in-place dos aparelhos já instalados. O APK fica fora do Git (`*.apk` no
+  `.gitignore`), mas é empacotado pelo passo `application` do deploy por já estar em `downloads/`.
+  Gerado com JDK 21: o AGP 8.13 falha no `jlink` do Java 26. Para publicar, suba `versionCode` e
+  `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`.
+- Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
+  teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o
+  app antes de instalar o APK de release.
 - O MSI Windows é self-contained, instala o agente como serviço de inicialização automática e não
   exige runtime .NET separado.
 - O ZIP Windows permanece como fallback framework-dependent e contém o executável, configuração e
