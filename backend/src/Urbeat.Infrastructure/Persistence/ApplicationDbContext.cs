@@ -56,6 +56,10 @@ public sealed class ApplicationDbContext
 
     public DbSet<OrderPrintJob> OrderPrintJobs => Set<OrderPrintJob>();
 
+    public DbSet<PrintAgentDevice> PrintAgentDevices => Set<PrintAgentDevice>();
+
+    public DbSet<PrintAgentPairingCode> PrintAgentPairingCodes => Set<PrintAgentPairingCode>();
+
     public DbSet<Payment> Payments => Set<Payment>();
 
     public DbSet<PaymentWebhookEvent> PaymentWebhookEvents => Set<PaymentWebhookEvent>();
@@ -1304,6 +1308,11 @@ public sealed class ApplicationDbContext
             // Nullable: rows saved before the seller could choose a transport leave it empty and the
             // client keeps deriving the connection type from the preset.
             entity.Property(x => x.ConnectionType).HasMaxLength(30);
+            // Who consumes a job created from this config. `browser` is the historical behaviour and
+            // the database default, so stores that never paired a phone keep printing on the
+            // dashboard. `ValueGeneratedNever` keeps EF from letting the default override a stored
+            // `browser`/`server-agent` value on updates.
+            entity.Property(x => x.DeliveryMode).HasMaxLength(20).HasDefaultValue("browser").ValueGeneratedNever();
             entity.Property(x => x.MacAddress).HasMaxLength(50);
             entity.Property(x => x.WifiIpAddress).HasMaxLength(45);
             entity.Property(x => x.ItemPriceLayout).HasMaxLength(20).HasDefaultValue("auto");
@@ -1329,6 +1338,8 @@ public sealed class ApplicationDbContext
         builder.ApplyConfiguration(new OutboxMessageConfiguration());
         builder.ApplyConfiguration(new OutboxHandlerDeliveryConfiguration());
         builder.ApplyConfiguration(new OrderPrintJobConfiguration());
+        builder.ApplyConfiguration(new PrintAgentDeviceConfiguration());
+        builder.ApplyConfiguration(new PrintAgentPairingCodeConfiguration());
 
         builder.Entity<OutboxDelivery>(entity =>
         {

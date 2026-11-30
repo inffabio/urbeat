@@ -59,8 +59,8 @@ export class SellerInstallPageComponent {
   readonly platformGuides: PlatformGuide[] = [
     {
       title: 'Android',
-      recommendation: 'Bluetooth + POS-58',
-      detail: 'Melhor opção para balcão móvel ou operação com tablet/celular.',
+      recommendation: 'Agente pareado + impressora Wi-Fi',
+      detail: 'O celular Android imprime os pedidos aceitos mesmo com o painel fechado. Bluetooth continua disponivel para imprimir pelo proprio painel.',
       tone: 'recommended',
     },
     {
@@ -83,6 +83,14 @@ export class SellerInstallPageComponent {
     },
   ];
   readonly agentDownloads: AgentDownloadOption[] = [
+    {
+      label: 'Baixar app Android (agente de impressao)',
+      platform: 'Android',
+      format: '.apk',
+      href: '/downloads/urbeat-print-agent/android/urbeat-print-agent.apk',
+      description: 'Instale no celular Android da loja: ele fica pareado e imprime os pedidos aceitos com o painel fechado.',
+      badges: ['Android', 'Imprime em segundo plano', 'Aparelho separado'],
+    },
     {
       label: 'Baixar agent para Windows',
       platform: 'Windows',

@@ -1,0 +1,144 @@
+<section class="pairing-page">
+  <header class="dashboard-topbar">
+    <div>
+      <div class="page-title-wrap">
+        <h1 class="page-title">Impressao no celular</h1>
+      </div>
+      <p class="page-subtitle">Conecte este Android a loja para imprimir os pedidos aceitos mesmo com o painel fechado.</p>
+    </div>
+    <div class="top-actions">
+      <a class="pairing-secondary-button" routerLink="/app/configuracoes/impressao">Configuracoes de impressao</a>
+    </div>
+  </header>
+
+  @if (!supported) {
+    <div class="pairing-notice">
+      <ion-icon name="phone-portrait-outline"></ion-icon>
+      <div>
+        <strong>Este aparelho nao e um celular Android</strong>
+        <p>O agente de impressao so roda dentro do app Android. Abra esta tela no celular que vai ficar ao lado da impressora.</p>
+      </div>
+    </div>
+    <a class="pairing-secondary-button pairing-back-link" routerLink="/app/instalar">Ver como instalar o app</a>
+  } @else {
+    <div class="pairing-shell">
+      <div class="pairing-card">
+        <div class="card-head compact">
+          <span>{{ status()?.paired ? 'Aparelho conectado' : 'Aguardando o codigo' }}</span>
+          <h2>Parear este celular</h2>
+          <p>
+            O codigo aparece no painel da loja, em Configuracoes &gt; Impressao, no cartao
+            <strong>Agente Android</strong>.
+          </p>
+        </div>
+
+        @if (error(); as message) {
+          <p class="error-msg" role="alert">{{ message }}</p>
+        }
+
+        @if (!status()?.paired) {
+          <label class="pairing-label" for="pairing-code">Codigo de 6 caracteres</label>
+          <div class="pairing-code-row">
+            <input
+              id="pairing-code"
+              class="pairing-code-input"
+              type="text"
+              [value]="code()"
+              (input)="onCodeInput($event)"
+              maxlength="6"
+              inputmode="text"
+              autocomplete="one-time-code"
+              autocapitalize="characters"
+              spellcheck="false"
+              placeholder="ABCDEF"
+              [disabled]="busy()"
+            />
+            <button
+              type="button"
+              class="pairing-primary-button"
+              (click)="pair()"
+              [disabled]="busy() || code().length !== 6"
+            >
+              {{ busy() ? 'Pareando...' : 'Parear celular' }}
+            </button>
+          </div>
+          <p class="helper-copy">O codigo usa 6 caracteres, nao tem I nem O e expira em 10 minutos.</p>
+
+          <ol class="pairing-steps">
+            <li>No painel da loja, abra Impressao e gere o codigo de pareamento.</li>
+            <li>Digite o codigo acima e toque em <strong>Parear celular</strong>.</li>
+            <li>Deixe este aparelho ligado, no Wi-Fi da loja e perto da impressora.</li>
+          </ol>
+        } @else {
+          <div class="pairing-status" [class.is-printing]="status()!.running">
+            <div>
+              <strong>{{ status()!.deviceName || 'Celular conectado' }}</strong>
+              <p>
+                {{ healthLabel() }}
+                @if (lastSeenLabel()) {
+                  &middot; ultimo contato {{ lastSeenLabel() }}
+                }
+              </p>
+            </div>
+            @if (lastTicketLabel(); as ticket) {
+              <small>{{ ticket }}</small>
+            }
+          </div>
+
+          <div class="pairing-actions">
+            @if (status()!.running) {
+              <button type="button" class="pairing-secondary-button" (click)="stopAgent()" [disabled]="busy()">
+                Parar impressao
+              </button>
+            } @else {
+              <button type="button" class="pairing-primary-button" (click)="startAgent()" [disabled]="busy()">
+                Voltar a imprimir
+              </button>
+            }
+            <button type="button" class="pairing-danger-button" (click)="unpair()" [disabled]="busy()">
+              Desconectar celular
+            </button>
+          </div>
+        }
+
+        @if (notificationsDenied()) {
+          <p class="helper-copy">
+            Sem a permissao de notificacoes o aviso de impressao ativa nao aparece no celular. Voce pode liberar
+            isso nas configuracoes do Android.
+          </p>
+        }
+
+        @if (bluetoothDenied()) {
+          <p class="helper-copy" role="alert">
+            Sem a permissao de Bluetooth o celular nao consegue falar com a impressora: o Android 12 ou
+            mais novo exige essa liberacao, e o agente imprime com o painel fechado. Libere em
+            Configuracoes do Android &gt; Apps &gt; urbeat &gt; Permissoes &gt; Dispositivos por perto.
+          </p>
+        }
+
+        @if (lastErrorLabel(); as lastError) {
+          <div class="pairing-warning">
+            <ion-icon name="alert-circle-outline"></ion-icon>
+            <p>{{ lastError }}</p>
+          </div>
+        }
+      </div>
+
+      <aside class="pairing-copy-card">
+        <div class="card-head compact">
+          <span>Como funciona</span>
+          <h2>O que este celular faz</h2>
+        </div>
+        <ul>
+          <li>Busca no servidor os pedidos aceitos e imprime na impressora cadastrada da loja.</li>
+          @if (printsOverBluetooth()) {
+            <li>Imprime por Bluetooth na impressora do balcao, e por isso precisa da permissao de Dispositivos por perto.</li>
+          } @else {
+            <li>Precisa ficar ligado, no Wi-Fi da loja e com o app instalado.</li>
+          }
+          <li>Enquanto nenhum celular estiver pareado, os pedidos esperam no servidor.</li>
+        </ul>
+      </aside>
+    </div>
+  }
+</section>

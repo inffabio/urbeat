@@ -11,7 +11,7 @@ import { toPrintableItem } from './printable-item.mapper';
 import { PrinterAdapterRegistry } from './printer-adapter-registry';
 import { httpErrorMessage } from './printer-http-error';
 import { buildSelectablePrinters, PrinterCatalogEntry } from './printer-catalog';
-import { adapterIdForConnection, LocalAgentStatus, PrintableOrder, PrintableOrderItem, PrintingConfig, PrintResult, PrinterConnectionType, PrinterPaperWidth, PrinterPresetResponse } from './seller-printing.models';
+import { adapterIdForConnection, LocalAgentStatus, PrintAgentAttentionJob, PrintAgentAttentionJobsResponse, PrintAgentPairingCode, PrintAgentReprintResponse, PrintAgentStatus, PrintDeliveryMode, PrintableOrder, PrintableOrderItem, PrintingConfig, PrintResult, PrinterConnectionType, PrinterPaperWidth, PrinterPresetResponse } from './seller-printing.models';
 
 const STORAGE_KEY = 'urbeat:seller-printing-config';
 const LOCAL_AGENT_TOKEN_STORAGE = 'urbeat:local-agent-token';
@@ -23,6 +23,7 @@ interface StorePrintingConfigResponse {
   printerName?: string;
   connectionType?: string | null;
   macAddress?: string | null;
+  deliveryMode?: string | null;
   wifiIpAddress?: string | null;
   wifiPort?: number;
   paperWidth?: string;
@@ -80,6 +81,7 @@ const DEFAULT_CONFIG: PrintingConfig = {
   savedMacAddress: '',
   wifiIpAddress: '',
   wifiPort: 9100,
+  deliveryMode: 'browser',
   printPhoneNumber: true,
   printAddress: true,
   printOrderNotes: true,
@@ -146,6 +148,24 @@ export class SellerPrintingService {
     printers: [],
     message: 'Agente local indisponivel neste desktop.',
   });
+  /**
+   * Pairing state of the Android device. `null` until the first successful read or when the request
+   * failed — the page shows an unknown state instead of "not paired" on a network error.
+   */
+  readonly agentStatus = signal<PrintAgentStatus | null>(null);
+  readonly agentPairingCode = signal<PrintAgentPairingCode | null>(null);
+  readonly agentBusy = signal(false);
+  readonly agentError = signal<string | null>(null);
+  /**
+   * Tickets the phone could not print. Empty is the healthy answer; `agentAttentionFailed` tells the
+   * card that the empty list means "we could not ask" instead of "nothing to reprint".
+   */
+  readonly agentAttention = signal<PrintAgentAttentionJob[]>([]);
+  readonly agentAttentionFailed = signal(false);
+  /** Cursor of the ticket being reprinted now; blocks a second tap on any row. */
+  readonly agentReprintingCursor = signal<number | null>(null);
+  /** Confirmation of the last successful reprint, shown once under the list. */
+  readonly agentReprintNotice = signal<string | null>(null);
 
   get bluetoothState() {
     return this.bt.state;
@@ -195,6 +215,104 @@ export class SellerPrintingService {
     } catch {
       const local = this.loadLocalFallback();
       this.config.set(local);
+    }
+  }
+
+  /** Reads who is paired to this store and whether the device polled inside the online window. */
+  async loadAgentStatus(): Promise<void> {
+    try {
+      this.agentStatus.set(await firstValueFrom(this.api.get<PrintAgentStatus>('/api/seller/printing/agent/status')));
+      this.agentError.set(null);
+    } catch {
+      this.agentStatus.set(null);
+    }
+  }
+
+  /**
+   * Issues a single-use pairing code. The previous outstanding code is invalidated server-side, so
+   * the seller can just press again when the first one expires.
+   */
+  async issueAgentPairingCode(): Promise<PrintAgentPairingCode | null> {
+    if (this.agentBusy()) return null;
+
+    this.agentBusy.set(true);
+    this.agentError.set(null);
+    try {
+      const issued = await firstValueFrom(
+        this.api.post<PrintAgentPairingCode>('/api/seller/printing/agent/pairing-code', null),
+      );
+      this.agentPairingCode.set(issued);
+      return issued;
+    } catch (error) {
+      this.agentPairingCode.set(null);
+      this.agentError.set(httpErrorMessage(error) ?? 'Nao foi possivel gerar o codigo de pareamento.');
+      return null;
+    } finally {
+      this.agentBusy.set(false);
+    }
+  }
+
+  /**
+   * Revokes the paired device and puts the jobs it holds back in the queue. Returns `false` only
+   * when the server refused; the page keeps the old status so the seller knows it did not happen.
+   */
+  async unpairAgent(): Promise<boolean> {
+    if (this.agentBusy()) return false;
+
+    this.agentBusy.set(true);
+    this.agentError.set(null);
+    try {
+      await firstValueFrom(this.api.delete<void>('/api/seller/printing/agent'));
+      this.agentPairingCode.set(null);
+      this.agentStatus.set({ paired: false, deviceName: null, platform: null, appVersion: null, lastSeenAtUtc: null, isOnline: false });
+      // The list belongs to the phone that held the queue; it is reloaded when the next one pairs.
+      this.agentAttention.set([]);
+      this.agentAttentionFailed.set(false);
+      this.agentReprintNotice.set(null);
+      return true;
+    } catch (error) {
+      this.agentError.set(httpErrorMessage(error) ?? 'Nao foi possivel desconectar o aparelho.');
+      return false;
+    } finally {
+      this.agentBusy.set(false);
+    }
+  }
+
+  /** Tickets the paired phone reported as failed or ambiguous; the device never retries them. */
+  async loadAgentAttentionJobs(): Promise<void> {
+    try {
+      const response = await firstValueFrom(
+        this.api.get<PrintAgentAttentionJobsResponse>('/api/seller/printing/agent/jobs'),
+      );
+      this.agentAttention.set(response.items ?? []);
+      this.agentAttentionFailed.set(false);
+    } catch {
+      this.agentAttentionFailed.set(true);
+    }
+  }
+
+  /**
+   * Asks the server to queue a fresh copy of a failed/ambiguous ticket. The copy is a new job, so the
+   * original row stays as the record of the failure; tapping twice is safe because the server returns
+   * the copy it already queued while the phone has not claimed it yet.
+   */
+  async reprintAgentJob(cursor: number): Promise<boolean> {
+    if (this.agentReprintingCursor() !== null) return false;
+
+    this.agentReprintingCursor.set(cursor);
+    this.agentError.set(null);
+    this.agentReprintNotice.set(null);
+    try {
+      await firstValueFrom(
+        this.api.post<PrintAgentReprintResponse>(`/api/seller/printing/agent/jobs/${cursor}/reprint`, null),
+      );
+      this.agentReprintNotice.set('Reimpressao enviada para o celular.');
+      return true;
+    } catch (error) {
+      this.agentError.set(httpErrorMessage(error) ?? 'Nao foi possivel reimprimir o cupom.');
+      return false;
+    } finally {
+      this.agentReprintingCursor.set(null);
     }
   }
 
@@ -540,6 +658,7 @@ export class SellerPrintingService {
       savedMacAddress,
       wifiIpAddress,
       wifiPort: this.normalizeWifiPort(config.wifiPort),
+      deliveryMode: this.normalizeDeliveryMode(config.deliveryMode),
       itemPriceLayout: config.itemPriceLayout === 'two-lines' ? 'two-lines' : 'auto',
     };
   }
@@ -568,6 +687,10 @@ export class SellerPrintingService {
     return Number.isInteger(port) && (port ?? 0) >= 1 && (port ?? 0) <= 65535
       ? (port as number)
       : DEFAULT_CONFIG.wifiPort;
+  }
+
+  private normalizeDeliveryMode(mode: string | undefined): PrintDeliveryMode {
+    return mode === 'server-agent' ? 'server-agent' : 'browser';
   }
 
   private saveLocal(config: PrintingConfig): void {
@@ -632,6 +755,9 @@ export class SellerPrintingService {
       // keep what the seller already has on this device instead of blanking the field.
       wifiIpAddress: remote.wifiIpAddress ?? this.config().wifiIpAddress,
       wifiPort: remote.wifiPort ?? DEFAULT_CONFIG.wifiPort,
+      // Store-level, unlike the transport: a device never overrides the delivery channel locally,
+      // because the backend already decided it on every accepted order.
+      deliveryMode: this.normalizeDeliveryMode(remote.deliveryMode ?? undefined),
       // The adapter follows the transport in use. It is never inherited from the preset: a preset
       // picked for Wi-Fi may be used over Bluetooth afterwards, and inheriting its adapter would
       // print through the wrong device while the screen says Bluetooth.
@@ -793,6 +919,7 @@ export class SellerPrintingService {
       // so switching printers back and forth does not erase what the seller typed.
       wifiIpAddress: isPrivateIpv4(config.wifiIpAddress) ? config.wifiIpAddress : null,
       wifiPort: config.wifiPort,
+      deliveryMode: config.deliveryMode,
       paperWidth: config.paperWidth,
       copies: config.copies,
       autoPrint: config.autoPrint,

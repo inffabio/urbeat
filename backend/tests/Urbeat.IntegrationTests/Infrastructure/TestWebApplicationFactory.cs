@@ -23,6 +23,7 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
     private readonly int? _passwordRecoveryPermitLimit;
     private readonly bool _useFakeEmail;
     private readonly int? _adminStoreContextPermitLimit;
+    private readonly int? _printAgentPairPermitLimit;
 
     public TestWebApplicationFactory()
         : this(adminRecoveryEnabled: false, adminRecoveryKey: null)
@@ -49,12 +50,30 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
         int? passwordRecoveryPermitLimit,
         bool useFakeEmail,
         int? adminStoreContextPermitLimit)
+        : this(
+            adminRecoveryEnabled,
+            adminRecoveryKey,
+            passwordRecoveryPermitLimit,
+            useFakeEmail,
+            adminStoreContextPermitLimit,
+            printAgentPairPermitLimit: null)
+    {
+    }
+
+    internal TestWebApplicationFactory(
+        bool adminRecoveryEnabled,
+        string? adminRecoveryKey,
+        int? passwordRecoveryPermitLimit,
+        bool useFakeEmail,
+        int? adminStoreContextPermitLimit,
+        int? printAgentPairPermitLimit)
     {
         _adminRecoveryEnabled = adminRecoveryEnabled;
         _adminRecoveryKey = adminRecoveryKey;
         _passwordRecoveryPermitLimit = passwordRecoveryPermitLimit;
         _useFakeEmail = useFakeEmail;
         _adminStoreContextPermitLimit = adminStoreContextPermitLimit;
+        _printAgentPairPermitLimit = printAgentPairPermitLimit;
     }
 
     /// <summary>Fake e-mail transport shared with the host when <c>useFakeEmail</c> is enabled.</summary>
@@ -114,7 +133,11 @@ public sealed class TestWebApplicationFactory : WebApplicationFactory<Program>
                 // Store-context buckets are generous by default so unrelated tests never throttle;
                 // the rate-limit test opts into a tiny explicit bucket.
                 ["RateLimiting:AdminStoreContextPermitLimit"] = (_adminStoreContextPermitLimit ?? 10000).ToString(),
-                ["RateLimiting:AdminStoreContextWindowSeconds"] = _adminStoreContextPermitLimit is null ? "1" : "60"
+                ["RateLimiting:AdminStoreContextWindowSeconds"] = _adminStoreContextPermitLimit is null ? "1" : "60",
+                // Pairing attempts are budgeted per IP; unrelated tests redeem a code or mistype one
+                // occasionally and must never be throttled by that.
+                ["RateLimiting:PrintAgentPairPermitLimit"] = (_printAgentPairPermitLimit ?? 10000).ToString(),
+                ["RateLimiting:PrintAgentPairWindowSeconds"] = _printAgentPairPermitLimit is null ? "1" : "600"
             });
         });
 

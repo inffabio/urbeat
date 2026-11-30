@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+. Same reasoning as `backup_rules.xml`: the print agent's keystore key is not backed up,
+  so neither its token nor the cursors it remembers should be — a job printed on the old phone is
+  not a job this one printed.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="print_agent.xml" />
+        <exclude domain="sharedpref" path="print_agent_ledger.xml" />
+        <exclude domain="sharedpref" path="print_agent_inflight.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="print_agent.xml" />
+        <exclude domain="sharedpref" path="print_agent_ledger.xml" />
+        <exclude domain="sharedpref" path="print_agent_inflight.xml" />
+    </device-transfer>
+</data-extraction-rules>

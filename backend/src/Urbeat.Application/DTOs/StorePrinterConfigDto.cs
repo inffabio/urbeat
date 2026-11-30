@@ -22,6 +22,14 @@ public sealed class StorePrinterConfigRequestDto
     [MaxLength(50)]
     public string? MacAddress { get; set; }
 
+    // Who consumes the print job of an accepted order. `browser` keeps today's behaviour (the open
+    // dashboard prints); `server-agent` hands it to the paired Android device. Defaulted so an older
+    // client that does not know the field cannot switch a store to the agent by accident.
+    [Required]
+    [MaxLength(20)]
+    [RegularExpression(@"\A(browser|server-agent)\z")]
+    public string DeliveryMode { get; set; } = "browser";
+
     [MaxLength(45)]
     public string? WifiIpAddress { get; set; }
 
@@ -82,6 +90,7 @@ public sealed class StorePrinterConfigResponseDto
     public string PrinterName { get; set; } = string.Empty;
     public string? ConnectionType { get; set; }
     public string? MacAddress { get; set; }
+    public string DeliveryMode { get; set; } = "browser";
     public string? WifiIpAddress { get; set; }
     public int WifiPort { get; set; }
     public int Copies { get; set; }

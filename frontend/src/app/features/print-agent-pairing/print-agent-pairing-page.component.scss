@@ -1,0 +1,307 @@
+/* Pairing screen: the phone side of the Android print agent, inside the seller dashboard shell.
+   Same card vocabulary as the printing settings screen, so both read as one surface. */
+:host {
+  display: block;
+}
+
+.pairing-page {
+  width: 100%;
+  max-width: 1200px;
+  margin: 0;
+  padding-bottom: 48px;
+}
+
+.pairing-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+
+.pairing-card,
+.pairing-copy-card {
+  display: grid;
+  gap: 14px;
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 22px;
+  background: var(--app-surface, #fff);
+  padding: 16px;
+}
+
+.card-head {
+  display: grid;
+  gap: 4px;
+
+  span {
+    width: fit-content;
+    border-radius: 999px;
+    background: var(--app-brand-soft, #fdecee);
+    color: var(--app-brand, #d54a51);
+    font-size: 11px;
+    font-weight: 800;
+    padding: 6px 10px;
+  }
+
+  h2 {
+    margin: 2px 0 0;
+    color: var(--app-ink, #161616);
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+
+  p {
+    margin: 0;
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 12px;
+    line-height: 1.55;
+
+    strong {
+      color: var(--app-ink, #161616);
+      font-weight: 800;
+    }
+  }
+}
+
+.pairing-label {
+  color: var(--app-text-secondary, #5a5a63);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.pairing-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 10px;
+}
+
+/* The code is read off the dashboard and typed here, so it keeps the dashboard's monospace voice. */
+.pairing-code-input {
+  flex: 1 1 220px;
+  min-height: 56px;
+  border: 1px dashed var(--app-brand, #d54a51);
+  border-radius: 16px;
+  background: var(--app-brand-soft, #fdecee);
+  color: var(--app-brand, #d54a51);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-align: center;
+  text-transform: uppercase;
+  padding: 0 12px;
+
+  &::placeholder {
+    color: color-mix(in srgb, var(--app-brand, #d54a51) 40%, white);
+  }
+
+  &:focus {
+    outline: none;
+    border-style: solid;
+    box-shadow: 0 0 0 3px var(--app-brand-shadow, rgba(213, 74, 81, 0.18));
+  }
+
+  &:disabled {
+    opacity: 0.7;
+  }
+}
+
+.pairing-primary-button,
+.pairing-secondary-button,
+.pairing-danger-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  border-radius: 12px;
+  padding: 0 16px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pairing-primary-button {
+  border: 0;
+  background: var(--app-brand, #d54a51);
+  color: var(--app-surface, #fff);
+
+  &:hover:not(:disabled) {
+    background: var(--app-brand-dark, #b63a41);
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.pairing-secondary-button {
+  border: 1px solid var(--app-border-light, #eadfd6);
+  background: var(--app-surface, #fff);
+  color: var(--app-ink, #161616);
+
+  &:hover {
+    border-color: var(--app-border-medium, #d6d0cc);
+  }
+}
+
+.pairing-danger-button {
+  border: 1px solid var(--app-error-border, #fecaca);
+  background: var(--app-error-bg, #fef2f2);
+  color: var(--app-error, #d32f2f);
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.helper-copy {
+  margin: 0;
+  color: var(--app-text-secondary, #6f6f76);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.pairing-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--app-text-secondary, #5a5a63);
+  font-size: 12px;
+  line-height: 1.55;
+
+  strong {
+    color: var(--app-ink, #161616);
+    font-weight: 800;
+  }
+}
+
+.pairing-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 16px;
+  background: var(--app-surface, #fff);
+  padding: 12px;
+
+  strong {
+    display: block;
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  p {
+    margin: 2px 0 0;
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  small {
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  &.is-printing {
+    border-color: color-mix(in srgb, var(--app-success-green, #119441) 26%, white);
+    background: color-mix(in srgb, var(--app-success-green, #119441) 10%, white);
+  }
+}
+
+.pairing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pairing-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--app-error-border, #fecaca);
+  border-radius: 12px;
+  background: var(--app-error-bg, #fef2f2);
+  color: var(--app-error, #d32f2f);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 10px 12px;
+
+  ion-icon {
+    flex: 0 0 auto;
+    font-size: 16px;
+    margin-top: 1px;
+  }
+
+  p {
+    margin: 0;
+  }
+}
+
+.error-msg {
+  margin: 0;
+  color: var(--app-error, #d32f2f);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pairing-copy-card ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--app-text-secondary, #5a5a63);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.pairing-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 16px;
+  background: var(--app-bg-warm, #fbf7f2);
+  padding: 14px;
+
+  ion-icon {
+    flex: 0 0 auto;
+    color: var(--app-brand, #d54a51);
+    font-size: 20px;
+  }
+
+  strong {
+    display: block;
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  p {
+    margin: 4px 0 0;
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+}
+
+.pairing-back-link {
+  margin-top: 12px;
+}
+
+@media (max-width: 900px) {
+  .pairing-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

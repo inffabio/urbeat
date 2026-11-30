@@ -13,4 +13,10 @@ public static class AuthorizationPolicies
     /// administrator only passes when a valid, matching server-side store context is attached.
     /// </summary>
     public const string StoreAccess = nameof(StoreAccess);
+
+    /// <summary>
+    /// A paired Android print agent. The scheme is pinned on the policy so a seller or customer JWT
+    /// can never satisfy it, and the device token can never satisfy a user policy.
+    /// </summary>
+    public const string PrintAgentOnly = nameof(PrintAgentOnly);
 }

@@ -1,8 +1,8 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 205 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 214 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
-features funcionais e 46 subpastas de fluxo.
+features funcionais e 47 subpastas de fluxo.
 
 ## 1. Escopo e o que a coleção não é
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 46 subpastas e 205 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 47 subpastas e 214 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,14 +45,15 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 205 |
-| Anônimas (`No Auth`) | 49 |
-| `sellerToken` (`SellerOnly` + `StoreAccess`) | 91 |
+| Ações REST + webhooks | 214 |
+| Anônimas (`No Auth`) | 50 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 96 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
+| `printAgentToken` (`PrintAgentOnly`) | 3 |
 | `adminToken` | 45 |
-| `read` | 86 |
-| `write` | 40 |
-| `destructive` | 76 |
+| `read` | 88 |
+| `write` | 42 |
+| `destructive` | 81 |
 | `webhook` | 3 |
 
 ## 4. Ambiente (somente OCI)
@@ -85,7 +86,7 @@ host da API que for usar — `https://api.urbeat.com.br` na OCI, ou o host local
 seção anterior. O valor fica criptografado no Vault local e nunca é versionado.
 
 Sem a variável no Vault, o Postman envia a URL literal e a requisição falha; as
-outras 204 requisições continuam funcionando somente com `baseUrl`.
+outras 211 requisições continuam funcionando somente com `baseUrl`.
 
 A URL OCI da API é `https://api.urbeat.com.br`, host publicado pelo nginx da
 infraestrutura (`scripts/criarDeployOracleCloud/05-configure-nginx.ps1` cria o vhost
@@ -211,9 +212,9 @@ Todas as variáveis são de **ambiente**, nunca de coleção. Catálogo:
 | Controle | `runMode`, `allowWebhooks`, `lastLoginRole` |
 | URLs/dados públicos | `baseUrl`, `webBaseUrl`, `webhookPublicUrl`, `cep`, `neighborhood`, `cuisineType`, `storePath`, `storeSlug`, `landingSection`, `cityId`, `printerPresetId` |
 | Credenciais (secret) | `customerEmail`, `newCustomerEmail`, `customerPassword`, `newCustomerPassword`, `sellerEmail`, `sellerPassword`, `adminEmail`, `adminPassword`, `adminRecoveryKey`, `newAdminPassword`, `newAdminPasswordConfirm`, `newAdminEmail` |
-| Tokens (secret) | `customerToken`, `sellerToken`, `adminToken` |
-| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `administratorId`, `planId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence` |
-| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `whatsappVerifyToken`, `asaasWebhookToken`, `paymentGatewayAccessToken`, `adminAccountToken`, `rolePromotionToken`, `storeContextToken`, `printerBase64Data` |
+| Tokens (secret) | `customerToken`, `sellerToken`, `adminToken`, `printAgentToken` |
+| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `administratorId`, `planId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence`, `cursor` |
+| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `whatsappVerifyToken`, `asaasWebhookToken`, `paymentGatewayAccessToken`, `adminAccountToken`, `rolePromotionToken`, `storeContextToken`, `printerBase64Data`, `printAgentPairingCode`, `claimToken` |
 
 Notas de captura:
 
@@ -235,6 +236,15 @@ Notas de captura:
   possui bearer de sessão.
 - `printerBase64Data` fica vazio e marcado como secret: o conteúdo depende do
   modelo físico da impressora.
+- `printAgentPairingCode` recebe o `code` de
+  `POST /api/seller/printing/agent/pairing-code` (seis caracteres, uso único, 10
+  minutos).
+- `printAgentToken` recebe o `token` de `POST /api/print-agent/pair`; é um token
+  opaco de aparelho, devolvido uma única vez, não um JWT de sessão.
+- `cursor` e `claimToken` são capturados por `POST /api/print-agent/jobs/next`;
+  `cursor` é o id do job na rota de ack e `claimToken` prova o lease. Os dois só
+  são gravados quando a resposta é `200`; com fila vazia (`204`) os valores
+  anteriores permanecem.
 - **Limpeza**: exportar um ambiente preenchido grava tokens/senhas em texto claro.
   Antes de exportar ou compartilhar, use `Environment → Clear values` e reimporte o
   arquivo original. Prefira Postman Vault (`{{vault:chave}}`) quando disponível.
@@ -243,6 +253,64 @@ Notas de captura:
   valor dela é versionado.
 - Tokens JWT, cookies, `asaas-access-token` e access tokens de gateway nunca devem
   ser colados em issues, chats, logs ou capturas de tela.
+
+### Agente Android de impressão
+
+- O pareamento tem duas metades: o vendedor gera um código de seis caracteres em
+  `POST /api/seller/printing/agent/pairing-code` e o app troca o código pelo token
+  do aparelho em `POST /api/print-agent/pair`. A rota de pareamento é anônima de
+  propósito — o código é a credencial — e devolve o token uma única vez. Cada
+  código é de uso único, dura 10 minutos e um código novo invalida o anterior
+  ainda não usado.
+- A resposta do pareamento traz `connectionType` com o transporte da impressora
+  da loja (`wifi`, `android-bluetooth`, …), ou `null` se a loja ainda não tem
+  impressora. O app usa esse campo para pedir a permissão `BLUETOOTH_CONNECT` do
+  Android 12+ na hora do pareamento, com a tela aberta — quando o agente imprime,
+  o painel está fechado e ninguém responderia ao diálogo.
+- `printAgentToken` é um token opaco de aparelho, não um JWT de sessão: use
+  `Authorization: Bearer {{printAgentToken}}` nas rotas `/api/print-agent/*`. Ele
+  não substitui `sellerToken` nem abre rotas de vendedor.
+- `POST /api/print-agent/jobs/next` reserva o próximo job do canal do agente por 3
+  minutos e captura `cursor`/`claimToken` quando a resposta é `200`; fila vazia
+  responde `204` e não altera as variáveis. O `targetSnapshotJson` diz onde o
+  cupom sai: `wifi` usa `wifiIpAddress`/`wifiPort` por TCP 9100 e
+  `android-bluetooth` usa `macAddress` pelo Serial Port Profile. Para o agente
+  imprimir de fato, o `PUT /api/printer-config/store` precisa de
+  `deliveryMode = server-agent` com um desses dois transportes; os demais são
+  aceitos na configuração, mas o aparelho responde `failed` e o cupom cai na
+  lista de pendências do painel.
+- `POST /api/print-agent/jobs/{cursor}/ack` envia `completed`, `failed` ou
+  `ambiguous`. `404` significa job de outra loja/canal e `409` significa reserva
+  perdida ou já confirmada; `409` é definitivo para aquela claim, então não
+  reenvie o mesmo `claimToken`. Nenhum dos dois devolve o corpo de
+  `PrintAgentAckResult`: o `ProblemDetailsMiddleware` os reescreve como
+  `application/problem+json`.
+- `DELETE /api/seller/printing/agent` despareia: revoga o token (as rotas do
+  agente passam a responder `401`) e devolve à fila os jobs que o aparelho
+  segurava. Parear outro celular rotaciona o token e invalida o anterior.
+- `GET /api/seller/printing/agent/status` mostra `paired` e `isOnline`; o
+  aparelho conta como online enquanto pairou, buscou job ou enviou
+  `POST /api/print-agent/heartbeat` nos últimos 2 minutos.
+- `GET /api/seller/printing/agent/jobs` lista os jobs do canal `server-agent` que
+  o aparelho reportou como `failed` ou `ambiguous`, do mais recente para o mais
+  antigo (no máximo 50). O aparelho não os repete sozinho; a decisão de reimprimir
+  é do vendedor. Uma reimpressão confirmada como `completed` tira o pedido da
+  lista, porque o cupom já chegou ao papel e reimprimir de novo seria duplicata.
+  `404` quando a conta não tem loja.
+- `POST /api/seller/printing/agent/jobs/{cursor}/reprint` enfileira uma nova cópia
+  `Pending` do pedido para o aparelho pareado, renderizada com a configuração de
+  impressora atual e marcada como reimpressão; a resposta traz o `cursor` do novo
+  job. É idempotente por pedido enquanto houver cópia pendente. `404` quando o job
+  não existe, é de outra loja ou não está `failed|ambiguous`; `409` quando a loja
+  não tem impressora configurada. É `destructive` na coleção porque dispara
+  impressão física — o `{{cursor}}` vem do item da lista de atenção (a captura
+  automática de `cursor`/`claimToken` pertence ao fluxo de `jobs/next` + `ack`,
+  então não sobrescreva essas variáveis no meio desse fluxo).
+- `POST /api/print-agent/pair` tem limite de tentativas por IP; estouro responde
+  `429`. Código inválido, expirado ou já usado responde `400` com a mesma
+  mensagem, de propósito, para não servir de oráculo.
+- As cinco rotas de vendedor (`pairing-code`, `status`, `jobs`, o `reprint` e o
+  `DELETE`) não enviam `storeId`: a loja vem da conta autenticada.
 
 ## 9. Fluxo local mínimo
 
@@ -381,7 +449,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (205 ações, 14 features, 46 subpastas)
+# Cobertura: controllers -> mapa -> coleção (214 ações, 14 features, 47 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -399,7 +467,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 205 requisições em `read-only`, `write`, `destructive`,
+as 214 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -473,7 +541,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 205 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 214 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.
@@ -553,6 +621,17 @@ Asserts dos GETs públicos:
     descrição seguem o contrato real, não o shape do controller. `port` é validado
     antes de abrir o socket (`< 0` ou `> 65535` → `"Porta invalida."`; `0` ou
     ausente → `9100`) e base64 malformado responde `400`, não `500`.
+  - `PUT /api/printer-config/store` ganhou `deliveryMode` (`browser` ou
+    `server-agent`, padrão `browser`) para escolher quem consome o job da venda:
+    o dashboard aberto ou o aparelho Android pareado. O DTO marca o campo como
+    `[Required]`; envie o valor explicitamente.
+  - `POST /api/print-agent/jobs/{cursor}/ack` devolve `PrintAgentAckResult` com
+    `outcome` serializado numericamente (`0` = aceito) no `200`, porque a WebApi
+    não registra `JsonStringEnumConverter` global; o corpo da requisição continua
+    sendo string (`completed`, `failed`, `ambiguous`). `404` e `409` são reescritos
+    pelo `ProblemDetailsMiddleware` e não entregam esse corpo. A coleção não salva
+    exemplo de resposta de ack para não fixar um shape divergente do contrato
+    documentado.
 
 ## 17. Segurança
 

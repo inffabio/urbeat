@@ -19,4 +19,14 @@ android {
 
 dependencies {
     implementation project(':capacitor-android')
+    // capacitor-android keeps this as an `implementation` dependency, so NotificationCompat has to
+    // be asked for explicitly; the version stays the one the app already resolved.
+    implementation "androidx.core:core:${project.hasProperty('androidxCoreVersion') ? rootProject.ext.androidxCoreVersion : '1.17.0'}"
+
+    // The agent's decisions — digest check, backoff, failed vs. ambiguous — are plain Java on
+    // purpose, so they run on the JVM without an emulator.
+    testImplementation "junit:junit:${project.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'}"
+    // android.jar ships org.json as throwing stubs, so the real parser is needed to read a job in
+    // a JVM test. It does not reach the APK: `testImplementation` stays off the app's classpath.
+    testImplementation 'org.json:json:20240303'
 }

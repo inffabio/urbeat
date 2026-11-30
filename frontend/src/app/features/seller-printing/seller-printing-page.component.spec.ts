@@ -35,6 +35,7 @@ describe('SellerPrintingPageComponent', () => {
         itemPriceLayout: 'auto',
         wifiIpAddress: '',
         wifiPort: 9100,
+        deliveryMode: 'browser',
         footerText: 'Obrigado pela preferencia.',
         savedMacAddress: '',
         adapterId: 'local-agent',
@@ -44,6 +45,14 @@ describe('SellerPrintingPageComponent', () => {
       saveError: signal<string | null>(null),
       loadingPresets: signal(false),
       agentHealth: signal({ available: true, mode: 'local-agent', printers: ['POS-58 Balcao'], message: 'Agente local detectado.' }),
+      agentStatus: signal(null),
+      agentPairingCode: signal(null),
+      agentBusy: signal(false),
+      agentError: signal<string | null>(null),
+      agentAttention: signal([]),
+      agentAttentionFailed: signal(false),
+      agentReprintingCursor: signal<number | null>(null),
+      agentReprintNotice: signal<string | null>(null),
       catalogEntries: signal([
         { id: 'generic-pos-58-bluetooth-android', name: 'Generica 58mm Bluetooth', manufacturer: 'Generica', paperWidth: '58mm', protocol: 'esc-pos', transport: 'android-bluetooth', connectionType: 'android-bluetooth', platforms: ['android'], source: 'catalog' },
         { id: 'generic-pos-58-usb', name: 'Generica 58mm USB', manufacturer: 'Generica', paperWidth: '58mm', protocol: 'esc-pos', transport: 'usb', connectionType: 'local-agent', platforms: ['windows', 'linux'], source: 'catalog' },
@@ -54,6 +63,11 @@ describe('SellerPrintingPageComponent', () => {
       loadPresets: jest.fn().mockResolvedValue(undefined),
       loadStoreConfig: jest.fn().mockResolvedValue(undefined),
       refreshLocalAgent: jest.fn().mockResolvedValue(undefined),
+      loadAgentStatus: jest.fn().mockResolvedValue(undefined),
+      issueAgentPairingCode: jest.fn().mockResolvedValue(null),
+      unpairAgent: jest.fn().mockResolvedValue(false),
+      loadAgentAttentionJobs: jest.fn().mockResolvedValue(undefined),
+      reprintAgentJob: jest.fn().mockResolvedValue(true),
       saveConfig: jest.fn(async (config) => {
         printingServiceMock.config.set(config);
         return true;
@@ -428,5 +442,344 @@ describe('SellerPrintingPageComponent', () => {
     expect(banner).not.toBeNull();
     expect(banner.textContent).toContain('Configuracao nao sincronizada com o servidor');
     expect(banner.textContent).toContain('salva neste dispositivo');
+  });
+
+  it('saves the delivery mode as a store-level choice', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+
+    expect(fixture.componentInstance.form().deliveryMode).toBe('server-agent');
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ deliveryMode: 'server-agent' }));
+  });
+
+  it('offers the Android agent as the channel that prints with the panel closed', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+
+    expect(text).toContain('Quem imprime o pedido aceito');
+    expect(text).toContain('Celular Android pareado');
+    expect(text).toContain('Agente Android');
+    expect(text).toContain('sem precisar deste painel aberto');
+  });
+
+  it('warns that a server-agent store without auto print receives nothing', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateFlag('autoPrint', false);
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('A impressao automatica esta desligada');
+  });
+
+  it('shows the unpaired state with the code button', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.agentStatus as ReturnType<typeof signal>).set({
+      paired: false, deviceName: null, platform: null, appVersion: null, lastSeenAtUtc: null, isOnline: false,
+    });
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('Nenhum aparelho pareado');
+    expect(text).toContain('Gerar codigo de pareamento');
+    expect(text).not.toContain('Desconectar aparelho');
+  });
+
+  it('shows the paired phone and offers to unpair instead of issuing another code', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.agentStatus as ReturnType<typeof signal>).set({
+      paired: true,
+      deviceName: 'Celular da cozinha',
+      platform: 'android',
+      appVersion: '1.2.0',
+      lastSeenAtUtc: '2026-11-30T18:00:00.000Z',
+      isOnline: true,
+    });
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('Celular da cozinha');
+    expect(text).toContain('Online agora');
+    expect(text).toContain('Desconectar aparelho');
+    expect(text).not.toContain('Gerar codigo de pareamento');
+  });
+
+  it('shows the pairing code with its expiry in São Paulo time', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.agentPairingCode as ReturnType<typeof signal>).set({
+      code: 'K7M2QP',
+      expiresAtUtc: '2026-11-30T18:00:00.000Z',
+    });
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('K7M2QP');
+    expect(text).toContain('Valido ate');
+    // 18:00 UTC is 15:00 in São Paulo.
+    expect(text).toContain('15:00');
+  });
+
+  it('issues a pairing code and stops watching once the page is destroyed', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.issueAgentPairingCode as jest.Mock).mockResolvedValue({
+      code: 'ABC234',
+      expiresAtUtc: '2026-11-30T18:00:00.000Z',
+    });
+
+    await fixture.componentInstance.requestPairingCode();
+
+    expect(service.issueAgentPairingCode).toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('points the seller to the screen that types the code on the Android phone', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const link = fixture.nativeElement.querySelector('a.agent-phone-link') as HTMLAnchorElement | null;
+
+    expect(link?.getAttribute('href')).toBe('/app/impressao/celular');
+    expect(link?.textContent).toContain('celular Android');
+  });
+
+  it('lists the tickets the phone could not print and reprints them on demand', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    (service.agentAttention as ReturnType<typeof signal>).set([
+      {
+        cursor: 41,
+        orderId: '0b6f0c4c-1111-4a63-9a8f-2a4d3c3f9d10',
+        orderCode: 'A1024',
+        status: 'ambiguous',
+        attemptCount: 1,
+        lastError: 'Sem confirmacao do spooler',
+        acceptedAtUtc: '2026-11-30T18:00:00.000Z',
+        updatedAtUtc: '2026-11-30T18:01:00.000Z',
+      },
+    ]);
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('Cupons que o celular nao conseguiu imprimir');
+    expect(text).toContain('Pedido A1024');
+    expect(text).toContain('Sem confirmacao de impressao');
+    expect(text).toContain('Sem confirmacao do spooler');
+
+    const button = fixture.nativeElement.querySelector('button.agent-reprint-btn') as HTMLButtonElement | null;
+    expect(button?.textContent).toContain('Reimprimir');
+
+    button?.click();
+
+    expect(service.reprintAgentJob).toHaveBeenCalledWith(41);
+  });
+
+  it('names a certain failure differently from an unknown outcome', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const component = fixture.componentInstance;
+    const base = {
+      cursor: 41,
+      orderId: '0b6f0c4c-1111-4a63-9a8f-2a4d3c3f9d10',
+      orderCode: 'A1024',
+      attemptCount: 1,
+      lastError: null,
+      acceptedAtUtc: '2026-11-30T18:00:00.000Z',
+      updatedAtUtc: null,
+    };
+
+    expect(component.agentJobStatusLabel({ ...base, status: 'failed' })).toBe('Nao imprimiu');
+    expect(component.agentJobStatusLabel({ ...base, status: 'ambiguous' })).toBe('Sem confirmacao de impressao');
+    // Falls back to the acceptance instant when the phone never touched the job.
+    expect(component.agentJobWhenLabel({ ...base, status: 'failed' })).toContain('15:00');
+  });
+
+  it('keeps the ticket list hidden outside the phone channel', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.agentAttention as ReturnType<typeof signal>).set([
+      {
+        cursor: 41,
+        orderId: '0b6f0c4c-1111-4a63-9a8f-2a4d3c3f9d10',
+        orderCode: 'A1024',
+        status: 'failed',
+        attemptCount: 1,
+        lastError: null,
+        acceptedAtUtc: '2026-11-30T18:00:00.000Z',
+        updatedAtUtc: null,
+      },
+    ]);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Cupons que o celular nao conseguiu imprimir');
+  });
+
+  it('says so when the failed-ticket list could not be read', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    (service.agentAttentionFailed as ReturnType<typeof signal>).set(true);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Nao foi possivel ler os cupons que o celular nao imprimiu');
+  });
+
+  it('asks for the failed tickets only on the phone channel', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    (service.loadAgentAttentionJobs as jest.Mock).mockClear();
+
+    fixture.componentInstance.updateDeliveryMode('browser');
+    expect(service.loadAgentAttentionJobs).not.toHaveBeenCalled();
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    expect(service.loadAgentAttentionJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches the connection to Wi-Fi when the phone channel is chosen', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    // The mock stores a local-agent printer; the phone agent only prints over the store LAN.
+    expect(fixture.componentInstance.form().connectionType).toBe('local-agent');
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+
+    const config = fixture.componentInstance.form();
+    expect(config.deliveryMode).toBe('server-agent');
+    expect(config.connectionType).toBe('wifi');
+    expect(config.connectionTypeExplicit).toBe(true);
+    expect(config.adapterId).toBe('wifi-escpos');
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    expect(saveConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ deliveryMode: 'server-agent', connectionType: 'wifi' }),
+    );
+  });
+
+  it('sends accepted orders back to the panel when a transport the phone cannot drive is chosen', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    fixture.componentInstance.updateConnectionType('local-agent');
+
+    const config = fixture.componentInstance.form();
+    expect(config.connectionType).toBe('local-agent');
+    expect(config.deliveryMode).toBe('browser');
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    expect(saveConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectionType: 'local-agent', deliveryMode: 'browser' }),
+    );
+  });
+
+  it('keeps the phone channel when the transport chosen is Wi-Fi', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    fixture.componentInstance.updateConnectionType('wifi');
+
+    expect(fixture.componentInstance.form().deliveryMode).toBe('server-agent');
+    expect(fixture.componentInstance.form().connectionType).toBe('wifi');
+  });
+
+  it('keeps the phone channel when the transport chosen is Bluetooth', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+
+    expect(fixture.componentInstance.form().deliveryMode).toBe('server-agent');
+    expect(fixture.componentInstance.form().connectionType).toBe('android-bluetooth');
+    expect(fixture.componentInstance.form().adapterId).toBe('escpos-bluetooth');
+  });
+
+  it('pins Wi-Fi when the phone channel is chosen over a transport it cannot drive', () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('local-agent');
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+
+    expect(fixture.componentInstance.form().connectionType).toBe('wifi');
+    expect(fixture.componentInstance.form().deliveryMode).toBe('server-agent');
+  });
+
+  it('fixes a stored phone-channel row that still points at a non-Wi-Fi printer', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+    service.config.update((config) => ({
+      ...config,
+      deliveryMode: 'server-agent',
+      connectionType: 'browser-print',
+      connectionTypeExplicit: false,
+      adapterId: 'browser-print',
+    }));
+
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    await fixture.componentInstance.ngOnInit();
+
+    expect(fixture.componentInstance.form().connectionType).toBe('wifi');
+    const saveConfig = service.saveConfig as jest.Mock;
+    expect(saveConfig).toHaveBeenLastCalledWith(
+      expect.objectContaining({ deliveryMode: 'server-agent', connectionType: 'wifi' }),
+    );
+  });
+
+  it('re-reads the ticket list after a reprint so a printed row disappears', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    (service.loadAgentAttentionJobs as jest.Mock).mockClear();
+
+    const queued = await fixture.componentInstance.reprintAgentJob(41);
+
+    expect(queued).toBe(true);
+    expect(service.reprintAgentJob).toHaveBeenCalledWith(41);
+    expect(service.loadAgentAttentionJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-reads the ticket list even when the server refuses the duplicate', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    const service = TestBed.inject(SellerPrintingService);
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    (service.reprintAgentJob as jest.Mock).mockResolvedValue(false);
+    (service.loadAgentAttentionJobs as jest.Mock).mockClear();
+
+    const queued = await fixture.componentInstance.reprintAgentJob(41);
+
+    expect(queued).toBe(false);
+    expect(service.loadAgentAttentionJobs).toHaveBeenCalledTimes(1);
   });
 });

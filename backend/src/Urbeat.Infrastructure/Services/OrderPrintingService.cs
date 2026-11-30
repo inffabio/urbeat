@@ -35,6 +35,8 @@ public sealed class OrderPrintingService : IOrderPrintingService
         var rows = await _dbContext.OrderPrintJobs
             .AsNoTracking()
             .Where(job => ownedStoreIds.Contains(job.StoreId)
+                && job.DeliveryChannel == PrintDeliveryChannel.Browser
+                && !job.IsReprint
                 && (job.Status == OrderPrintJobStatus.Pending || job.Status == OrderPrintJobStatus.Ambiguous)
                 && job.Cursor > safeCursor)
             .OrderBy(job => job.Cursor)
@@ -59,7 +61,9 @@ public sealed class OrderPrintingService : IOrderPrintingService
         CancellationToken cancellationToken = default)
     {
         var job = await _dbContext.OrderPrintJobs
-            .Where(candidate => candidate.OrderId == orderId)
+            .Where(candidate => candidate.OrderId == orderId
+                && candidate.DeliveryChannel == PrintDeliveryChannel.Browser
+                && !candidate.IsReprint)
             .Join(
                 _dbContext.Stores.Where(store => store.OwnerUserId == sellerUserId),
                 candidate => candidate.StoreId,

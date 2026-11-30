@@ -107,7 +107,12 @@ $expectedGuardNames = @(
     'POST /api/auth/change-password',
     'POST /api/orders/{orderId}/cancel',
     'DELETE /api/stores/{storeId}',
-    'POST /api/webhooks/whatsapp'
+    'POST /api/webhooks/whatsapp',
+    'POST /api/seller/printing/agent/pairing-code',
+    'DELETE /api/seller/printing/agent',
+    'POST /api/print-agent/pair',
+    'POST /api/print-agent/jobs/{cursor}/ack',
+    'POST /api/seller/printing/agent/jobs/{cursor}/reprint'
 )
 
 $allowlistPosts = @(
@@ -130,6 +135,7 @@ $environmentCatalog = @(
     @('adminPassword','secret'), @('adminRecoveryKey','secret'),
     @('newAdminPassword','secret'), @('newAdminPasswordConfirm','secret'),
     @('customerToken','secret'), @('sellerToken','secret'), @('adminToken','secret'),
+    @('printAgentToken','secret'),
     @('storeId','default'), @('cuisineTypeId','default'), @('categoryId','default'), @('productId','default'),
     @('productImageUrl','default'), @('uploadedImageUrl','default'), @('additionalId','default'),
     @('additionalGroupId','default'), @('addressId','default'), @('orderId','default'),
@@ -138,13 +144,13 @@ $environmentCatalog = @(
     @('customerUserId','default'), @('sellerUserId','default'), @('planId','default'),
     @('systemParameterKey','default'), @('landingContentId','default'), @('outboxEventId','default'),
     @('customerNotificationId','default'), @('sellerNotificationId','default'),
-    @('verificationId','default'), @('stopSequence','default'),
+    @('verificationId','default'), @('stopSequence','default'), @('cursor','default'),
     @('deliveryRouteToken','secret'), @('individualDeliveryToken','secret'),
     @('verificationCode','secret'), @('deliveryPin','secret'), @('emailConfirmationCode','secret'),
     @('emailConfirmationToken','secret'), @('passwordResetToken','secret'), @('emailChangeChallenge','secret'),
     @('customerDocument','secret'), @('sellerDocument','secret'), @('storeDocument','secret'),
     @('storePixKey','secret'), @('asaasWebhookToken','secret'), @('paymentGatewayAccessToken','secret'),
-    @('printerBase64Data','secret'),
+    @('printerBase64Data','secret'), @('printAgentPairingCode','secret'), @('claimToken','secret'),
     @('administratorId','default'), @('newAdminEmail','secret'), @('newCustomerPassword','secret'),
     @('adminAccountToken','secret'), @('rolePromotionToken','secret'), @('whatsappVerifyToken','secret'),
     @('storeContextToken','secret')
@@ -220,8 +226,8 @@ foreach ($folder in $folders) {
         }
     }
 }
-if ($subfolderCount -ne 46) { Fail "subpastas esperadas=46 encontradas=$subfolderCount" }
-if ($requests.Count -ne 205) { Fail "requisicoes esperadas=205 encontradas=$($requests.Count)" }
+if ($subfolderCount -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderCount" }
+if ($requests.Count -ne 214) { Fail "requisicoes esperadas=214 encontradas=$($requests.Count)" }
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }
@@ -249,7 +255,7 @@ if ($null -ne $map) {
     }
 }
 
-$allowedBearerTokens = @('{{customerToken}}','{{sellerToken}}','{{adminToken}}')
+$allowedBearerTokens = @('{{customerToken}}','{{sellerToken}}','{{adminToken}}','{{printAgentToken}}')
 $strictPublic200 = @(
     'GET /api/public/stores',
     'GET /api/stores/cuisine-types',
@@ -476,7 +482,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 79) { Fail "guard destructive esperado=79 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 84) { Fail "guard destructive esperado=84 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 

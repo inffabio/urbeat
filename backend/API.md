@@ -2732,8 +2732,15 @@ quando ainda existem produtos vinculados.
 
 ## 22. Impressão (Vendedor e Agente)
 
-O agente de impressão desktop consulta a fila de trabalhos de impressão do próprio vendedor. Não há
-conta de agente: a autenticação é a do vendedor (`SellerOnly`) e a loja vem do claim `sub`.
+Há dois caminhos de impressão automática, e eles não se misturam — a fila de cada um é separada pelo
+campo `deliveryChannel` do `OrderPrintJob`:
+
+- **Agente desktop** (`deliveryChannel = browser`): consulta a fila com a própria sessão do vendedor
+  (`SellerOnly`); a loja vem do claim `sub`.
+- **Agente Android** (`deliveryChannel = serverAgent`): o celular emparelha uma vez com um código
+  exibido no painel e passa a usar um token opaco de dispositivo. Esse token **não** é JWT e **não**
+  satisfaz nenhuma policy de usuário; a loja vem da linha do dispositivo no banco, nunca do corpo da
+  requisição. Uma loja tem no máximo um dispositivo emparelhado — parear outro substitui o anterior.
 
 ### GET `/api/printer-config/presets`
 **200:** `IReadOnlyCollection<PrinterPresetResponseDto>` — `{ id, name, manufacturer, connectionType,
@@ -2750,8 +2757,9 @@ Corpo `StorePrinterConfigRequestDto`:
 | --- | --- |
 | `printerPresetId` | obrigatório |
 | `printerName` | máx. 120 |
-| `connectionType` | opcional — `android-bluetooth`, `wifi`, `local-agent`, `browser-print` ou `mock`; `null`, ausente ou string vazia mantém o transporte do preset |
-| `macAddress` | máx. 50 — MAC Bluetooth |
+| `connectionType` | opcional — `android-bluetooth`, `wifi`, `local-agent`, `browser-print` ou `mock`; `null`, ausente ou string vazia mantém o transporte do preset. Com `deliveryMode = server-agent` só `wifi` e `android-bluetooth` imprimem de fato (ver abaixo) |
+| `deliveryMode` | obrigatório — `browser` ou `server-agent` (ausente cai no padrão `browser`, para um cliente antigo não ligar o agente por acidente); fora desses dois valores é 400 |
+| `macAddress` | máx. 50 — MAC Bluetooth no formato `AA:BB:CC:DD:EE:FF`; obrigatório para o agente imprimir quando `connectionType = android-bluetooth` |
 | `wifiIpAddress` | máx. 45; IPv4 de rede local (`10.*`, `172.16–31.*`, `192.168.*`) ou nulo quando não usa Wi-Fi |
 | `wifiPort` | 1–65535, padrão 9100 |
 | `copies` | 1–5, padrão 1 |
@@ -2783,6 +2791,17 @@ Linhas gravadas antes do campo existir ficam com `connectionType: null`, e aí o
 derivar o transporte do preset.
 String vazia (`""`) é gravada como `null` — equivale a não escolher; só espaços ou um valor fora do
 catálogo (incluindo um `\n` no fim) é recusado com 400.
+
+`deliveryMode` e `connectionType` não são independentes: o celular Android pareado só imprime ESC/POS
+sozinho por **Wi-Fi** (TCP 9100 na rede da loja) ou por **Bluetooth SPP** (`android-bluetooth`, no MAC
+gravado em `macAddress`). O servidor aceita a combinação `server-agent` com qualquer transporte do
+catálogo, porque a linha é uma só e o seller pode estar no meio de uma correção; quem decide na hora de
+imprimir é o app, que responde os demais transportes como `failed`, com uma mensagem pedindo Wi-Fi ou
+Bluetooth — o cupom não sai, mas o pedido aparece na lista de pendências do painel e pode ser reimpresso.
+Por isso o painel troca a seleção: escolher `server-agent` com um transporte
+que o celular não imprime pina `connectionType = wifi` na hora, e escolher `local-agent`,
+`browser-print` ou `mock` com `server-agent` ligado devolve a fila para o navegador
+(`deliveryMode = browser`).
 
 `paperWidth` é autoritativo para o layout: o preset apenas o pré-seleciona na tela, porque uma
 impressora instalada pode ser 58mm ou 80mm independentemente do modelo.
@@ -2856,6 +2875,214 @@ Corpo `RecordPrintJobResultRequestDto`:
 
 **200:** `RecordPrintJobResultResponseDto` (`notFound`, `job`); **404** quando o pedido não pertence
 à loja ou não está na fila.
+
+### POST `/api/seller/printing/agent/pairing-code`
+`SellerOnly`. Emite um código de 6 caracteres para o app Android digitar. O código vence em 10
+minutos, serve para **um** aparelho e o mais recente invalida os anteriores ainda não usados.
+
+**200:**
+```json
+{ "code": "K7HM2Q", "expiresAtUtc": "2026-11-30T19:10:00Z" }
+```
+Alfabeto sem `I`, `O`, `0` e `1` (32 símbolos), para não ser confundido ao digitar. **404** quando o
+vendedor ainda não tem loja.
+
+### GET `/api/seller/printing/agent/status`
+`SellerOnly`. Estado do aparelho emparelhado na loja do vendedor.
+
+**200:** `PrintAgentStatusResponseDto`
+```json
+{
+  "paired": true,
+  "deviceName": "Celular da cozinha",
+  "platform": "android",
+  "appVersion": "1.4.0",
+  "lastSeenAtUtc": "2026-11-30T19:02:11Z",
+  "isOnline": true
+}
+```
+`paired: false` com os demais campos nulos quando não há aparelho ativo (nunca pareado ou
+desemparelhado). `isOnline` é `true` quando o último sinal (`heartbeat`, `jobs/next` ou `pair`) foi
+visto nos últimos 2 minutos. **404** quando o vendedor não tem loja.
+
+### DELETE `/api/seller/printing/agent`
+`SellerOnly`. Revoga o token do aparelho e devolve à fila, imediatamente, os trabalhos que ele estava
+segurando sob reserva. O token antigo passa a receber **401** na requisição seguinte.
+
+**204:** sempre que o vendedor tem loja — inclusive quando não havia nenhum aparelho pareado. **404**
+quando não tem loja.
+
+### GET `/api/seller/printing/agent/jobs`
+`SellerOnly`. Cupons que o aparelho informou como `failed` ou `ambiguous` na loja do vendedor. O
+agente **nunca** volta a pegar esses trabalhos sozinho, então é esta lista que o painel usa para
+oferecer a reimpressão. Ordenada do mais recente para o mais antigo, no máximo 50 itens.
+
+**200:** `PrintAgentAttentionResponseDto`
+```json
+{
+  "items": [
+    {
+      "cursor": 812,
+      "orderId": "3f0c...",
+      "orderCode": "URB-4X2K9",
+      "status": "failed",
+      "attemptCount": 1,
+      "lastError": "Sem papel na impressora",
+      "acceptedAtUtc": "2026-11-30T19:01:00Z",
+      "updatedAtUtc": "2026-11-30T19:01:40Z"
+    }
+  ]
+}
+```
+`status` é `failed` (a impressora certamente não imprimiu) ou `ambiguous` (situação desconhecida).
+Um pedido cuja **reimpressão mais recente** foi concluída pelo aparelho sai da lista — o cupom chegou ao
+papel e uma segunda reimpressão seria duplicata; a linha original continua no histórico com o status
+antigo. Se uma reimpressão posterior falhar de novo, o pedido volta à lista, porque o cliente ainda não
+tem o cupom. **404** quando o vendedor não tem loja.
+
+### POST `/api/seller/printing/agent/jobs/{cursor}/reprint`
+`SellerOnly`. Enfileira um **novo** trabalho `Pending` com `IsReprint = true` para a mesma venda,
+renderizado com a configuração de impressora vigente agora (é o caminho para o vendedor corrigir o
+endereço e imprimir de novo). O trabalho original permanece como histórico, com o status que tinha.
+Só aceita trabalhos `failed` ou `ambiguous` do canal `server-agent`.
+
+Idempotente por venda: se já existe uma reimpressão `Pending`/`Claimed` daquele pedido, devolve o
+cursor dela em vez de enfileirar uma segunda cópia. As reimpressões de um mesmo pedido são
+serializadas no servidor (transação + advisory lock do PostgreSQL), então dois cliques simultâneos —
+inclusive de abas ou réplicas diferentes — nunca enfileiram duas cópias.
+
+**200:** `PrintAgentReprintResponseDto`
+```json
+{ "cursor": 815 }
+```
+**404** quando o trabalho não existe, é de outra loja ou não está em `failed`/`ambiguous`.
+**409** em dois casos, com a razão em `detail` (problem+json):
+```json
+{ "detail": "Este cupom já foi impresso pela reimpressão anterior." }
+```
+```json
+{ "detail": "A loja não tem impressora configurada." }
+```
+O primeiro é a proteção contra duplicata: quando a reimpressão mais recente do pedido já foi
+concluída pelo aparelho, o cupom está no balcão e uma nova cópia é recusada.
+
+### POST `/api/print-agent/pair`
+**Anônimo** (o código é a credencial), limitado por IP (`RateLimiting:PrintAgentPairPermitLimit`,
+padrão 10 tentativas por 10 minutos).
+
+```json
+{ "code": "K7HM2Q", "deviceName": "Celular da cozinha", "platform": "android", "appVersion": "1.4.0" }
+```
+
+| Campo | Regra |
+| --- | --- |
+| `code` | obrigatório, 6 letras/dígitos; maiúsculas e minúsculas são equivalentes |
+| `deviceName` | máx. 120 — padrão `Celular da loja` |
+| `platform` | máx. 30 |
+| `appVersion` | máx. 40 |
+
+**200:** `PrintAgentPairResponseDto`
+```json
+{ "token": "<43 caracteres base64url>", "deviceId": "guid", "storeId": "guid", "deviceName": "Celular da cozinha", "connectionType": "wifi" }
+```
+O `token` é devolvido **uma única vez** — o servidor guarda só o hash. O app deve gravá-lo no
+AndroidKeyStore e enviá-lo em `Authorization: Bearer <token>` nas rotas `/api/print-agent/*`.
+
+`connectionType` é o transporte da impressora da loja no momento do pareamento (`wifi`,
+`android-bluetooth`, …), ou `null` quando a loja ainda não tem impressora configurada. Ele existe
+para o app pedir a permissão de Bluetooth do Android (`BLUETOOTH_CONNECT`, obrigatória a partir do
+Android 12) **com a tela na frente do seller**: quando o agente imprime, o painel está fechado e não
+há ninguém para responder ao diálogo. Leia `connectionType` e peça a permissão quando for
+`android-bluetooth`; para os outros transportes ela não é usada.
+
+Um segundo pareamento substitui o aparelho anterior (um agente por loja): o token antigo deixa de
+autenticar e os trabalhos que ele segurava sob reserva voltam imediatamente para `pending`.
+
+**400:** código desconhecido, vencido ou já usado — todos com a mesma mensagem, para a resposta não
+servir de oráculo:
+```json
+{ "detail": "Código inválido ou expirado. Gere um novo código no painel." }
+```
+**429:** orçamento de tentativas por IP esgotado.
+
+### POST `/api/print-agent/jobs/next`
+Dispositivo. Retira o próximo trabalho pendente **do canal `serverAgent`** da loja do aparelho, sob
+uma reserva de 3 minutos, e devolve os bytes finais do cupom.
+
+**200:** `PrintAgentClaimedJobDto`
+```json
+{
+  "cursor": 987,
+  "orderId": "guid",
+  "orderCode": "A1B2C3",
+  "acceptanceSequence": 42,
+  "attemptCount": 1,
+  "claimToken": "<43 caracteres>",
+  "claimedUntilUtc": "2026-11-30T19:05:00Z",
+  "payloadBase64": "<escpos em base64>",
+  "payloadSha256": "<sha-256 hex minúsculo>",
+  "targetSnapshotJson": "{\"PrinterName\":\"Impressora do balcão\",\"ConnectionType\":\"wifi\",\"WifiIpAddress\":\"192.168.0.50\",\"WifiPort\":9100,\"MacAddress\":null}"
+}
+```
+
+- `targetSnapshotJson` é o `PrintOrderTargetSnapshot` serializado com o `JsonSerializer` padrão, ou
+  seja, com os nomes em **PascalCase** (`PrinterName`, `ConnectionType`, `WifiIpAddress`, `WifiPort`,
+  `MacAddress`) — é esse formato que o app Android lê. O snapshot é congelado na aceitação: mudar a
+  impressora depois não altera o cupom já aceito, só os próximos. Uma loja Bluetooth recebe
+  `"ConnectionType":"android-bluetooth","MacAddress":"00:11:22:AA:BB:CC"`, com IP e porta nulos; o MAC
+  vai como o seller gravou, e o app aceita qualquer caixa e normaliza para maiúsculas.
+- O destino depende do `ConnectionType` do snapshot. `wifi` usa `WifiIpAddress`/`WifiPort` por TCP
+  escravo; `android-bluetooth` usa `MacAddress` pelo Serial Port Profile, com o UUID padrão
+  `00001101-0000-1000-8000-00805F9B34FB`. Snapshot sem `ConnectionType` mas com IP continua sendo Wi-Fi
+  (compatibilidade com trabalhos antigos). Qualquer outro transporte — `local-agent`, `browser-print`,
+  `mock` — ou um endereço ausente/malformado não é impresso: o app responde `failed` com a mensagem na
+  lista de pendências, em vez de tentar adivinhar. No Bluetooth, falhar em abrir o socket também é
+  `failed`; um timeout ao escrever depois do socket aberto é `ambiguous`, porque os bytes podem ter
+  saído.
+
+- Os bytes são finais: o app **não** re-renderiza o cupom, só envia o que recebeu. Um trabalho sem
+  bytes gravados (a aceitação não conseguiu renderizar) é renderizado agora, uma vez, e persistido.
+  Se essa renderização também falhar, o trabalho passa a `failed` na hora (sem reserva, com
+  `lastError`) e só volta a imprimir por uma reimpressão pedida pelo vendedor.
+- Um trabalho nunca é entregue duas vezes enquanto a reserva vale — a retirada usa
+  `FOR UPDATE SKIP LOCKED`. Reservas vencidas voltam para `pending` antes da próxima retirada, com
+  `lastError` explicando o motivo, e podem ser reentregues com um `claimToken` novo.
+- `payloadSha256` permite conferir a transferência antes de mandar para a impressora.
+
+**204:** fila vazia para esse canal. **401:** token desconhecido ou revogado.
+
+### POST `/api/print-agent/jobs/{cursor}/ack`
+Dispositivo. Informa o que aconteceu com os bytes.
+
+```json
+{ "claimToken": "<o mesmo recebido em jobs/next>", "outcome": "completed", "message": null, "operationKey": "guid-op" }
+```
+
+| `outcome` | Efeito |
+| --- | --- |
+| `completed` | trabalho `completed`, com `completedAtUtc` |
+| `failed` | trabalho `failed`; `message` (máx. 500) vai para `lastError`. A loja corrige e reimprime |
+| `ambiguous` | trabalho `ambiguous` — o app **não sabe** se a impressora aceitou. Nunca há reprocessamento automático |
+
+**200:** `PrintAgentAckResult` — `{ "outcome": 0, "status": "completed" }`. `outcome` é o enum
+numérico (`0` `Accepted`, `1` `NotFound`, `2` `StaleClaim`) porque a WebApi não serializa enums como
+string; o app confere só o status HTTP. Um ack repetido para um trabalho já `completed` também devolve
+**200** (`status: "completed"`): a resposta anterior pode ter se perdido na rede, e o cupom já saiu uma
+vez.
+
+**404 e 409:** chegam como `application/problem+json` do `ProblemDetailsMiddleware`, sem o corpo de
+`PrintAgentAckResult` — o status é o contrato. **404:** o trabalho não pertence à loja do dispositivo
+(ou não é do canal `serverAgent`). **409:** `claimToken` desconhecido ou reserva já liberada; o app
+**não** deve repetir esse ack, o trabalho volta à fila e será reentregue com outro token.
+
+### POST `/api/print-agent/heartbeat`
+Dispositivo. Marca presença e reporta a versão do app; é o que mantém `isOnline: true` no painel.
+
+```json
+{ "appVersion": "1.4.0" }
+```
+
+**204:** presença registrada. **401:** token revogado (o app deve voltar à tela de emparelhamento).
 
 ---
 

@@ -4,6 +4,7 @@ using Urbeat.Application.Outbox;
 using Urbeat.Domain.Entities;
 using Urbeat.Domain.Services;
 using Urbeat.Infrastructure.Persistence;
+using Urbeat.Infrastructure.Services.Printing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using System.Text.Json;
@@ -789,13 +790,20 @@ public sealed class OrderService : IOrderService
             // Backend-authoritative recovery record. Only create print work when the store's
             // authoritative AutoPrint setting is enabled, so enabling it later cannot print old
             // acceptances retroactively.
-            var autoPrintEnabled = await _dbContext.StorePrinterConfigs
+            var printerConfig = await _dbContext.StorePrinterConfigs
                 .AsNoTracking()
-                .AnyAsync(config => config.StoreId == order.StoreId && config.AutoPrint, cancellationToken);
+                .SingleOrDefaultAsync(config => config.StoreId == order.StoreId, cancellationToken);
 
-            if (autoPrintEnabled)
+            if (printerConfig is { AutoPrint: true })
             {
-                await _dbContext.OrderPrintJobs.AddAsync(new OrderPrintJob
+                // The channel is decided once, here: a job belongs either to the dashboard queue or
+                // to the paired Android device. Both clients filtering their own channel is what
+                // stops an acceptance from being printed twice once a store has an agent.
+                var deliveryChannel = printerConfig.DeliveryMode == "server-agent"
+                    ? PrintDeliveryChannel.ServerAgent
+                    : PrintDeliveryChannel.Browser;
+
+                var printJob = new OrderPrintJob
                 {
                     OrderId = order.Id,
                     StoreId = order.StoreId,
@@ -803,29 +811,51 @@ public sealed class OrderService : IOrderService
                     Code = order.Code,
                     AcceptanceSequence = order.StatusVersion,
                     AcceptedAtUtc = changedAtUtc,
-                    Status = OrderPrintJobStatus.Pending
-                }, cancellationToken);
+                    Status = OrderPrintJobStatus.Pending,
+                    DeliveryChannel = deliveryChannel
+                };
 
-                // Durable print trigger. It is emitted only for the acceptance transition and
-                // only when the store's authoritative AutoPrint setting is enabled. A stale local
-                // dashboard config can never turn printing on by itself.
-                await _outboxWriter.EnqueueAsync(
-                    OutboxEventTypes.OrderAcceptedForPrinting,
-                    order.Id,
-                    new OrderAcceptedForPrintingEvent
-                    {
-                        OrderId = order.Id,
-                        StoreId = order.StoreId,
-                        CustomerUserId = order.CustomerUserId,
-                        SellerUserId = sellerUserId,
-                        Code = order.Code,
-                        AcceptedAtUtc = changedAtUtc,
-                        Sequence = order.StatusVersion
-                    },
-                    changedAtUtc,
-                    sequence: order.StatusVersion,
-                    aggregateType: nameof(Order),
-                    cancellationToken);
+                if (deliveryChannel == PrintDeliveryChannel.ServerAgent)
+                {
+                    // Render now, while the order snapshot is in hand: the agent prints exactly
+                    // these bytes, so a later settings change cannot re-lay-out a queued ticket.
+                    // A rendering failure is logged and leaves the payload empty; the claim path
+                    // re-renders instead of failing the acceptance.
+                    await PrintJobPayloadFactory.TryAttachPayloadAsync(
+                        _dbContext,
+                        printJob,
+                        order,
+                        printerConfig,
+                        cancellationToken);
+                }
+
+                await _dbContext.OrderPrintJobs.AddAsync(printJob, cancellationToken);
+
+                if (deliveryChannel == PrintDeliveryChannel.Browser)
+                {
+                    // Durable print trigger for the dashboard. It is emitted only for the acceptance
+                    // transition and only when the store's authoritative AutoPrint setting is
+                    // enabled. A stale local dashboard config can never turn printing on by itself.
+                    // The agent channel is claimed by the device and gets no live broadcast: two
+                    // consumers of one acceptance is how a store prints the same ticket twice.
+                    await _outboxWriter.EnqueueAsync(
+                        OutboxEventTypes.OrderAcceptedForPrinting,
+                        order.Id,
+                        new OrderAcceptedForPrintingEvent
+                        {
+                            OrderId = order.Id,
+                            StoreId = order.StoreId,
+                            CustomerUserId = order.CustomerUserId,
+                            SellerUserId = sellerUserId,
+                            Code = order.Code,
+                            AcceptedAtUtc = changedAtUtc,
+                            Sequence = order.StatusVersion
+                        },
+                        changedAtUtc,
+                        sequence: order.StatusVersion,
+                        aggregateType: nameof(Order),
+                        cancellationToken);
+                }
             }
         }
 

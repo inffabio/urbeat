@@ -7,6 +7,7 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
 
 ## URLs esperadas
 
+- `/downloads/urbeat-print-agent/android/urbeat-print-agent.apk` (app Android do agente)
 - `/downloads/urbeat-print-agent/windows/Urbeat.PrintAgent-x64.msi` (principal)
 - `/downloads/urbeat-print-agent/windows/Urbeat.PrintAgent-win-x64.zip` (fallback técnico)
 - `/downloads/urbeat-print-agent/windows/install-local-agent.ps1`
@@ -20,6 +21,11 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
 
 ## Observações
 
+- O APK Android é gerado a partir de `frontend/` (`npx ng build --configuration production`,
+  `npx cap sync android`, `./gradlew assembleRelease`) e publicado por upload manual: não entra no
+  repositório nem é gerado pelo deploy. Ele assina com o keystore de release configurado em
+  `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
+  mesma assinatura.
 - O MSI Windows é self-contained, instala o agente como serviço de inicialização automática e não
   exige runtime .NET separado.
 - O ZIP Windows permanece como fallback framework-dependent e contém o executável, configuração e

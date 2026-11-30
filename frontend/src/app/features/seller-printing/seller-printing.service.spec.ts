@@ -1,7 +1,7 @@
 ﻿import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { throwError, of } from 'rxjs';
+import { Observable, throwError, of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import { OrderService } from '../../core/services/order.service';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
@@ -10,14 +10,19 @@ import { PaymentMethod } from '../../shared/enums/payment-method.enum';
 import { SellerPrintingService } from './seller-printing.service';
 
 describe('SellerPrintingService', () => {
-  let apiServiceMock: { get: jest.Mock; put: jest.Mock };
+  let apiServiceMock: { get: jest.Mock; put: jest.Mock; post: jest.Mock; delete: jest.Mock };
   let orderServiceMock: { getStoreOrder: jest.Mock };
   let httpTesting: HttpTestingController;
 
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('urbeat:local-agent-token', 'test-local-token');
-    apiServiceMock = { get: jest.fn().mockReturnValue(of([])), put: jest.fn().mockReturnValue(of({})) };
+    apiServiceMock = {
+      get: jest.fn().mockReturnValue(of([])),
+      put: jest.fn().mockReturnValue(of({})),
+      post: jest.fn().mockReturnValue(of({})),
+      delete: jest.fn().mockReturnValue(of(undefined)),
+    };
     orderServiceMock = { getStoreOrder: jest.fn() };
     TestBed.configureTestingModule({
       providers: [
@@ -166,6 +171,7 @@ describe('SellerPrintingService', () => {
       printItemOptions: false,
       itemPriceLayout: 'two-lines',
       paperWidth: '80mm',
+      deliveryMode: 'server-agent',
     });
     await flushMicrotasks();
 
@@ -176,6 +182,7 @@ describe('SellerPrintingService', () => {
       wifiIpAddress: '192.168.1.42',
       wifiPort: 9101,
       paperWidth: '80mm',
+      deliveryMode: 'server-agent',
       printPhoneNumber: false,
       printAddress: false,
       printOrderNotes: false,
@@ -183,6 +190,21 @@ describe('SellerPrintingService', () => {
       printItemOptions: false,
       itemPriceLayout: 'two-lines',
     });
+  });
+
+  it('treats a store row without a delivery mode as the browser queue', async () => {
+    apiServiceMock.get.mockImplementation((url: string) => {
+      if (url === '/api/printer-config/store') {
+        // Rows written before the channel existed have no field at all.
+        return of({ printerPresetId: null, printerName: 'POS-58', connectionType: 'wifi', paperWidth: '58mm' });
+      }
+      return of([]);
+    });
+
+    const service = TestBed.inject(SellerPrintingService);
+    await service.loadStoreConfig();
+
+    expect(service.config().deliveryMode).toBe('browser');
   });
 
   it('lets the saved connection type win over the preset so one preset serves several devices', async () => {
@@ -864,5 +886,147 @@ describe('SellerPrintingService', () => {
       ok: false,
       message: 'Impressora sem papel',
     }));
+  });
+
+  describe('Android print agent', () => {
+    it('reads the pairing state from the seller endpoint', async () => {
+      apiServiceMock.get.mockImplementation((url: string) => {
+        if (url === '/api/seller/printing/agent/status') {
+          return of({
+            paired: true,
+            deviceName: 'Celular da cozinha',
+            platform: 'android',
+            appVersion: '1.2.0',
+            lastSeenAtUtc: '2026-11-30T18:00:00.000Z',
+            isOnline: true,
+          });
+        }
+        return of([]);
+      });
+
+      const service = TestBed.inject(SellerPrintingService);
+      await service.loadAgentStatus();
+
+      expect(service.agentStatus()).toEqual(expect.objectContaining({
+        paired: true,
+        deviceName: 'Celular da cozinha',
+        isOnline: true,
+      }));
+      expect(service.agentError()).toBeNull();
+    });
+
+    it('reports an unknown state instead of "not paired" when the status read fails', async () => {
+      apiServiceMock.get.mockImplementation(() => throwError(() => new Error('offline')));
+
+      const service = TestBed.inject(SellerPrintingService);
+      await service.loadAgentStatus();
+
+      expect(service.agentStatus()).toBeNull();
+    });
+
+    it('issues a pairing code through POST and keeps it for the screen', async () => {
+      apiServiceMock.post.mockReturnValue(of({ code: 'K7M2QP', expiresAtUtc: '2026-11-30T18:05:00.000Z' }));
+
+      const service = TestBed.inject(SellerPrintingService);
+      const issued = await service.issueAgentPairingCode();
+
+      expect(apiServiceMock.post).toHaveBeenCalledWith('/api/seller/printing/agent/pairing-code', null);
+      expect(issued).toEqual({ code: 'K7M2QP', expiresAtUtc: '2026-11-30T18:05:00.000Z' });
+      expect(service.agentPairingCode()?.code).toBe('K7M2QP');
+      expect(service.agentBusy()).toBe(false);
+    });
+
+    it('revokes the device and clears the pairing state on unpair', async () => {
+      apiServiceMock.delete.mockReturnValue(of(undefined));
+
+      const service = TestBed.inject(SellerPrintingService);
+      service.agentPairingCode.set({ code: 'K7M2QP', expiresAtUtc: '2026-11-30T18:05:00.000Z' });
+
+      await expect(service.unpairAgent()).resolves.toBe(true);
+
+      expect(apiServiceMock.delete).toHaveBeenCalledWith('/api/seller/printing/agent');
+      expect(service.agentPairingCode()).toBeNull();
+      expect(service.agentStatus()?.paired).toBe(false);
+    });
+
+    it('keeps the old status when the server refuses the unpair', async () => {
+      apiServiceMock.delete.mockReturnValue(throwError(() => new Error('409')));
+
+      const service = TestBed.inject(SellerPrintingService);
+      const previous = { paired: true, deviceName: 'Celular', platform: 'android', appVersion: '1.0.0', lastSeenAtUtc: null, isOnline: true };
+      service.agentStatus.set(previous);
+
+      await expect(service.unpairAgent()).resolves.toBe(false);
+
+      expect(service.agentStatus()).toEqual(previous);
+      expect(service.agentError()).toBeTruthy();
+    });
+
+    it('lists the tickets the phone could not print', async () => {
+      const failed = {
+        cursor: 41,
+        orderId: '0b6f0c4c-1111-4a63-9a8f-2a4d3c3f9d10',
+        orderCode: 'A1024',
+        status: 'failed' as const,
+        attemptCount: 2,
+        lastError: 'Sem papel',
+        acceptedAtUtc: '2026-11-30T18:00:00.000Z',
+        updatedAtUtc: '2026-11-30T18:01:00.000Z',
+      };
+      apiServiceMock.get.mockReturnValue(of({ items: [failed] }));
+
+      const service = TestBed.inject(SellerPrintingService);
+      await service.loadAgentAttentionJobs();
+
+      expect(apiServiceMock.get).toHaveBeenCalledWith('/api/seller/printing/agent/jobs');
+      expect(service.agentAttention()).toEqual([failed]);
+      expect(service.agentAttentionFailed()).toBe(false);
+    });
+
+    it('asks for a reprint of the failed ticket and reports the notice', async () => {
+      apiServiceMock.post.mockReturnValue(of({ cursor: 57 }));
+
+      const service = TestBed.inject(SellerPrintingService);
+      const accepted = await service.reprintAgentJob(41);
+
+      expect(accepted).toBe(true);
+      expect(apiServiceMock.post).toHaveBeenCalledWith('/api/seller/printing/agent/jobs/41/reprint', null);
+      expect(service.agentReprintNotice()).toBe('Reimpressao enviada para o celular.');
+      expect(service.agentReprintingCursor()).toBeNull();
+      expect(service.agentError()).toBeNull();
+    });
+
+    it('shows the server reason when the reprint is refused', async () => {
+      apiServiceMock.post.mockReturnValue(
+        throwError(() => ({ error: { detail: 'A loja não tem impressora configurada.' } })),
+      );
+
+      const service = TestBed.inject(SellerPrintingService);
+      const accepted = await service.reprintAgentJob(41);
+
+      expect(accepted).toBe(false);
+      expect(service.agentError()).toBe('A loja não tem impressora configurada.');
+      expect(service.agentReprintNotice()).toBeNull();
+      expect(service.agentReprintingCursor()).toBeNull();
+    });
+
+    it('does not fire a second reprint while the first one is in flight', async () => {
+      let settle: (value: { cursor: number }) => void = () => undefined;
+      apiServiceMock.post.mockReturnValue(new Observable<{ cursor: number }>((subscriber) => {
+        settle = (value) => {
+          subscriber.next(value);
+          subscriber.complete();
+        };
+      }));
+
+      const service = TestBed.inject(SellerPrintingService);
+      const first = service.reprintAgentJob(41);
+      await expect(service.reprintAgentJob(57)).resolves.toBe(false);
+      settle({ cursor: 58 });
+
+      await expect(first).resolves.toBe(true);
+      expect(apiServiceMock.post).toHaveBeenCalledTimes(1);
+      expect(service.agentReprintingCursor()).toBeNull();
+    });
   });
 });

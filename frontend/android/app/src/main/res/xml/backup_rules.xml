@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 and below. The print agent's token is encrypted with a key that never leaves this
+  device, so a restored copy of `print_agent` would only decrypt into an error. Excluding it means
+  the app comes back from a restore as "not paired", which is the truth the seller can act on.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="print_agent.xml" />
+    <exclude domain="sharedpref" path="print_agent_ledger.xml" />
+    <exclude domain="sharedpref" path="print_agent_inflight.xml" />
+</full-backup-content>

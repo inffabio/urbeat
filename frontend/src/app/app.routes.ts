@@ -319,6 +319,14 @@ export const routes: Routes = [
           ),
       },
       {
+        // The phone side of the Android agent: the seller opens it on the paired device, not here.
+        path: 'impressao/celular',
+        loadComponent: () =>
+          import('./features/print-agent-pairing/print-agent-pairing-page.component').then(
+            (m) => m.PrintAgentPairingPageComponent,
+          ),
+      },
+      {
         path: 'mensalidade',
         loadComponent: () =>
           import('./features/seller-subscription/seller-subscription-page.component').then(

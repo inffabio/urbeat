@@ -161,6 +161,82 @@ select {
   font-weight: 800;
 }
 
+/* Tickets the phone could not print. A bordered list, not a table: the rows are read one at a time
+   while the seller frees the printer. */
+.agent-attention {
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 16px;
+  background: var(--app-surface, #fff);
+  padding: 12px;
+
+  ul {
+    display: grid;
+    gap: 8px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-top: 1px solid var(--app-border-light, #eadfd6);
+    padding-top: 8px;
+  }
+
+  li:first-child {
+    border-top: 0;
+    padding-top: 0;
+  }
+}
+
+.agent-attention-title {
+  color: var(--app-ink, #161616);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.agent-attention-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+
+  strong {
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  small {
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+  }
+}
+
+.agent-attention-error {
+  color: var(--app-error, #d32f2f) !important;
+}
+
+.agent-reprint-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  border: 1px solid var(--app-brand, #d54a51);
+  border-radius: 999px;
+  background: var(--app-brand-soft, #fdecee);
+  color: var(--app-brand, #d54a51);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 0 16px;
+}
+
+.agent-reprint-btn:disabled {
+  opacity: 0.6;
+}
+
 .printer-chip {
   min-height: 44px;
   border: 1px solid var(--app-border-light, #eadfd6);
@@ -510,10 +586,50 @@ input.is-invalid {
   margin: 0;
 }
 
+/* Single-use pairing code: the seller reads it off the screen and types it into the phone. */
+.pairing-code {
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  border: 1px dashed var(--app-brand, #d54a51);
+  border-radius: 16px;
+  background: var(--app-brand-soft, #fdecee);
+  padding: 12px;
+  text-align: center;
+
+  span,
+  small {
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  strong {
+    color: var(--app-brand, #d54a51);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: 0.22em;
+  }
+}
+
 .error-msg {
   color: var(--app-error, #d32f2f);
   font-size: 11px;
   margin: 0;
+}
+
+/* The dashboard shows the code; this link takes the seller to the phone that types it. */
+.agent-phone-link {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+  color: var(--app-brand, #d54a51);
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .connected-msg {

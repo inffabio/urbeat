@@ -1,4 +1,4 @@
-﻿package com.urbeat.app;
+package com.urbeat.app;
 
 import com.getcapacitor.BridgeActivity;
 

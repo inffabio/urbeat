@@ -224,6 +224,24 @@ public static class WebApiServiceCollectionExtensions
                         QueueLimit = 0
                     });
             });
+
+            // Pairing is unauthenticated by nature (the code is the credential), so it gets its own
+            // per-IP bucket instead of sharing the "auth" budget used by login traffic.
+            options.AddPolicy("print-agent-pair", httpContext =>
+            {
+                var current = httpContext.RequestServices
+                    .GetRequiredService<IOptionsMonitor<RateLimitingOptions>>()
+                    .CurrentValue;
+
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                    factory: _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = current.PrintAgentPairPermitLimit,
+                        Window = TimeSpan.FromSeconds(current.PrintAgentPairWindowSeconds),
+                        QueueLimit = 0
+                    });
+            });
         });
 
         services.AddOpenTelemetry()

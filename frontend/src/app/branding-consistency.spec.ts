@@ -30,6 +30,8 @@ describe('brand casing', () => {
       'src/app/features/seller-printing/adapters/wifi-escpos.adapter.ts',
       'src/app/features/seller-printing/adapters/escpos-bluetooth.adapter.ts',
       'src/app/features/seller-printing/adapters/browser-print.adapter.ts',
+      'src/app/features/print-agent-pairing/print-agent-pairing-page.component.html',
+      'src/app/features/print-agent-pairing/print-agent-pairing-page.component.ts',
       'src/manifest.webmanifest',
     ];
 

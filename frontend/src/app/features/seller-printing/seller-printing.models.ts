@@ -6,6 +6,54 @@ export type PrinterConnectionType = 'android-bluetooth' | 'browser-print' | 'moc
 export type PrinterPaperWidth = '58mm' | '80mm';
 
 /**
+ * Who prints an accepted order. Unlike the connection type (a property of the device showing the
+ * dashboard), this is a store-level routing decision: the backend fixes the channel on the job the
+ * moment the order is accepted.
+ */
+export type PrintDeliveryMode = 'browser' | 'server-agent';
+
+/** Pairing state of the Android device that claims accepted orders for this store. */
+export interface PrintAgentStatus {
+  paired: boolean;
+  deviceName: string | null;
+  platform: string | null;
+  appVersion: string | null;
+  lastSeenAtUtc: string | null;
+  isOnline: boolean;
+}
+
+/** Short-lived, single-use code the seller types into the Android app to pair it. */
+export interface PrintAgentPairingCode {
+  code: string;
+  expiresAtUtc: string;
+}
+
+/**
+ * A ticket the paired phone could not print. The device never retries these by itself, so the seller
+ * is the one who fixes the printer and asks for a reprint.
+ */
+export interface PrintAgentAttentionJob {
+  cursor: number;
+  orderId: string;
+  orderCode: string;
+  /** `failed` means the printer certainly did not print; `ambiguous` means nobody knows. */
+  status: 'failed' | 'ambiguous';
+  attemptCount: number;
+  lastError: string | null;
+  acceptedAtUtc: string;
+  updatedAtUtc: string | null;
+}
+
+export interface PrintAgentAttentionJobsResponse {
+  items: PrintAgentAttentionJob[];
+}
+
+/** Cursor of the pending job queued by a reprint request. */
+export interface PrintAgentReprintResponse {
+  cursor: number;
+}
+
+/**
  * Every transport has exactly one adapter. Kept next to the transport type so the page and the
  * service cannot drift apart: a transport added here must also be registered in
  * `PrinterAdapterRegistry`, and a transport missing here prints nothing.
@@ -73,6 +121,11 @@ export interface PrintingConfig {
   /** IPv4 of the ESC/POS printer on the store LAN; empty when the connection is not Wi-Fi. */
   wifiIpAddress: string;
   wifiPort: number;
+  /**
+   * Store-level delivery channel of accepted orders. `browser` keeps the dashboard queue; the paired
+   * Android device owns the queue when this is `server-agent`.
+   */
+  deliveryMode: PrintDeliveryMode;
   /** Receipt content toggles — every one defaults to on so the ticket keeps today's content. */
   printPhoneNumber: boolean;
   printAddress: boolean;

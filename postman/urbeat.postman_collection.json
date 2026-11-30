@@ -3509,7 +3509,7 @@
     {
       "id": "69b6b5c9-770d-5c0b-93b0-9a2805fcb248",
       "name": "06 · Impressão e notificações",
-      "description": "Configuração de impressão, fila de impressão e notificações do vendedor.",
+      "description": "Configuração de impressão, fila de impressão, agente Android de impressão e notificações do vendedor.",
       "item": [
         {
           "id": "1c0313aa-6039-549d-a0ac-235777b74658",
@@ -3625,7 +3625,7 @@
                 "description": "Feature: 06 · Impressão e notificações / Configuração de impressão\nController: PrinterConfig.SaveStoreConfig\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{printerPresetId}} preenchidas; wifiIpAddress, se informado, precisa ser IPv4 de rede local (10/8, 172.16-31/12, 192.168/16).\nEfeitos: grava a configuração da impressora da loja.\nCaptura: nenhuma\nValidação: connectionType aceita android-bluetooth|wifi|local-agent|browser-print|mock; null, ausente ou string vazia mantém o transporte do preset; o cliente só envia o campo quando o vendedor escolheu o transporte naquele aparelho (é o padrão da loja, não uma instrução por dispositivo); valor fora do catálogo (inclusive só espaços ou quebra de linha no fim) responde 400.",
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"printerPresetId\": \"{{printerPresetId}}\",\n  \"printerName\": \"Impressora Teste\",\n  \"connectionType\": \"wifi\",\n  \"macAddress\": \"00:11:22:33:44:55\",\n  \"wifiIpAddress\": \"192.168.0.100\",\n  \"wifiPort\": 9100,\n  \"copies\": 1,\n  \"autoPrint\": false,\n  \"autoCut\": true,\n  \"printKitchenCopy\": true,\n  \"printCounterCopy\": true,\n  \"printCustomerReceipt\": false,\n  \"printLogo\": false,\n  \"highlightOrderNumber\": true,\n  \"printPhoneNumber\": true,\n  \"printAddress\": true,\n  \"printOrderNotes\": true,\n  \"printDeliveryDriver\": true,\n  \"printItemOptions\": true,\n  \"itemPriceLayout\": \"auto\",\n  \"paperWidth\": \"58mm\",\n  \"printerCatalogId\": null,\n  \"footerText\": \"Teste urbeat\"\n}",
+                  "raw": "{\n  \"printerPresetId\": \"{{printerPresetId}}\",\n  \"printerName\": \"Impressora Teste\",\n  \"connectionType\": \"wifi\",\n  \"macAddress\": \"00:11:22:33:44:55\",\n  \"deliveryMode\": \"browser\",\n  \"wifiIpAddress\": \"192.168.0.100\",\n  \"wifiPort\": 9100,\n  \"copies\": 1,\n  \"autoPrint\": false,\n  \"autoCut\": true,\n  \"printKitchenCopy\": true,\n  \"printCounterCopy\": true,\n  \"printCustomerReceipt\": false,\n  \"printLogo\": false,\n  \"highlightOrderNumber\": true,\n  \"printPhoneNumber\": true,\n  \"printAddress\": true,\n  \"printOrderNotes\": true,\n  \"printDeliveryDriver\": true,\n  \"printItemOptions\": true,\n  \"itemPriceLayout\": \"auto\",\n  \"paperWidth\": \"58mm\",\n  \"printerCatalogId\": null,\n  \"footerText\": \"Teste urbeat\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -3969,6 +3969,412 @@
                   ]
                 },
                 "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.MarkAsRead\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{sellerNotificationId}} preenchidas.\nEfeitos: marca a notificação do vendedor como lida.\nCaptura: nenhuma"
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "id": "c7894fa2-94e1-44dd-bc15-beb3e9ca2668",
+          "name": "Agente Android",
+          "item": [
+            {
+              "id": "afe2f43e-073e-4da9-b5fe-82b909fc566a",
+              "name": "POST /api/seller/printing/agent/pairing-code",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/printing/agent/pairing-code",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "printing",
+                    "agent",
+                    "pairing-code"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: SellerPrintAgent.CreatePairingCode\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; vendedor com loja.\nEfeitos: emite um código de 6 caracteres, válido por 10 minutos e de uso único; invalida os códigos anteriores ainda não usados.\nCaptura: printAgentPairingCode ← code\nManual: sim"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    const body = pm.response.json();\n    if (!body || typeof body.code !== 'string' || body.code.length === 0) return;\n    pm.environment.set('printAgentPairingCode', body.code);\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "5c773031-961f-4fd2-9506-7f7534ff8f8e",
+              "name": "GET /api/seller/printing/agent/status",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/printing/agent/status",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "printing",
+                    "agent",
+                    "status"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: SellerPrintAgent.GetStatus\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; vendedor com loja.\nEfeitos: nenhum.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "9b5a943d-fe00-431a-95f8-9b9272d11a8f",
+              "name": "GET /api/seller/printing/agent/jobs",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/printing/agent/jobs",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "printing",
+                    "agent",
+                    "jobs"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: SellerPrintAgent.GetAttentionJobs\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; vendedor com loja.\nEfeitos: nenhum. Uma reimpressão confirmada como completed tira o pedido da lista, porque o cupom já chegou ao papel.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "0fa847fb-a8e7-476e-9148-4154e3b60fd4",
+              "name": "POST /api/seller/printing/agent/jobs/{cursor}/reprint",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/printing/agent/jobs/{{cursor}}/reprint",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "printing",
+                    "agent",
+                    "jobs",
+                    "{{cursor}}",
+                    "reprint"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: SellerPrintAgent.Reprint\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; vendedor com loja; {{cursor}} de um job failed|ambiguous do canal server-agent (veja GET /api/seller/printing/agent/jobs).\nEfeitos: enfileira uma nova cópia Pending do pedido para o aparelho pareado, renderizada com a configuração de impressora atual e marcada como reimpressão; idempotente por pedido enquanto houver cópia pendente e serializada no servidor (transação + advisory lock do PostgreSQL), então cliques simultâneos não enfileiram duas cópias.\nCaptura: nenhuma\nManual: sim\nContrato de erro: 404 quando o job não existe, é de outra loja ou não está failed|ambiguous; 409 quando a loja não tem impressora configurada ou quando a reimpressão mais recente do pedido já foi concluída pelo aparelho (a nova cópia seria duplicata). Os erros chegam como application/problem+json (ProblemDetailsMiddleware); a razão vem em detail, o status é o contrato."
+              },
+              "response": []
+            },
+            {
+              "id": "0422e293-dfd0-45d0-96b7-054265334037",
+              "name": "DELETE /api/seller/printing/agent",
+              "request": {
+                "method": "DELETE",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/printing/agent",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "printing",
+                    "agent"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: SellerPrintAgent.Unpair\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; vendedor com loja.\nEfeitos: revoga o token do aparelho pareado (respostas seguintes com ele recebem 401) e devolve à fila os jobs que o aparelho segurava; responde 204 mesmo sem aparelho pareado.\nCaptura: nenhuma\nManual: sim"
+              },
+              "response": []
+            },
+            {
+              "id": "e2663d64-31c8-434f-bbe2-4b7c66aad3ed",
+              "name": "POST /api/print-agent/pair",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/print-agent/pair",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "print-agent",
+                    "pair"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: PrintAgent.Pair\nAuth: No Auth\nClassificação: destructive\nPré-requisitos: código de 6 caracteres em printAgentPairingCode, emitido por POST /api/seller/printing/agent/pairing-code; limite de tentativas por IP (429).\nEfeitos: consome o código de uso único e devolve um token opaco para o aparelho. Parear outro celular rotaciona o token e o anterior deixa de autenticar.\nResposta: token, deviceId, storeId, deviceName e connectionType (o transporte da impressora da loja, ou null sem impressora) — o app usa connectionType para pedir a permissão BLUETOOTH_CONNECT do Android 12+ no momento do pareamento.\nCaptura: printAgentToken ← token\nManual: sim\nContrato de erro: 400 quando o código é inválido, expirado ou já usado; o texto do controller chega em detail pelo ProblemDetailsMiddleware.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"code\": \"{{printAgentPairingCode}}\",\n  \"deviceName\": \"Celular da cozinha\",\n  \"platform\": \"android\",\n  \"appVersion\": \"1.4.0\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    const body = pm.response.json();\n    if (!body || typeof body.token !== 'string' || body.token.length === 0) return;\n    pm.environment.set('printAgentToken', body.token);\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "7e25133a-2ce9-4661-b50a-3d4e8f41ec17",
+              "name": "POST /api/print-agent/jobs/next",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/print-agent/jobs/next",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "print-agent",
+                    "jobs",
+                    "next"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{printAgentToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: PrintAgent.ClaimNext\nAuth: printAgentToken\nClassificação: write\nPré-requisitos: printAgentToken válido (token opaco devolvido por POST /api/print-agent/pair).\nEfeitos: reserva por 3 minutos o próximo job pendente do canal agente da loja; 204 quando a fila está vazia; token revogado responde 401.\nCaptura: cursor ← cursor; claimToken ← claimToken (somente quando há job)"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    const body = pm.response.json();\n    if (!body) return;\n    if (body.cursor !== undefined && body.cursor !== null) {\n      pm.environment.set('cursor', String(body.cursor));\n    }\n    if (typeof body.claimToken === 'string' && body.claimToken.length > 0) {\n      pm.environment.set('claimToken', body.claimToken);\n    }\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "id": "d493cb27-12e8-4fcb-a931-c204e46ae710",
+              "name": "POST /api/print-agent/jobs/{cursor}/ack",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/print-agent/jobs/{{cursor}}/ack",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "print-agent",
+                    "jobs",
+                    "{{cursor}}",
+                    "ack"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{printAgentToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: PrintAgent.Acknowledge\nAuth: printAgentToken\nClassificação: destructive\nPré-requisitos: printAgentToken válido; {{cursor}} e {{claimToken}} capturados em POST /api/print-agent/jobs/next.\nEfeitos: registra o resultado do aparelho e encerra a reserva do job. 404 quando o job não é deste aparelho/loja/canal; 409 quando a reserva foi perdida ou já confirmada — nesse caso o app não deve repetir a mesma claim.\nCaptura: nenhuma\nManual: sim\nContrato de erro: o 200 traz `{ outcome, status }`, com `outcome` numérico (`0` = aceito) porque não há `JsonStringEnumConverter` global. 404 e 409 chegam como application/problem+json (`ProblemDetailsMiddleware`), sem o corpo de `PrintAgentAckResult`; o status é o contrato. 409 é definitivo para a claim; não reenviar o mesmo claimToken.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"claimToken\": \"{{claimToken}}\",\n  \"outcome\": \"completed\",\n  \"message\": null,\n  \"operationKey\": \"{{$guid}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "d2990446-bd49-423b-8420-8e60c5999f35",
+              "name": "POST /api/print-agent/heartbeat",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/print-agent/heartbeat",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "print-agent",
+                    "heartbeat"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{printAgentToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Agente Android\nController: PrintAgent.Heartbeat\nAuth: printAgentToken\nClassificação: write\nPré-requisitos: printAgentToken válido.\nEfeitos: atualiza o último sinal e a versão do app do aparelho (204); token revogado responde 401.\nCaptura: nenhuma",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"appVersion\": \"1.4.0\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
               },
               "response": []
             }
@@ -10112,6 +10518,11 @@
           "    'POST /api/orders/{orderId}/cancel',",
           "    'DELETE /api/stores/{storeId}',",
           "    'POST /api/webhooks/whatsapp',",
+          "    'POST /api/seller/printing/agent/pairing-code',",
+          "    'DELETE /api/seller/printing/agent',",
+          "    'POST /api/print-agent/pair',",
+          "    'POST /api/print-agent/jobs/{cursor}/ack',",
+          "    'POST /api/seller/printing/agent/jobs/{cursor}/reprint'",
           "  ]);",
           "",
           "  const isRead = method === 'GET' || method === 'HEAD';",

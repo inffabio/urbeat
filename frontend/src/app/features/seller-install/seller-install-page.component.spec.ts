@@ -48,4 +48,18 @@ describe('SellerInstallPageComponent', () => {
 
     expect(installPromptMock.promptInstall).toHaveBeenCalled();
   });
+
+  it('offers the Android print agent APK next to the desktop agents', () => {
+    const fixture = TestBed.createComponent(SellerInstallPageComponent);
+    fixture.detectChanges();
+
+    const link = fixture.nativeElement.querySelector(
+      'a[href="/downloads/urbeat-print-agent/android/urbeat-print-agent.apk"]',
+    ) as HTMLAnchorElement | null;
+
+    expect(link).not.toBeNull();
+    expect(link?.hasAttribute('download')).toBe(true);
+    expect(fixture.nativeElement.textContent).toContain('Baixar app Android (agente de impressao)');
+    expect(fixture.nativeElement.textContent).toContain('imprime os pedidos aceitos com o painel fechado');
+  });
 });

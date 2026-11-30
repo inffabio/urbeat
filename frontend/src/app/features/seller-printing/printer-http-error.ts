@@ -10,8 +10,8 @@ export function httpErrorMessage(error: unknown): string | null {
   const body = (error as { error?: unknown } | null)?.error;
   if (typeof body === 'string' && body.trim().length > 0) return body.trim();
 
-  const problem = body as { detail?: unknown; message?: unknown } | undefined;
-  for (const candidate of [problem?.detail, problem?.message]) {
+  const problem = body as { detail?: unknown; message?: unknown; error?: unknown } | undefined;
+  for (const candidate of [problem?.detail, problem?.message, problem?.error]) {
     if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim();
   }
 

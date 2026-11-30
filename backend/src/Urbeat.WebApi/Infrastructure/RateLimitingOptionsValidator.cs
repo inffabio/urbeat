@@ -50,6 +50,18 @@ public sealed class RateLimitingOptionsValidator : IValidateOptions<RateLimiting
                 $"{RateLimitingOptions.SectionName}:AdminStoreContextWindowSeconds must be at least 1.");
         }
 
+        if (options.PrintAgentPairPermitLimit < 1)
+        {
+            errors.Add(
+                $"{RateLimitingOptions.SectionName}:PrintAgentPairPermitLimit must be at least 1.");
+        }
+
+        if (options.PrintAgentPairWindowSeconds < 1)
+        {
+            errors.Add(
+                $"{RateLimitingOptions.SectionName}:PrintAgentPairWindowSeconds must be at least 1.");
+        }
+
         return errors.Count == 0
             ? ValidateOptionsResult.Success
             : ValidateOptionsResult.Fail(errors);

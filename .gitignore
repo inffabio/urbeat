@@ -6,6 +6,8 @@ bin/
 obj/
 dist/
 out/
+# Saída do Gradle dos plugins locais do Capacitor (recriada por `npx cap sync android`)
+frontend/plugins/*/android/build/
 
 # IDE
 .vs/
@@ -57,6 +59,14 @@ imports/cnefe/*.db
 # Load-test generated artifacts (cleanup plans and k6 summaries)
 scripts/load/artifacts/
 
+# Print agent Android: o APK é publicado por upload manual, e o keystore de release
+# fica fora do repositório — uma assinatura vazada permite publicar um APK falso da loja.
+*.apk
+*.aab
+*.jks
+*.keystore
+frontend/android/keystore.properties
+
 # Certificates
 *.pem
 *.key
@@ -64,6 +74,9 @@ scripts/load/artifacts/
 
 # Script local de migração de MCPs: aponta para caminhos do usuário, não é do projeto
 scripts/migrarMcps.ps1
+
+# Configuração local do Claude Code (hooks/permissões por máquina)
+.claude/settings.local.json
 
 # Terraform / IaC
 .terraform/

@@ -66,4 +66,14 @@ public sealed class RateLimitingOptions
 
     /// <summary>Window, in seconds, for the administrative store-context limit.</summary>
     public int AdminStoreContextWindowSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Permit limit for print-agent pairing attempts. Pairing runs before the device has a token, so
+    /// the code is the only credential in play; the generous window still lets a seller mistype it a
+    /// few times without turning the endpoint into a code-guessing oracle.
+    /// </summary>
+    public int PrintAgentPairPermitLimit { get; set; } = 10;
+
+    /// <summary>Window, in seconds, for the print-agent pairing limit.</summary>
+    public int PrintAgentPairWindowSeconds { get; set; } = 600;
 }

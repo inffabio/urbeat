@@ -1,4 +1,15 @@
-﻿apply plugin: 'com.android.application'
+apply plugin: 'com.android.application'
+
+// The APK is distributed by manual upload, so nothing but this keystore can sign it: Android
+// refuses an update signed with another key, and a leaked key would let anyone publish a fake
+// urbeat. It lives outside the repository (frontend/android/keystore.properties, gitignored)
+// and a release build without it fails here instead of shipping an unsigned APK.
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+def keystoreProperties = new Properties()
+def hasReleaseKeystore = keystorePropertiesFile.exists()
+if (hasReleaseKeystore) {
+    keystorePropertiesFile.withInputStream { stream -> keystoreProperties.load(stream) }
+}
 
 android {
     namespace = "com.urbeat.app"
@@ -7,8 +18,9 @@ android {
         applicationId "com.urbeat.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
+        // Bump both together before publishing: Android rejects a same-or-lower versionCode.
         versionCode 1
-        versionName "1.0"
+        versionName "1.0.163"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,10 +28,36 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile rootProject.file(keystoreProperties['storeFile'])
+                storePassword keystoreProperties['storePassword']
+                keyAlias keystoreProperties['keyAlias']
+                keyPassword keystoreProperties['keyPassword']
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+// Debug builds still work on a fresh copy where the key does not exist; a release build does not.
+tasks.configureEach { task ->
+    if (task.name.startsWith('assembleRelease') || task.name.startsWith('bundleRelease')) {
+        task.doFirst {
+            if (!hasReleaseKeystore) {
+                throw new GradleException(
+                    "Release do APK sem assinatura: crie frontend/android/keystore.properties " +
+                    "(storeFile, storePassword, keyAlias, keyPassword) apontando para o keystore de release.")
+            }
         }
     }
 }

@@ -1,0 +1,234 @@
+import { Injectable } from '@angular/core';
+import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
+
+/** Must match `@CapacitorPlugin(name = ...)` on the Android plugin class. */
+export const NATIVE_PRINT_AGENT_PLUGIN = 'PrintAgent';
+
+/** The three outcomes the ack endpoint accepts, as the agent reports them back. */
+export type NativePrintAgentOutcome = 'completed' | 'failed' | 'ambiguous';
+
+/** The store transport that needs the Android Bluetooth grant before the agent can print. */
+export const ANDROID_BLUETOOTH_TRANSPORT = 'android-bluetooth';
+
+export interface NativePrintAgentStatus {
+  paired: boolean;
+  deviceName: string;
+  storeId: string;
+  apiBaseUrl: string;
+  /**
+   * The store's printer transport at pairing time (`wifi`, `android-bluetooth`, …), or empty when
+   * the store had no printer row. Only the Bluetooth one needs a runtime permission to print.
+   */
+  connectionType: string;
+  running: boolean;
+  /** `UNAUTHORIZED`, `NOT_PAIRED`, `LEASE_LOST`, `PRINT_INTERRUPTED`, or a transport failure. */
+  lastErrorCode: string;
+  lastErrorMessage: string;
+  /** ISO-8601 UTC instant of the last time the server answered, or empty. */
+  lastSeenAtUtc: string;
+  lastPrintedCursor: number;
+  lastOutcome: string;
+}
+
+export interface NativePrintAgentJobResult {
+  cursor: number;
+  orderCode: string;
+  outcome: NativePrintAgentOutcome;
+  message: string;
+}
+
+/**
+ * The `agentStatus` event carries only what the service knows about itself: `statusSnapshot()` on
+ * the Android side never repeats the device identity, which comes from `status()`. Everyone who
+ * consumes it merges it over the last full status.
+ */
+export type NativePrintAgentStatusEvent = Partial<NativePrintAgentStatus>;
+
+export interface NativePrintAgentNotificationState {
+  granted: boolean;
+  sdkInt: number;
+  missing: string[];
+}
+
+interface PrintAgentNative {
+  pair(options: { code: string; apiBaseUrl: string }): Promise<NativePrintAgentStatus>;
+  unpair(): Promise<NativePrintAgentStatus>;
+  startAgent(options: { apiBaseUrl: string }): Promise<NativePrintAgentStatus>;
+  stopAgent(): Promise<NativePrintAgentStatus>;
+  getStatus(): Promise<NativePrintAgentStatus>;
+  checkNotificationPermission(): Promise<NativePrintAgentNotificationState>;
+  requestNotificationPermission(): Promise<NativePrintAgentNotificationState>;
+  checkBluetoothPermission(): Promise<NativePrintAgentNotificationState>;
+  requestBluetoothPermission(): Promise<NativePrintAgentNotificationState>;
+  addListener(
+    eventName: 'agentStatus' | 'printed' | 'agentError',
+    listener: (payload: NativePrintAgentJobResult | NativePrintAgentStatusEvent) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
+/**
+ * The paired Android phone that prints while the dashboard is closed.
+ *
+ * The iPad is where the seller works, but an iPad cannot reach the store's printer on the LAN and
+ * definitely cannot print with the screen off. A cheap Android phone lying next to the printer can:
+ * this client pairs it once, starts the foreground service, and relays what it prints.
+ *
+ * Android only. iOS keeps the WebApi transport, so every method here throws a readable error in a
+ * browser or on an iPhone rather than pretending to have started something.
+ */
+@Injectable({ providedIn: 'root' })
+export class NativePrintAgentClient {
+  /** True only when this build contains the agent plugin and the platform can host it. */
+  isSupported(): boolean {
+    return Capacitor.isNativePlatform()
+      && Capacitor.getPlatform() === 'android'
+      && Capacitor.isPluginAvailable(NATIVE_PRINT_AGENT_PLUGIN);
+  }
+
+  /** Exchanges the six-character code from the dashboard for a device token. */
+  async pair(code: string, apiBaseUrl: string): Promise<NativePrintAgentStatus> {
+    const trimmed = code.trim().toUpperCase();
+    if (trimmed.length !== 6) {
+      throw new Error('Digite o codigo de 6 caracteres que aparece no painel.');
+    }
+
+    try {
+      return await this.plugin().pair({ code: trimmed, apiBaseUrl });
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  async unpair(): Promise<NativePrintAgentStatus> {
+    try {
+      return await this.plugin().unpair();
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  async start(apiBaseUrl: string): Promise<NativePrintAgentStatus> {
+    try {
+      return await this.plugin().startAgent({ apiBaseUrl });
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  async stop(): Promise<NativePrintAgentStatus> {
+    try {
+      return await this.plugin().stopAgent();
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  async status(): Promise<NativePrintAgentStatus> {
+    try {
+      return await this.plugin().getStatus();
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  /** Android 13+ needs the seller to allow notifications before the service can show its badge. */
+  async ensureNotificationPermission(): Promise<boolean> {
+    try {
+      const current = await this.plugin().checkNotificationPermission();
+      if (current.granted) return true;
+
+      const requested = await this.plugin().requestNotificationPermission();
+      return requested.granted;
+    } catch {
+      // The notification is a courtesy; printing works without it.
+      return false;
+    }
+  }
+
+  /**
+   * Whether this phone must be allowed Bluetooth before it can print. Asked at pairing time, while
+   * the screen is in front of the seller: the agent prints with the panel closed, and Android 12+
+   * rejects the socket with no one there to answer a dialog.
+   */
+  needsBluetoothPermission(status: NativePrintAgentStatus): boolean {
+    return status.paired && status.connectionType === ANDROID_BLUETOOTH_TRANSPORT;
+  }
+
+  /** Android 12+ needs the seller to allow Bluetooth before the agent can reach the printer. */
+  async ensureBluetoothPermission(): Promise<boolean> {
+    try {
+      const current = await this.plugin().checkBluetoothPermission();
+      if (current.granted) return true;
+
+      const requested = await this.plugin().requestBluetoothPermission();
+      return requested.granted;
+    } catch {
+      // Unreadable grant: treat as denied so the screen tells the seller to check the settings.
+      return false;
+    }
+  }
+
+  /** Subscribes to the service's reports; every listener must be removed on destroy. */
+  async onStatusChanged(handler: (status: NativePrintAgentStatusEvent) => void): Promise<PluginListenerHandle> {
+    return this.plugin().addListener('agentStatus', (payload) => handler(payload as NativePrintAgentStatusEvent));
+  }
+
+  async onPrinted(handler: (result: NativePrintAgentJobResult) => void): Promise<PluginListenerHandle> {
+    return this.plugin().addListener('printed', (payload) => handler(payload as NativePrintAgentJobResult));
+  }
+
+  async onAgentError(handler: (result: NativePrintAgentJobResult) => void): Promise<PluginListenerHandle> {
+    return this.plugin().addListener('agentError', (payload) => handler(payload as NativePrintAgentJobResult));
+  }
+
+  private plugin(): PrintAgentNative {
+    if (!this.isSupported()) {
+      throw Object.assign(
+        new Error('O agente de impressao para Android so existe no app Android.'),
+        { code: 'NOT_SUPPORTED' },
+      );
+    }
+
+    return registerPlugin<PrintAgentNative>(NATIVE_PRINT_AGENT_PLUGIN);
+  }
+
+  /**
+   * The native side already writes the sentence the seller should read, so its message wins. The
+   * code matters only when the message is missing — a rejection without text is a bug, not a hint.
+   */
+  private describe(error: unknown): string {
+    const message = (error as { message?: unknown } | null)?.message;
+    if (typeof message === 'string' && message.length > 0) return message;
+
+    switch ((error as { code?: unknown } | null)?.code) {
+      case 'NOT_SUPPORTED':
+        return 'O agente de impressao para Android so existe no app Android.';
+      case 'INVALID_CODE':
+        return 'Codigo invalido ou expirado. Gere um novo codigo no painel.';
+      case 'TOKEN_UNREADABLE':
+        return 'O Android nao deixou guardar a credencial deste aparelho. Tente parear de novo.';
+      case 'NETWORK':
+        return 'Nao foi possivel falar com o servidor. Confira a internet do celular.';
+      case 'NOT_PAIRED':
+        return 'Este celular ainda nao esta pareado com a loja.';
+      default:
+        return 'Nao foi possivel configurar a impressao neste aparelho.';
+    }
+  }
+}
+
+/** Human sentence for a status the service reports about itself. */
+export function describeAgentError(code: string, fallback: string): string {
+  switch (code) {
+    case 'UNAUTHORIZED':
+      return 'Este celular foi desconectado da loja. Gere um novo codigo e pareie de novo.';
+    case 'NOT_PAIRED':
+      return 'Este celular nao esta pareado com a loja.';
+    case 'LEASE_LOST':
+      return 'Um cupom perdeu a reserva antes da confirmacao e nao sera reimpresso sozinho.';
+    case 'PRINT_INTERRUPTED':
+      return 'Uma impressao foi interrompida e pode ter saido parcialmente. Confira a impressora.';
+    default:
+      return fallback;
+  }
+}

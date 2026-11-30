@@ -103,6 +103,16 @@
           <small class="field-hint">{{ selectedConnectionOption.hint }}</small>
         </label>
 
+        <label>
+          <span>Quem imprime o pedido aceito</span>
+          <select [ngModel]="form().deliveryMode" (ngModelChange)="updateDeliveryMode($event)">
+            @for (option of deliveryModeOptions; track option.value) {
+              <option [value]="option.value">{{ option.label }}</option>
+            }
+          </select>
+          <small class="field-hint">{{ selectedDeliveryModeOption.hint }}</small>
+        </label>
+
         @if (form().connectionType === 'wifi') {
           <label>
             <span>Endereco IP da impressora</span>
@@ -405,6 +415,107 @@
         } @else {
           <p class="helper-copy">Se nenhuma impressora aparecer, mantenha o nome manualmente e confirme a instalacao do agente local no desktop da loja.</p>
         }
+      </div>
+
+      <div class="local-agent-card">
+        <div class="card-head compact">
+          <span>Impressao com o painel fechado</span>
+          <h2>Agente Android</h2>
+          <p>Pareie um celular Android com esta loja: ele busca no servidor os pedidos aceitos e imprime na impressora da loja, sem precisar deste painel aberto.</p>
+        </div>
+
+        @if (printing.agentError(); as error) {
+          <p class="error-msg">{{ error }}</p>
+        }
+
+        @if (printing.agentStatus(); as status) {
+          <div class="local-agent-status" [class.is-online]="status.paired && status.isOnline">
+            <div>
+              <strong>{{ status.paired ? (status.deviceName || 'Aparelho pareado') : 'Nenhum aparelho pareado' }}</strong>
+              @if (status.paired) {
+                <p>
+                  @if (status.isOnline) { Online agora } @else { Sem contato recente }
+                  @if (agentLastSeenLabel()) { &middot; ultimo contato {{ agentLastSeenLabel() }} }
+                  @if (status.appVersion) { &middot; app {{ status.appVersion }} }
+                </p>
+              } @else {
+                <p>Gere um codigo abaixo e digite no app Android para conectar o aparelho.</p>
+              }
+            </div>
+            <button type="button" class="secondary small" (click)="refreshAgentStatus()" [disabled]="printing.agentBusy()">Atualizar</button>
+          </div>
+        } @else {
+          <p class="helper-copy">Nao foi possivel ler o status do agente agora. Use "Atualizar" para tentar de novo.</p>
+        }
+
+        @if (printing.agentPairingCode(); as pairing) {
+          <div class="pairing-code">
+            <span>Digite este codigo no app Android</span>
+            <strong>{{ pairing.code }}</strong>
+            @if (pairingCodeExpiryLabel()) {
+              <small>Valido ate {{ pairingCodeExpiryLabel() }} (horario de Sao Paulo). O codigo e de uso unico e expira sozinho.</small>
+            }
+          </div>
+        }
+
+        <div class="bt-actions">
+          @if (printing.agentStatus()?.paired) {
+            <button type="button" class="secondary" (click)="unpairAgent()" [disabled]="printing.agentBusy()">
+              {{ printing.agentBusy() ? 'Desconectando...' : 'Desconectar aparelho' }}
+            </button>
+          } @else {
+            <button type="button" class="primary" (click)="requestPairingCode()" [disabled]="printing.agentBusy()">
+              {{ printing.agentBusy() ? 'Gerando...' : 'Gerar codigo de pareamento' }}
+            </button>
+          }
+        </div>
+
+        @if (form().deliveryMode === 'server-agent' && !printing.agentStatus()?.paired) {
+          <p class="helper-copy">Sem aparelho pareado, os pedidos aceitos ficam esperando no servidor ate um celular Android assumir a fila.</p>
+        }
+        @if (form().deliveryMode === 'server-agent' && !form().autoPrint) {
+          <p class="helper-copy">A impressao automatica esta desligada, entao o agente nao recebe os pedidos aceitos.</p>
+        }
+
+        <!-- The phone never retries a ticket it could not print: the seller fixes the printer and
+             asks for a reprint, which queues a fresh copy for the same device. -->
+        @if (form().deliveryMode === 'server-agent') {
+          @if (printing.agentReprintNotice(); as notice) {
+            <p class="connected-msg">{{ notice }}</p>
+          }
+          @if (printing.agentAttention().length > 0) {
+            <div class="agent-attention">
+              <span class="agent-attention-title">Cupons que o celular nao conseguiu imprimir</span>
+              <ul>
+                @for (job of printing.agentAttention(); track job.cursor) {
+                  <li>
+                    <div class="agent-attention-copy">
+                      <strong>Pedido {{ job.orderCode }}</strong>
+                      <small>{{ agentJobStatusLabel(job) }} &middot; {{ agentJobWhenLabel(job) }}</small>
+                      @if (job.lastError) {
+                        <small class="agent-attention-error">{{ job.lastError }}</small>
+                      }
+                    </div>
+                    <button
+                      type="button"
+                      class="agent-reprint-btn"
+                      (click)="reprintAgentJob(job.cursor)"
+                      [disabled]="printing.agentReprintingCursor() !== null"
+                    >
+                      {{ printing.agentReprintingCursor() === job.cursor ? 'Enviando...' : 'Reimprimir' }}
+                    </button>
+                  </li>
+                }
+              </ul>
+            </div>
+          } @else if (printing.agentAttentionFailed()) {
+            <p class="helper-copy">Nao foi possivel ler os cupons que o celular nao imprimiu. Tente "Atualizar".</p>
+          }
+        }
+
+        <a class="agent-phone-link" routerLink="/app/impressao/celular">
+          Estou com o celular Android em maos
+        </a>
       </div>
     </aside>
   </div>

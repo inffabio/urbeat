@@ -79,6 +79,7 @@ public sealed class PrinterConfigService : IPrinterConfigService
         // null here instead of being stored as a transport the clients do not know. Whitespace never
         // gets this far: the regex rejects it as a value outside the catalogue.
         entity.ConnectionType = string.IsNullOrEmpty(request.ConnectionType) ? null : request.ConnectionType;
+        entity.DeliveryMode = request.DeliveryMode;
         entity.MacAddress = request.MacAddress;
         entity.WifiIpAddress = request.WifiIpAddress;
         entity.WifiPort = request.WifiPort;
@@ -114,6 +115,7 @@ public sealed class PrinterConfigService : IPrinterConfigService
             PrinterPresetId = entity.PrinterPresetId,
             PrinterName = entity.PrinterName,
             ConnectionType = entity.ConnectionType,
+            DeliveryMode = entity.DeliveryMode,
             MacAddress = entity.MacAddress,
             WifiIpAddress = entity.WifiIpAddress,
             WifiPort = entity.WifiPort,

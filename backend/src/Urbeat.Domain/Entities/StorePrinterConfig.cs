@@ -15,6 +15,13 @@ public sealed class StorePrinterConfig : BaseEntity
     /// </summary>
     public string? ConnectionType { get; set; }
 
+    /// <summary>
+    /// Who consumes the print job created on order acceptance: <c>browser</c> (default, the dashboard
+    /// prints) or <c>server-agent</c> (the paired Android device claims and prints it). Fixed onto the
+    /// job when it is created, so both paths can never print the same acceptance.
+    /// </summary>
+    public string DeliveryMode { get; set; } = "browser";
+
     /// <summary>Bluetooth MAC. Wi-Fi printers use <see cref="WifiIpAddress"/> instead.</summary>
     public string? MacAddress { get; set; }
 

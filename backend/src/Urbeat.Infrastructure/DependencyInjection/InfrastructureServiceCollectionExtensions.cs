@@ -20,6 +20,7 @@ using Urbeat.Infrastructure.Outbox.Handlers;
 using Urbeat.Infrastructure.Services;
 using Urbeat.Infrastructure.Security;
 using Urbeat.Infrastructure.Services.Email;
+using Urbeat.Infrastructure.Services.Printing;
 using Urbeat.Infrastructure.Services.Payments;
 using Urbeat.Infrastructure.Services.WhatsApp;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -171,7 +172,12 @@ public static class InfrastructureServiceCollectionExtensions
                         return Task.CompletedTask;
                     }
                 };
-            });
+            })
+            // Opaque device token for the Android print agent. Deliberately a separate scheme: a
+            // user JWT cannot satisfy PrintAgentOnly, and this token can never satisfy a role policy.
+            .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, PrintAgentAuthenticationHandler>(
+                PrintAgentAuthentication.Scheme,
+                _ => { });
 
         services.AddAuthorization(options =>
         {
@@ -184,6 +190,11 @@ public static class InfrastructureServiceCollectionExtensions
             options.AddPolicy(AuthorizationPolicies.StoreAccess, policy => policy
                 .RequireAuthenticatedUser()
                 .AddRequirements(new StoreAccessRequirement()));
+            // Pinned to the device scheme: the seller dashboard must not be able to call the agent
+            // endpoints with a user JWT, and the agent token must not satisfy any role policy.
+            options.AddPolicy(AuthorizationPolicies.PrintAgentOnly, policy => policy
+                .AddAuthenticationSchemes(PrintAgentAuthentication.Scheme)
+                .RequireAuthenticatedUser());
         });
         services.AddScoped<IJwtTokenService, JwtTokenService>();
         services.AddSingleton(TimeProvider.System);
@@ -245,6 +256,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IDeliveryRouteService, DeliveryRouteService>();
         services.AddScoped<IIndividualDeliveryLinkService, IndividualDeliveryLinkService>();
         services.AddScoped<IOrderPrintingService, OrderPrintingService>();
+        services.AddScoped<IPrintAgentService, PrintAgentService>();
         services.AddScoped<IPaymentService, PaymentService>();
         services.AddScoped<IPaymentWebhookService, PaymentWebhookService>();
         services.AddScoped<ISubscriptionWebhookService, SubscriptionWebhookService>();

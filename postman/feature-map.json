@@ -54,7 +54,8 @@
       "subfolders": [
         "Configuração de impressão",
         "Fila de impressão",
-        "Notificações do vendedor"
+        "Notificações do vendedor",
+        "Agente Android"
       ]
     },
     {
@@ -952,6 +953,42 @@
     "POST /api/webhooks/whatsapp": {
       "feature": "13",
       "subfolder": "WhatsApp"
+    },
+    "POST /api/seller/printing/agent/pairing-code": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "GET /api/seller/printing/agent/status": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "GET /api/seller/printing/agent/jobs": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "POST /api/seller/printing/agent/jobs/{cursor}/reprint": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "DELETE /api/seller/printing/agent": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "POST /api/print-agent/pair": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "POST /api/print-agent/jobs/next": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "POST /api/print-agent/jobs/{cursor}/ack": {
+      "feature": "06",
+      "subfolder": "Agente Android"
+    },
+    "POST /api/print-agent/heartbeat": {
+      "feature": "06",
+      "subfolder": "Agente Android"
     }
   }
 }
