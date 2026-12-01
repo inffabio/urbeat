@@ -283,7 +283,7 @@
               [attr.aria-busy]="brickLoading() || cardSubmitting()"
               aria-label="Formulário de cartão de crédito do Mercado Pago"
             ></div>
-            @if (brickLoading() || !brickReady() || cardSubmitting()) {
+            @if (!brickError() && (brickLoading() || !brickReady() || cardSubmitting())) {
               <div class="brick-status" role="status" aria-live="polite">
                 {{ cardSubmitting() ? 'Processando pagamento...' : 'Carregando o formulário seguro do Mercado Pago.' }}
               </div>

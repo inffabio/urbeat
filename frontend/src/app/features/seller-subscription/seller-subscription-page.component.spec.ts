@@ -399,6 +399,47 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Pagamento de');
   });
 
+  it('reports an unavailable card payment when the platform public key is empty', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.getPaymentBrickConfiguration.mockReturnValue(of({
+      publicKey: '',
+      chargeId: 'charge:1',
+      planName: 'Começar',
+      amount: 19.9,
+      amountInCents: 1990,
+      payerEmail: 'loja@urbeat.com',
+      payerFirstName: null,
+      payerLastName: null,
+      maxInstallments: 12,
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    // Sem chave pública o SDK não monta nada: o lojista precisa saber que é uma
+    // indisponibilidade do serviço, não um problema de conexão dele.
+    expect(brickServiceMock.createPaymentBrick).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Pagamento com cartão indisponível');
+    expect(fixture.nativeElement.textContent).toContain('Pague com PIX');
+    expect(fixture.nativeElement.textContent).not.toContain('Verifique sua conexão');
+    // O aviso de carregamento não pode coexistir com o erro: seria uma contradição na tela.
+    expect(fixture.nativeElement.textContent).not.toContain('Carregando o formulário seguro');
+  });
+
   it('shows a live processing status while the card payment is in flight', async () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,

@@ -2525,6 +2525,10 @@ mensalidade **não** é delegável ao administrador (`X-Admin-Store-Context` nã
   "maxInstallments": 12
 }
 ```
+`publicKey` sai **vazia** quando `MercadoPago:PublicKey` não está configurado no servidor (degrada
+sem erro, igual ao Access Token ausente). A tela deve tratar esse caso como cartão indisponível e
+oferecer o PIX — não como falha de conexão do lojista.
+
 **Erros:** `401` sem sessão; `403` para usuário sem papel Seller; `404` para cobrança inexistente,
 já paga/cancelada, com pagamento vivo aguardando confirmação, de outra loja, ou quando a conta do
 lojista não tem e-mail (o Brick exige `payerEmail`).

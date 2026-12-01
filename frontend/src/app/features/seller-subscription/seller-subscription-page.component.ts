@@ -808,6 +808,15 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
         return;
       }
 
+      // O backend devolve a chave vazia quando a credencial de plataforma não está
+      // configurada. O SDK não tem como montar o Brick nesse caso, e a mensagem de
+      // "verifique sua conexão" mandaria o lojista caçar um problema que não é dele.
+      if (!config.publicKey?.trim()) {
+        this.brickLoading.set(false);
+        this.brickError.set('Pagamento com cartão indisponível no momento. Pague com PIX ou tente novamente mais tarde.');
+        return;
+      }
+
       const controller = await this.bricks.createPaymentBrick({
         publicKey: config.publicKey,
         containerId: CARD_BRICK_CONTAINER_ID,
