@@ -1,4 +1,5 @@
-﻿using Urbeat.Application.DTOs;
+﻿using System.Net;
+using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Outbox;
 using Urbeat.Application.Subscriptions;
@@ -86,6 +87,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
             return await ProcessSubscriptionPaymentAsync(
                 subscriptionChargeId.Value,
                 transactionId,
+                rawPayload,
                 ipAddress,
                 cancellationToken);
         }
@@ -93,33 +95,24 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         var payment = await _dbContext.Payments
             .SingleOrDefaultAsync(x => x.Gateway == PaymentGateway.MercadoPago && x.GatewayTransactionId == transactionId, cancellationToken);
 
-        Guid? storeId = null;
-        if (payment is not null)
-        {
-            var orderStoreId = await _dbContext.Orders
-                .AsNoTracking()
-                .Where(x => x.Id == payment.OrderId)
-                .Select(x => (Guid?)x.StoreId)
-                .SingleOrDefaultAsync(cancellationToken);
-            storeId = orderStoreId;
-        }
-
-        var gatewayDetails = await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(transactionId, storeId, cancellationToken);
-
-        // Resposta da criação da cobrança que se perdeu antes de gravar GatewayPaymentId: o
-        // external_reference do pagamento é o id da cobrança e identifica o dono.
         if (payment is null)
         {
-            var subscriptionResult = await TryProcessSubscriptionPaymentByExternalReferenceAsync(
-                gatewayDetails,
-                ipAddress,
-                cancellationToken);
-
-            if (subscriptionResult is not null)
-            {
-                return subscriptionResult;
-            }
+            // Nenhum pedido conhece este id. Pode ser uma cobrança de assinatura criada pela Orders
+            // API cujo GatewayPaymentId não chegou a ser gravado, ou um id que não pertence a nada.
+            // O formato do id decide qual endpoint ler: a Orders API usa ids alfanuméricos (`ORD...`)
+            // e a API legada de payments usa ids numéricos. Consultar o endpoint errado devolveria
+            // erro e transformaria a entrega em retentativa infinita.
+            return await ProcessUnlinkedNotificationAsync(transactionId, rawPayload, ipAddress, cancellationToken);
         }
+
+        var storeId = await _dbContext.Orders
+            .AsNoTracking()
+            .Where(x => x.Id == payment.OrderId)
+            .Select(x => (Guid?)x.StoreId)
+            .SingleOrDefaultAsync(cancellationToken);
+
+        // Pagamento de pedido criado pela API legada de payments: o id é lido no mesmo lugar.
+        var gatewayDetails = await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(transactionId, storeId, cancellationToken);
 
         var mappedPaymentStatus = MapPaymentStatus(gatewayDetails.Status);
         var eventKey = $"{gatewayDetails.TransactionId}:{mappedPaymentStatus}";
@@ -154,23 +147,196 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     }
 
     /// <summary>
-    /// Reconcilia um pagamento já vinculado a uma cobrança de assinatura. O estado vem sempre de
-    /// <c>GET /v1/payments/{id}</c>, nunca do corpo da notificação, e a idempotência fica em
+    /// Notificação sem pagamento de pedido associado. Para ids numéricos a leitura segue na API
+    /// legada de payments (a criação antiga do checkout) e o <c>external_reference</c> pode
+    /// identificar a cobrança de assinatura; para ids da Orders API a própria order é lida.
+    /// </summary>
+    private async Task<ProcessWebhookResultDto> ProcessUnlinkedNotificationAsync(
+        string transactionId,
+        string rawPayload,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        if (!LooksLikeLegacyPaymentId(transactionId))
+        {
+            return await ProcessUnlinkedOrderAsync(transactionId, rawPayload, ipAddress, cancellationToken);
+        }
+
+        var gatewayDetails = await TryGetLegacyPaymentDetailsAsync(
+            transactionId,
+            storeId: null,
+            rawPayload,
+            ipAddress,
+            cancellationToken);
+
+        if (gatewayDetails is null)
+        {
+            return new ProcessWebhookResultDto { PaymentNotFound = true };
+        }
+
+        // Resposta da criação da cobrança que se perdeu antes de gravar GatewayPaymentId: o
+        // external_reference do pagamento é o id da cobrança e identifica o dono.
+        var subscriptionResult = await TryProcessSubscriptionPaymentByExternalReferenceAsync(
+            gatewayDetails,
+            ipAddress,
+            cancellationToken);
+
+        if (subscriptionResult is not null)
+        {
+            return subscriptionResult;
+        }
+
+        var mappedPaymentStatus = MapPaymentStatus(gatewayDetails.Status);
+        var eventKey = $"{gatewayDetails.TransactionId}:{mappedPaymentStatus}";
+
+        var alreadyProcessed = await _dbContext.PaymentWebhookEvents
+            .AsNoTracking()
+            .AnyAsync(x => x.Gateway == PaymentGateway.MercadoPago && x.EventKey == eventKey, cancellationToken);
+
+        if (alreadyProcessed)
+        {
+            return new ProcessWebhookResultDto { Ignored = true };
+        }
+
+        try
+        {
+            return await ProcessWebhookCoreAsync(
+                rawPayload,
+                ipAddress,
+                payment: null,
+                gatewayDetails,
+                mappedPaymentStatus,
+                eventKey,
+                cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsDuplicatePaymentWebhookEvent(exception))
+        {
+            return new ProcessWebhookResultDto { Ignored = true };
+        }
+    }
+
+    /// <summary>
+    /// Notificação de uma order da Orders API. Se o <c>external_reference</c> aponta para uma
+    /// cobrança de assinatura, reconcilia; caso contrário registra o evento e encerra com sucesso —
+    /// devolver erro faria o Mercado Pago reenviar para sempre um id que nunca vai casar.
+    /// </summary>
+    private async Task<ProcessWebhookResultDto> ProcessUnlinkedOrderAsync(
+        string orderId,
+        string rawPayload,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        MercadoPagoOrderDetails? orderDetails = null;
+        try
+        {
+            orderDetails = await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(orderId, cancellationToken);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.NotFound)
+        {
+            // Id alfanumérico que não é uma order: nada para reconciliar. O Mercado Pago devolve
+            // 404 para id inexistente, diferente de 401/403/5xx, que continuam propagando para a
+            // entrega ser reenviada.
+            _logger.LogWarning(
+                exception,
+                "Mercado Pago webhook id {TransactionId} is not a known order; ignoring the delivery.",
+                orderId);
+        }
+
+        if (orderDetails is not null)
+        {
+            var chargeId = await ResolveSubscriptionChargeIdAsync(
+                orderDetails.ExternalReference,
+                cancellationToken);
+
+            if (chargeId is not null)
+            {
+                return await ApplySubscriptionPaymentAsync(
+                    chargeId.Value,
+                    orderId,
+                    ToSubscriptionGatewayPayment(orderDetails),
+                    ipAddress,
+                    cancellationToken);
+            }
+        }
+
+        var mappedPaymentStatus = orderDetails is null
+            ? PaymentStatus.Pending
+            : MapPaymentStatus(orderDetails.Status);
+        var eventKey = $"{orderId}:{mappedPaymentStatus}";
+
+        var alreadyProcessed = await _dbContext.PaymentWebhookEvents
+            .AsNoTracking()
+            .AnyAsync(x => x.Gateway == PaymentGateway.MercadoPago && x.EventKey == eventKey, cancellationToken);
+
+        if (alreadyProcessed)
+        {
+            return new ProcessWebhookResultDto { Ignored = true };
+        }
+
+        await _dbContext.PaymentWebhookEvents.AddAsync(new PaymentWebhookEvent
+        {
+            Gateway = PaymentGateway.MercadoPago,
+            EventKey = eventKey,
+            GatewayTransactionId = orderId,
+            Payload = rawPayload
+        }, cancellationToken);
+
+        await _dbContext.AuditLogs.AddAsync(new AuditLog
+        {
+            Event = "MercadoPagoWebhookPaymentNotFound",
+            Entity = nameof(Payment),
+            Description = $"No order payment or subscription charge matches Mercado Pago order {orderId}.",
+            IpAddress = ipAddress
+        }, cancellationToken);
+
+        await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+        return new ProcessWebhookResultDto { PaymentNotFound = true };
+    }
+
+    /// <summary>
+    /// Reconcilia um pagamento já vinculado a uma cobrança de assinatura. O estado vem sempre do
+    /// gateway, nunca do corpo da notificação, e a idempotência fica em
     /// <c>SubscriptionWebhookEvents</c>. Cargas de assinatura usam o token de plataforma, por isso
     /// o adapter é chamado sem <c>storeId</c>.
     /// </summary>
     private async Task<ProcessWebhookResultDto> ProcessSubscriptionPaymentAsync(
         Guid chargeId,
         string paymentId,
+        string rawPayload,
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        var gatewayDetails = await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(paymentId, storeId: null, cancellationToken);
+        if (LooksLikeLegacyPaymentId(paymentId))
+        {
+            // Cobrança criada antes da migração para a Orders API: o id gravado veio de
+            // `POST /v1/payments`, então só o endpoint legado sabe lê-lo.
+            var legacyDetails = await TryGetLegacyPaymentDetailsAsync(
+                paymentId,
+                storeId: null,
+                rawPayload,
+                ipAddress,
+                cancellationToken);
+
+            if (legacyDetails is null)
+            {
+                return new ProcessWebhookResultDto { PaymentNotFound = true };
+            }
+
+            return await ApplySubscriptionPaymentAsync(
+                chargeId,
+                paymentId,
+                ToSubscriptionGatewayPayment(legacyDetails),
+                ipAddress,
+                cancellationToken);
+        }
+
+        var orderDetails = await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(paymentId, cancellationToken);
 
         return await ApplySubscriptionPaymentAsync(
             chargeId,
             paymentId,
-            gatewayDetails,
+            ToSubscriptionGatewayPayment(orderDetails),
             ipAddress,
             cancellationToken);
     }
@@ -185,27 +351,135 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(gatewayDetails.ExternalReference)
-            || !Guid.TryParse(gatewayDetails.ExternalReference, out var chargeId))
-        {
-            return null;
-        }
+        var chargeId = await ResolveSubscriptionChargeIdAsync(
+            gatewayDetails.ExternalReference,
+            cancellationToken);
 
-        var isSubscriptionCharge = await _dbContext.SellerSubscriptionCharges
-            .AsNoTracking()
-            .AnyAsync(x => x.Id == chargeId, cancellationToken);
-
-        if (!isSubscriptionCharge)
+        if (chargeId is null)
         {
             return null;
         }
 
         return await ApplySubscriptionPaymentAsync(
-            chargeId,
+            chargeId.Value,
             gatewayDetails.TransactionId,
-            gatewayDetails,
+            ToSubscriptionGatewayPayment(gatewayDetails),
             ipAddress,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Resolve o <c>external_reference</c> do gateway para uma cobrança de assinatura existente.
+    /// Um valor que não é GUID ou que não corresponde a cobrança nenhuma devolve
+    /// <see langword="null"/>: o pagamento não é da assinatura.
+    /// </summary>
+    private async Task<Guid?> ResolveSubscriptionChargeIdAsync(
+        string? externalReference,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(externalReference)
+            || !Guid.TryParse(externalReference, out var chargeId))
+        {
+            return null;
+        }
+
+        var exists = await _dbContext.SellerSubscriptionCharges
+            .AsNoTracking()
+            .AnyAsync(x => x.Id == chargeId, cancellationToken);
+
+        return exists ? chargeId : null;
+    }
+
+    /// <summary>
+    /// A API legada de payments identifica pagamentos por id numérico; a Orders API usa ids
+    /// alfanuméricos (prefixo <c>ORD</c> no sandbox). O formato decide o endpoint de leitura.
+    /// </summary>
+    private static bool LooksLikeLegacyPaymentId(string transactionId)
+        => transactionId.Length > 0 && transactionId.All(char.IsAsciiDigit);
+
+    /// <summary>
+    /// Lê um pagamento pela API legada de payments. A aplicação do Mercado Pago do urbeat está
+    /// registrada para a Orders API e o endpoint legado a recusa com 401/403: um id numérico de
+    /// <see cref="PaymentGateway.MercadoPago"/> nunca vai ficar legível com estas credenciais, então
+    /// a entrega é encerrada com sucesso (auditoria + 200) em vez de 500 — devolver erro faria o
+    /// Mercado Pago reenviar a mesma notificação indefinidamente. 404, 5xx e falha de rede
+    /// continuam propagando: podem ser transitórios e a entrega deve ser refeita.
+    /// </summary>
+    private async Task<MercadoPagoPaymentDetails?> TryGetLegacyPaymentDetailsAsync(
+        string paymentId,
+        Guid? storeId,
+        string rawPayload,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(
+                paymentId,
+                storeId,
+                cancellationToken);
+        }
+        catch (HttpRequestException exception) when (IsCredentialRefusal(exception))
+        {
+            _logger.LogError(
+                exception,
+                "Mercado Pago refused the legacy payment lookup for {PaymentId} ({StatusCode}); the delivery is terminal.",
+                paymentId,
+                exception.StatusCode);
+
+            await RecordUnreadableDeliveryAsync(paymentId, rawPayload, ipAddress, cancellationToken);
+            return null;
+        }
+    }
+
+    private static bool IsCredentialRefusal(HttpRequestException exception)
+        => exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    /// <summary>
+    /// Registra uma entrega que nunca poderá ser lida, de forma idempotente: o Mercado Pago pode
+    /// repetir a notificação e a auditoria não pode crescer a cada repetição.
+    /// </summary>
+    private async Task RecordUnreadableDeliveryAsync(
+        string transactionId,
+        string rawPayload,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        var eventKey = $"{transactionId}:unreadable";
+
+        var alreadyProcessed = await _dbContext.PaymentWebhookEvents
+            .AsNoTracking()
+            .AnyAsync(x => x.Gateway == PaymentGateway.MercadoPago && x.EventKey == eventKey, cancellationToken);
+
+        if (alreadyProcessed)
+        {
+            return;
+        }
+
+        await _dbContext.PaymentWebhookEvents.AddAsync(new PaymentWebhookEvent
+        {
+            Gateway = PaymentGateway.MercadoPago,
+            EventKey = eventKey,
+            GatewayTransactionId = transactionId,
+            Payload = rawPayload
+        }, cancellationToken);
+
+        await _dbContext.AuditLogs.AddAsync(new AuditLog
+        {
+            Event = "MercadoPagoWebhookPaymentUnreadable",
+            Entity = nameof(Payment),
+            Description = $"Mercado Pago refused to expose legacy payment {transactionId} to this application; the notification is terminal.",
+            IpAddress = ipAddress
+        }, cancellationToken);
+
+        try
+        {
+            await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsDuplicatePaymentWebhookEvent(exception))
+        {
+            // Outra entrega concorrente registrou o mesmo id; a auditoria já existe.
+        }
     }
 
     /// <summary>
@@ -217,7 +491,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     private async Task<ProcessWebhookResultDto> ApplySubscriptionPaymentAsync(
         Guid chargeId,
         string? gatewayPaymentId,
-        MercadoPagoPaymentDetails gatewayDetails,
+        SubscriptionGatewayPayment payment,
         string? ipAddress,
         CancellationToken cancellationToken)
     {
@@ -227,7 +501,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
             {
                 var applied = await _subscriptionPaymentReconciler.ApplyAsync(
                     chargeId,
-                    ToSubscriptionGatewayPayment(gatewayDetails),
+                    payment,
                     ipAddress,
                     cancellationToken);
 
@@ -285,6 +559,26 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     {
         return new SubscriptionGatewayPayment(
             details.TransactionId,
+            details.Status,
+            details.StatusDetail,
+            details.Amount,
+            details.CurrencyId,
+            details.PaymentMethodId,
+            details.PaymentTypeId,
+            details.ExternalReference,
+            details.QrCode,
+            details.QrCodeBase64,
+            details.TicketUrl,
+            details.ExpiresAtUtc,
+            details.DateApprovedUtc,
+            details.IsSimulated,
+            details.RawPayload);
+    }
+
+    private static SubscriptionGatewayPayment ToSubscriptionGatewayPayment(MercadoPagoOrderDetails details)
+    {
+        return new SubscriptionGatewayPayment(
+            details.OrderId,
             details.Status,
             details.StatusDetail,
             details.Amount,

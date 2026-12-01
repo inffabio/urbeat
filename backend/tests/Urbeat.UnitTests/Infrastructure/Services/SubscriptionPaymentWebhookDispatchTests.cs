@@ -110,37 +110,154 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     public async Task WebhookForUnlinkedCharge_ShouldReconcileByExternalReference()
     {
         var charge = await SeedPendingChargeAsync(linkGatewayPayment: false);
-        SetupAdapter("mp-payment-unknown", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
+        SetupAdapter("ORDTST01UNKNOWN", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-unknown"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01UNKNOWN"), null);
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-unknown");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01UNKNOWN");
     }
 
+    /// <summary>
+    /// Pagamento de pedido da API legada (id numérico) não pertence a assinatura nenhuma: o evento
+    /// é registrado e a entrega termina em <c>PaymentNotFound</c> sem tocar na cobrança.
+    /// </summary>
     [Fact]
-    public async Task WebhookForOrderPayment_ShouldKeepTheOrderFlowUntouched()
+    public async Task WebhookForLegacyOrderPayment_ShouldKeepTheOrderFlowUntouched()
     {
-        _adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync("txn-order", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new MercadoPagoPaymentDetails
-            {
-                TransactionId = "txn-order",
-                Status = "approved",
-                Amount = 35m,
-                CurrencyId = "BRL",
-                RawPayload = "{}"
-            });
+        SetupLegacyAdapter("99999999001", "approved", amount: 35m);
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("txn-order"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("99999999001"), null);
 
         result.PaymentNotFound.Should().BeTrue();
         (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(0);
         (await _db.SubscriptionWebhookEvents.CountAsync()).Should().Be(0);
-        (await _db.PaymentWebhookEvents.CountAsync(x => x.EventKey.StartsWith("txn-order"))).Should().Be(1);
+        (await _db.PaymentWebhookEvents.CountAsync(x => x.EventKey.StartsWith("99999999001"))).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Um id numérico sem cobrança conhecida é lido na API legada, que recusa as credenciais da
+    /// aplicação registrada para a Orders API (401). A entrega é terminal e auditada: devolver erro
+    /// faria o Mercado Pago reenviar para sempre uma notificação que nunca vai ficar legível.
+    /// </summary>
+    [Fact]
+    public async Task WebhookForLegacyPaymentRefusedByTheGateway_ShouldBeAcknowledgedAndAudited()
+    {
+        SetupLegacyAdapterThrowing("99999999002", System.Net.HttpStatusCode.Unauthorized);
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("99999999002"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+        (await _db.PaymentWebhookEvents.CountAsync(x => x.EventKey == "99999999002:unreadable")).Should().Be(1);
+        (await _db.AuditLogs.CountAsync(x => x.Event == "MercadoPagoWebhookPaymentUnreadable")).Should().Be(1);
+
+        // Reentrega do Mercado Pago: idempotente, sem duplicar o evento nem a auditoria.
+        var replay = await _sut.ProcessMercadoPagoWebhookAsync(Payload("99999999002"), null);
+        replay.PaymentNotFound.Should().BeTrue();
+        (await _db.PaymentWebhookEvents.CountAsync()).Should().Be(1);
+        (await _db.AuditLogs.CountAsync(x => x.Event == "MercadoPagoWebhookPaymentUnreadable")).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Cobrança criada antes da migração para a Orders API: o id gravado é numérico e a leitura
+    /// legada é recusada. A cobrança não pode ser alterada por um evento que não foi lido.
+    /// </summary>
+    [Fact]
+    public async Task LegacyLinkedChargeRefusedByTheGateway_ShouldBeAcknowledgedWithoutTouchingTheCharge()
+    {
+        var charge = await SeedPendingChargeAsync(linkGatewayPayment: false);
+        charge.Gateway = "MercadoPago";
+        charge.GatewayPaymentId = "12345678";
+        await _db.SaveChangesAsync();
+
+        SetupLegacyAdapterThrowing("12345678", System.Net.HttpStatusCode.Forbidden);
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("12345678"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+
+        var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
+        reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
+        reloaded.GatewayPaymentId.Should().Be("12345678");
+        (await _db.AuditLogs.CountAsync(x => x.Event == "MercadoPagoWebhookPaymentUnreadable")).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Falha transitória na leitura legada não é terminal: precisa subir para o Mercado Pago
+    /// reenviar quando o gateway voltar.
+    /// </summary>
+    [Fact]
+    public async Task WebhookForLegacyPayment_ShouldPropagateTransientGatewayFailure()
+    {
+        SetupLegacyAdapterThrowing("99999999003", System.Net.HttpStatusCode.InternalServerError);
+
+        var act = () => _sut.ProcessMercadoPagoWebhookAsync(Payload("99999999003"), null);
+
+        await act.Should().ThrowAsync<HttpRequestException>();
+        (await _db.PaymentWebhookEvents.CountAsync()).Should().Be(0,
+            "um evento não processado não pode ser consumido como se tivesse sido");
+    }
+
+    /// <summary>
+    /// Order desconhecida da Orders API: a entrega é aceita (200) e auditada. Falhar faria o
+    /// Mercado Pago reenviar para sempre um id que nunca vai casar com nada.
+    /// </summary>
+    [Fact]
+    public async Task WebhookForUnknownOrder_ShouldBeRecordedAndAcknowledged()
+    {
+        SetupAdapter("ORDTST01NOOWNER", "approved", amount: 35m);
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01NOOWNER"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+        (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(0);
+        (await _db.SubscriptionWebhookEvents.CountAsync()).Should().Be(0);
+        (await _db.PaymentWebhookEvents.CountAsync(x => x.EventKey.StartsWith("ORDTST01NOOWNER"))).Should().Be(1);
+        (await _db.AuditLogs.CountAsync(x => x.Event == "MercadoPagoWebhookPaymentNotFound")).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Uma order que o gateway não conhece (404) não pode virar retentativa infinita: é registrada
+    /// como não encontrada e a entrega é confirmada.
+    /// </summary>
+    [Fact]
+    public async Task WebhookForOrderTheGatewayDoesNotKnow_ShouldBeAcknowledged()
+    {
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01FANTASMA", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order read failed: NotFound",
+                inner: null,
+                System.Net.HttpStatusCode.NotFound));
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01FANTASMA"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+        (await _db.PaymentWebhookEvents.CountAsync(x => x.EventKey.StartsWith("ORDTST01FANTASMA"))).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Erro de credencial/indisponibilidade (<c>401</c>) é diferente de order inexistente: precisa
+    /// subir para o Mercado Pago reenviar quando o gateway voltar.
+    /// </summary>
+    [Fact]
+    public async Task WebhookForOrder_ShouldPropagateGatewayUnavailability()
+    {
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01DOWN", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order read failed: Unauthorized",
+                inner: null,
+                System.Net.HttpStatusCode.Unauthorized));
+
+        var act = () => _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01DOWN"), null);
+
+        await act.Should().ThrowAsync<HttpRequestException>();
+        (await _db.PaymentWebhookEvents.CountAsync()).Should().Be(0,
+            "um evento não processado não pode ser consumido como se tivesse sido");
     }
 
     [Fact]
@@ -206,22 +323,22 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         await _db.SaveChangesAsync();
 
         // O external_reference aponta para a carga, mas o id já foi substituído pelo PIX atual.
-        SetupAdapter("mp-payment-old", "rejected", amount: charge.Amount, externalReference: charge.Id.ToString());
+        SetupAdapter("ORDTST01OLDPAY", "rejected", amount: charge.Amount, externalReference: charge.Id.ToString());
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-old"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01OLDPAY"), null);
 
         result.Ignored.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-1");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01CHARGE");
         reloaded.QrCode.Should().Be("00020126580014BR.GOV.BCB.PIX-atual");
 
         (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionSupersededPaymentEventIgnored")).Should().Be(1);
         // O evento consome o EventKey: a reentrega é um replay silencioso, sem nova auditoria.
         (await _db.SubscriptionWebhookEvents.CountAsync(x => x.EventKey.StartsWith("mp-sub:"))).Should().Be(1);
 
-        (await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-old"), null)).Ignored.Should().BeTrue();
+        (await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01OLDPAY"), null)).Ignored.Should().BeTrue();
         (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionSupersededPaymentEventIgnored")).Should().Be(1);
     }
 
@@ -238,14 +355,14 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
 
         var nextBillingBefore = (await _db.SellerSubscriptions.AsNoTracking().SingleAsync()).NextBillingDateUtc;
 
-        SetupAdapter("mp-payment-old", "refunded", amount: charge.Amount, externalReference: charge.Id.ToString());
-        var reversal = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-old"), null);
+        SetupAdapter("ORDTST01OLDPAY", "refunded", amount: charge.Amount, externalReference: charge.Id.ToString());
+        var reversal = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01OLDPAY"), null);
 
         reversal.Ignored.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-1");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01CHARGE");
 
         (await _db.SellerSubscriptionCharges.CountAsync(x => x.Id != charge.Id)).Should().Be(1);
         (await _db.SellerSubscriptions.AsNoTracking().SingleAsync()).NextBillingDateUtc.Should().Be(nextBillingBefore);
@@ -260,15 +377,15 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     public async Task SupersededApprovedPayment_ShouldStillPayAnOpenCharge()
     {
         var charge = await SeedPendingChargeAsync();
-        SetupAdapter("mp-payment-new", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
+        SetupAdapter("ORDTST01NEWPAY", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-new"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01NEWPAY"), null);
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-new");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01NEWPAY");
         (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionDuplicatePaymentDetected")).Should().Be(1);
     }
 
@@ -283,19 +400,19 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         var charge = await SeedPendingChargeAsync(paymentExpiresAtUtc: DateTime.UtcNow.AddMinutes(-5));
 
         SetupAdapter(
-            "mp-payment-new-pix",
+            "ORDTST01NEWPIX",
             "pending",
             amount: charge.Amount,
             externalReference: charge.Id.ToString(),
             qrCode: "00020126580014BR.GOV.BCB.PIX-novo");
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-new-pix"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01NEWPIX"), null);
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-new-pix");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01NEWPIX");
         reloaded.QrCode.Should().Be("00020126580014BR.GOV.BCB.PIX-novo");
         (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionSupersededPaymentEventIgnored")).Should().Be(0);
     }
@@ -313,19 +430,19 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             paymentTypeId: "credit_card");
 
         SetupAdapter(
-            "mp-payment-new-pix",
+            "ORDTST01NEWPIX",
             "pending",
             amount: charge.Amount,
             externalReference: charge.Id.ToString(),
             qrCode: "00020126580014BR.GOV.BCB.PIX-novo");
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-new-pix"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01NEWPIX"), null);
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-new-pix");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01NEWPIX");
         reloaded.GatewayPaymentMethodId.Should().Be("pix");
         reloaded.QrCode.Should().Be("00020126580014BR.GOV.BCB.PIX-novo");
     }
@@ -349,19 +466,19 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         refunded.GatewayPaymentId.Should().Be(charge.GatewayPaymentId);
 
         SetupAdapter(
-            "mp-payment-new-pix",
+            "ORDTST01NEWPIX",
             "pending",
             amount: charge.Amount,
             externalReference: charge.Id.ToString(),
             qrCode: "00020126580014BR.GOV.BCB.PIX-novo");
 
-        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("mp-payment-new-pix"), null);
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01NEWPIX"), null);
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
-        reloaded.GatewayPaymentId.Should().Be("mp-payment-new-pix");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01NEWPIX");
         reloaded.QrCode.Should().Be("00020126580014BR.GOV.BCB.PIX-novo");
     }
 
@@ -369,22 +486,25 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     public async Task SignedDataId_ShouldWinOverTheIdInTheBody()
     {
         var charge = await SeedPendingChargeAsync(linkGatewayPayment: false);
-        SetupAdapter("mp-signed", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
+        SetupAdapter("ORDTST01SIGNED", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
 
         // Corpo aponta para outro pagamento; a query assinada é a fonte da verdade.
         var result = await _sut.ProcessMercadoPagoWebhookAsync(
-            Payload("mp-body"),
+            Payload("ORDTST01BODY"),
             ipAddress: null,
-            notificationDataId: "mp-signed");
+            notificationDataId: "ORDTST01SIGNED");
 
         result.Processed.Should().BeTrue();
 
         var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
         reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
-        reloaded.GatewayPaymentId.Should().Be("mp-signed");
+        reloaded.GatewayPaymentId.Should().Be("ORDTST01SIGNED");
 
         _adapterMock.Verify(
-            x => x.GetPaymentDetailsAsync("mp-body", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync("ORDTST01BODY", It.IsAny<CancellationToken>()),
+            Times.Never);
+        _adapterMock.Verify(
+            x => x.GetPaymentDetailsAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -429,12 +549,44 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         status.BillingStatus.Should().Be(SellerSubscriptionBillingStatus.Overdue);
     }
 
+    /// <summary>
+    /// Mock do caminho atual da assinatura: o pagamento é uma order da Orders API, com id
+    /// alfanumérico, e o adapter lê <c>GET /v1/orders/{id}</c>.
+    /// </summary>
     private void SetupAdapter(
-        string paymentId,
+        string orderId,
         string status,
         decimal? amount = null,
         string? externalReference = null,
         string? qrCode = null)
+    {
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = orderId,
+                Status = status,
+                StatusDetail = "accredited",
+                Amount = amount,
+                CurrencyId = amount is null ? null : "BRL",
+                PaymentMethodId = "pix",
+                PaymentTypeId = "bank_transfer",
+                QrCode = qrCode,
+                ExternalReference = externalReference,
+                DateApprovedUtc = status == "approved" ? DateTime.UtcNow : null,
+                RawPayload = "{}"
+            });
+    }
+
+    /// <summary>
+    /// Mock do caminho legado: pagamentos criados antes da migração para a Orders API têm id
+    /// numérico e continuam sendo lidos em <c>GET /v1/payments/{id}</c>.
+    /// </summary>
+    private void SetupLegacyAdapter(
+        string paymentId,
+        string status,
+        decimal? amount = null,
+        string? externalReference = null)
     {
         _adapterMock
             .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
@@ -447,11 +599,24 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
                 CurrencyId = amount is null ? null : "BRL",
                 PaymentMethodId = "pix",
                 PaymentTypeId = "bank_transfer",
-                QrCode = qrCode,
                 ExternalReference = externalReference,
                 DateApprovedUtc = status == "approved" ? DateTime.UtcNow : null,
                 RawPayload = "{}"
             });
+    }
+
+    /// <summary>
+    /// Leitura legada que falha com o status informado, como o adapter faz quando o gateway
+    /// responde erro.
+    /// </summary>
+    private void SetupLegacyAdapterThrowing(string paymentId, System.Net.HttpStatusCode statusCode)
+    {
+        _adapterMock
+            .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                $"Mercado Pago payment details failed: {statusCode}",
+                inner: null,
+                statusCode));
     }
 
     private async Task<SellerSubscriptionCharge> SeedPendingChargeAsync(
@@ -496,7 +661,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             BillingPeriodEndUtc = periodEndUtc,
             IdempotencyKey = $"test-cycle-{Guid.NewGuid():N}",
             Gateway = linkGatewayPayment ? "MercadoPago" : null,
-            GatewayPaymentId = linkGatewayPayment ? "mp-payment-1" : null,
+            GatewayPaymentId = linkGatewayPayment ? "ORDTST01CHARGE" : null,
             GatewayPaymentMethodId = paymentMethodId,
             GatewayPaymentTypeId = paymentTypeId,
             GatewayStatus = "pending",

@@ -9,6 +9,12 @@ using Moq;
 
 namespace Urbeat.UnitTests.Infrastructure.Services;
 
+/// <summary>
+/// Contrato do adapter com a Orders API do Mercado Pago (<c>POST /v1/orders</c> e
+/// <c>GET /v1/orders/{id}</c>). A API legada de payments devolve 401 para credenciais de
+/// aplicação registrada como "orders", então o formato do payload e a normalização do status
+/// da order são o que mantém o pagamento da assinatura funcionando.
+/// </summary>
 public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
 {
     private readonly ApplicationDbContext _db;
@@ -59,7 +65,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     {
         var sut = CreateAdapter(allowSimulation: false);
 
-        var act = () => sut.CreateCheckoutAsync(CreateRequest(), null);
+        var act = () => sut.CreateCheckoutAsync(CreateCheckoutRequest(), null);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
@@ -69,67 +75,94 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     {
         var sut = CreateAdapter(allowSimulation: true);
 
-        var result = await sut.CreateCheckoutAsync(CreateRequest(), null);
+        var result = await sut.CreateCheckoutAsync(CreateCheckoutRequest(), null);
 
         result.TransactionId.Should().StartWith("pref_");
         result.CheckoutUrl.Should().NotBeNullOrWhiteSpace();
     }
 
     [Fact]
-    public async Task CreatePaymentAsync_ShouldThrow_WhenAccessTokenMissingAndSimulationDisabled()
+    public async Task CreateOrderPaymentAsync_ShouldThrow_WhenAccessTokenMissingAndSimulationDisabled()
     {
         var sut = CreateAdapter(allowSimulation: false);
 
-        var act = () => sut.CreatePaymentAsync(CreatePixRequest(), null);
+        var act = () => sut.CreateOrderPaymentAsync(CreatePixRequest());
 
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
     [Fact]
-    public async Task CreatePaymentAsync_ShouldReturnSimulatedPendingPix_WhenAccessTokenMissingAndSimulationEnabled()
+    public async Task CreateOrderPaymentAsync_ShouldReturnSimulatedPendingPix_WhenAccessTokenMissingAndSimulationEnabled()
     {
         var sut = CreateAdapter(allowSimulation: true);
 
-        var result = await sut.CreatePaymentAsync(CreatePixRequest(), null);
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
 
+        result.OrderId.Should().StartWith("ORD");
         result.Status.Should().Be("pending");
         result.StatusDetail.Should().Be("pending_waiting_transfer");
         result.QrCode.Should().NotBeNullOrWhiteSpace();
         result.QrCodeBase64.Should().NotBeNullOrWhiteSpace();
+        result.Amount.Should().Be(99.90m);
+        result.ExpiresAtUtc.Should().NotBeNull("o PIX simulado precisa vencer para liberar nova tentativa");
         result.IsSimulated.Should().BeTrue();
     }
 
     [Fact]
-    public async Task CreatePaymentAsync_ShouldPostPixPayload_WithCpfAndIdempotencyHeader()
+    public async Task CreateOrderPaymentAsync_ShouldPostPixOrderPayload_WithCpfOnTheOrderPayerAndIdempotencyHeader()
     {
-        var handler = new RecordingHttpHandler(PixResponseJson());
-        var sut = CreateAdapterWithHandler(handler, notificationUrl: "https://api.urbeat.test/api/webhooks/mercadopago");
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler);
 
-        var result = await sut.CreatePaymentAsync(CreatePixRequest(), null);
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
 
         handler.RequestMethod.Should().Be(HttpMethod.Post);
-        handler.RequestPath.Should().Be("/v1/payments");
+        handler.RequestPath.Should().Be("/v1/orders");
         handler.AuthorizationScheme.Should().Be("Bearer");
         handler.AuthorizationParameter.Should().Be("TEST-ACCESS-TOKEN");
         handler.IdempotencyKey.Should().Be("sub-charge:pix-1");
 
         using var body = JsonDocument.Parse(handler.RequestBody!);
         var root = body.RootElement;
-        root.GetProperty("transaction_amount").GetDecimal().Should().Be(99.90m);
-        root.GetProperty("payment_method_id").GetString().Should().Be("pix");
-        root.GetProperty("payment_type_id").GetString().Should().Be("bank_transfer");
+        root.GetProperty("type").GetString().Should().Be("online");
+        root.GetProperty("processing_mode").GetString().Should().Be("automatic");
+        root.GetProperty("total_amount").GetString().Should().Be("99.90", "a Orders API recebe o valor como string");
         root.GetProperty("external_reference").GetString().Should().Be("charge-1");
-        root.GetProperty("notification_url").GetString().Should().Be("https://api.urbeat.test/api/webhooks/mercadopago");
-        root.GetProperty("payer").GetProperty("email").GetString().Should().Be("lojista@teste.com");
-        root.GetProperty("payer").GetProperty("identification").GetProperty("type").GetString().Should().Be("CPF");
-        root.GetProperty("payer").GetProperty("identification").GetProperty("number").GetString().Should().Be("12345678909");
-        root.TryGetProperty("token", out _).Should().BeFalse();
-        root.TryGetProperty("date_of_expiration", out _).Should().BeFalse("só o PIX leva expiração");
+        root.GetProperty("description").GetString().Should().Be("Assinatura mensal - Plano Pro",
+            "a descrição é campo da order, não do item de pagamento");
 
-        result.PaymentId.Should().Be("987654321");
+        var payer = root.GetProperty("payer");
+        payer.GetProperty("email").GetString().Should().Be("lojista@teste.com");
+        payer.GetProperty("identification").GetProperty("type").GetString().Should().Be("CPF");
+        payer.GetProperty("identification").GetProperty("number").GetString().Should().Be("12345678909",
+            "o CPF exigido pelo PIX vive no payer da order");
+
+        root.TryGetProperty("notification_url", out _).Should().BeFalse(
+            "na Orders API a notificação é configurada no painel do Mercado Pago");
+
+        var transaction = root.GetProperty("transactions").GetProperty("payments")[0];
+        transaction.GetProperty("amount").GetString().Should().Be("99.90");
+        transaction.TryGetProperty("payer", out _).Should().BeFalse(
+            "o item de pagamento não aceita payer");
+        transaction.TryGetProperty("description", out _).Should().BeFalse(
+            "o item de pagamento não aceita description");
+        transaction.TryGetProperty("currency_id", out _).Should().BeFalse(
+            "o item de pagamento não aceita currency_id");
+
+        var paymentMethod = transaction.GetProperty("payment_method");
+        paymentMethod.GetProperty("id").GetString().Should().Be("pix");
+        paymentMethod.GetProperty("type").GetString().Should().Be("bank_transfer");
+        paymentMethod.TryGetProperty("token", out _).Should().BeFalse("PIX não leva token de cartão");
+        paymentMethod.TryGetProperty("issuer_id", out _).Should().BeFalse("a Orders API não aceita issuer_id");
+        root.TryGetProperty("date_of_expiration", out _).Should().BeFalse(
+            "a Orders API não recebe a expiração do PIX na criação");
+
+        result.OrderId.Should().Be("ORDTST01ABC123");
         result.Status.Should().Be("pending");
         result.PaymentMethodId.Should().Be("pix");
         result.PaymentTypeId.Should().Be("bank_transfer");
+        result.Amount.Should().Be(99.90m, "o valor chega como string e precisa virar decimal");
+        result.CurrencyId.Should().Be("BRL");
         result.QrCode.Should().Be("000201-QR-CODE");
         result.QrCodeBase64.Should().Be("iVBORw0KGgo=");
         result.TicketUrl.Should().Be("https://mercadopago.test/ticket");
@@ -140,75 +173,179 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task CreatePaymentAsync_ShouldSendPixExpirationInSaoPauloOffset()
+    public async Task CreateOrderPaymentAsync_ShouldPostCardTokenAndNormalizeProcessedAsApproved()
     {
-        var handler = new RecordingHttpHandler(PixResponseJson());
+        var handler = new RecordingHttpHandler(CardOrderResponseJson());
         var sut = CreateAdapterWithHandler(handler);
 
-        await sut.CreatePaymentAsync(
-            CreatePixRequest(dateOfExpirationUtc: new DateTime(2026, 12, 1, 15, 0, 0, DateTimeKind.Utc)),
-            null);
-
-        using var body = JsonDocument.Parse(handler.RequestBody!);
-        body.RootElement.GetProperty("date_of_expiration").GetString()
-            .Should().Be("2026-12-01T12:00:00.000-03:00",
-                "o Mercado Pago exige ISO 8601 com offset e o fuso do negócio é São Paulo");
-    }
-
-    [Fact]
-    public async Task CreatePaymentAsync_ShouldPostCardPayload_WithBrickTokenInstallmentsAndIssuer()
-    {
-        var handler = new RecordingHttpHandler(CardResponseJson());
-        var sut = CreateAdapterWithHandler(handler);
-
-        var result = await sut.CreatePaymentAsync(
-            new MercadoPagoPaymentCreateRequest
-            {
-                Amount = 990m,
-                Description = "Assinatura anual - Plano Pro",
-                ExternalReference = "charge-2",
-                PayerEmail = "lojista@teste.com",
-                PaymentMethodId = "visa",
-                PaymentTypeId = "credit_card",
-                Token = "brick-card-token",
-                Installments = 3,
-                IssuerId = "310",
-                IdempotencyKey = "sub-charge:card-1"
-            },
-            null);
+        var result = await sut.CreateOrderPaymentAsync(new MercadoPagoOrderPaymentRequest
+        {
+            Amount = 990m,
+            Description = "Assinatura anual - Plano Pro",
+            ExternalReference = "charge-2",
+            PayerEmail = "lojista@teste.com",
+            PaymentMethodId = "visa",
+            PaymentTypeId = "credit_card",
+            Token = "brick-card-token",
+            Installments = 3,
+            IdempotencyKey = "sub-charge:card-1"
+        });
 
         handler.IdempotencyKey.Should().Be("sub-charge:card-1");
 
         using var body = JsonDocument.Parse(handler.RequestBody!);
         var root = body.RootElement;
-        root.GetProperty("payment_method_id").GetString().Should().Be("visa");
-        root.GetProperty("payment_type_id").GetString().Should().Be("credit_card");
-        root.GetProperty("token").GetString().Should().Be("brick-card-token");
-        root.GetProperty("installments").GetInt32().Should().Be(3);
-        root.GetProperty("issuer_id").GetString().Should().Be("310");
+        var paymentMethod = root.GetProperty("transactions").GetProperty("payments")[0].GetProperty("payment_method");
+        paymentMethod.GetProperty("id").GetString().Should().Be("visa");
+        paymentMethod.GetProperty("type").GetString().Should().Be("credit_card");
+        paymentMethod.GetProperty("token").GetString().Should().Be("brick-card-token");
+        paymentMethod.GetProperty("installments").GetInt32().Should().Be(3);
+        paymentMethod.TryGetProperty("issuer_id", out _).Should().BeFalse("a Orders API não aceita issuer_id");
         root.TryGetProperty("notification_url", out _).Should().BeFalse();
-        root.TryGetProperty("date_of_expiration", out _).Should().BeFalse();
 
-        result.Status.Should().Be("approved");
+        result.Status.Should().Be("approved", "`processed`/`accredited` é pagamento aprovado na Orders API");
         result.PaymentMethodId.Should().Be("visa");
         result.QrCode.Should().BeNull();
     }
 
     [Fact]
-    public async Task CreatePaymentAsync_ShouldSurfaceGatewayStatusCode_WhenMercadoPagoRejects()
+    public async Task CreateOrderPaymentAsync_ShouldSurfaceGatewayStatusCode_WhenMercadoPagoRejects()
     {
         var handler = new RecordingHttpHandler(
             """{"message":"invalid payment method","status":400}""",
             System.Net.HttpStatusCode.BadRequest);
         var sut = CreateAdapterWithHandler(handler);
 
-        var act = () => sut.CreatePaymentAsync(CreatePixRequest(), null);
+        var act = () => sut.CreateOrderPaymentAsync(CreatePixRequest());
 
         var exception = (await act.Should().ThrowAsync<HttpRequestException>()).Which;
         exception.StatusCode.Should().Be(System.Net.HttpStatusCode.BadRequest);
     }
 
-    private static MercadoPagoPaymentCreateRequest CreatePixRequest(DateTime? dateOfExpirationUtc = null) => new()
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldNotLeakCredentialsOnTheSharedHttpClient()
+    {
+        // O adapter é um cliente tipado compartilhado pelo container: escrever token/endereço no
+        // HttpClient vazaria credenciais entre lojas e cobranças concorrentes.
+        var client = new HttpClient(new RecordingHttpHandler(PixOrderResponseJson()));
+        var sut = new MercadoPagoCheckoutAdapter(
+            client,
+            Options.Create(new MercadoPagoOptions { AccessToken = "TEST-ACCESS-TOKEN" }),
+            Mock.Of<IEncryptionService>(),
+            _db);
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        client.DefaultRequestHeaders.Authorization.Should().BeNull();
+        client.DefaultRequestHeaders.Contains("X-Idempotency-Key").Should().BeFalse();
+        client.BaseAddress.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldReadPixDataFromTheTransactionPaymentMethod()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.GetOrderDetailsAsync("ORDTST01ABC123");
+
+        handler.RequestMethod.Should().Be(HttpMethod.Get);
+        handler.RequestPath.Should().Be("/v1/orders/ORDTST01ABC123");
+
+        details.OrderId.Should().Be("ORDTST01ABC123");
+        details.Status.Should().Be("pending");
+        details.Amount.Should().Be(99.90m);
+        details.CurrencyId.Should().Be("BRL");
+        details.ExternalReference.Should().Be("charge-1");
+        details.QrCode.Should().Be("000201-QR-CODE");
+        details.QrCodeBase64.Should().Be("iVBORw0KGgo=");
+        details.TicketUrl.Should().Be("https://mercadopago.test/ticket");
+        details.ExpiresAtUtc.Should().Be(new DateTime(2026, 12, 1, 15, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldSurfaceStatusCode_WhenOrderIsUnknown()
+    {
+        var handler = new RecordingHttpHandler(
+            """{"message":"order not found"}""",
+            System.Net.HttpStatusCode.NotFound);
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.GetOrderDetailsAsync("ORDFANTASMA");
+
+        var exception = (await act.Should().ThrowAsync<HttpRequestException>()).Which;
+        exception.StatusCode.Should().Be(System.Net.HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldPreferThePaidAmount_WhenTheOrderIsApproved()
+    {
+        var handler = new RecordingHttpHandler(ApprovedOrderJson(amount: "100.00", paidAmount: "90.00"));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        result.Status.Should().Be("approved");
+        result.Amount.Should().Be(90.00m,
+            "no pagamento aprovado o valor que precisa casar com a cobrança é o realmente pago (`paid_amount`)");
+        result.CurrencyId.Should().Be("BRL", "a moeda vem do `country_code` da order, que não devolve `currency_id`");
+    }
+
+    [Theory]
+    [InlineData("in_review")]
+    [InlineData("pending_review_manual")]
+    public async Task GetOrderDetailsAsync_ShouldKeepAntifraudReviewAsPending(string reviewStatus)
+    {
+        var handler = new RecordingHttpHandler(StatusOnlyOrderJson(reviewStatus));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.GetOrderDetailsAsync("ORDREVIEW01");
+
+        details.Status.Should().Be("pending",
+            "`in_review`/`pending_review_manual` são análise antifraude: o pagamento ainda pode ser aprovado");
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldKeepTheChargeApproved_WhenTheOrderIsPartiallyRefunded()
+    {
+        var handler = new RecordingHttpHandler(PartiallyRefundedOrderJson());
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.GetOrderDetailsAsync("ORDPARTIAL01");
+
+        details.Status.Should().Be("approved",
+            "`processed`/`partially_refunded` é pagamento concluído com reembolso parcial, não estorno do ciclo");
+        details.StatusDetail.Should().Be("partially_refunded");
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldNotAssumeBrl_WhenTheOrderComesFromAnotherCountry()
+    {
+        var handler = new RecordingHttpHandler(ApprovedOrderJson(amount: "100.00", paidAmount: "100.00", countryCode: "ARG"));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.GetOrderDetailsAsync("ORDA1B2C3D4");
+
+        details.CurrencyId.Should().BeNull(
+            "moeda desconhecida não pode ser presumida BRL: o reconciler recusa pagamento sem moeda");
+    }
+
+    [Fact]
+    public async Task CreateCheckoutAsync_ShouldKeepSendingTheNotificationUrl_OnTheLegacyPreferencePath()
+    {
+        var handler = new RecordingHttpHandler(PreferenceResponseJson());
+        var sut = CreateAdapterWithHandler(handler, notificationUrl: "https://api.urbeat.test/api/webhooks/mercadopago");
+
+        await sut.CreateCheckoutAsync(CreateCheckoutRequest(), storeId: null);
+
+        handler.RequestPath.Should().Be("/checkout/preferences");
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        body.RootElement.GetProperty("notification_url").GetString()
+            .Should().Be("https://api.urbeat.test/api/webhooks/mercadopago",
+                "a API legada de preferências ainda aceita e exige a notificação para o checkout da loja");
+    }
+
+    private static MercadoPagoOrderPaymentRequest CreatePixRequest() => new()
     {
         Amount = 99.90m,
         Description = "Assinatura mensal - Plano Pro",
@@ -219,41 +356,155 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         PayerCpf = "12345678909",
         PaymentMethodId = "pix",
         PaymentTypeId = "bank_transfer",
-        DateOfExpirationUtc = dateOfExpirationUtc,
         IdempotencyKey = "sub-charge:pix-1"
     };
 
-    private static string PixResponseJson() =>
+    private static string PixOrderResponseJson() =>
         """
         {
-          "id": "987654321",
-          "status": "pending",
-          "status_detail": "pending_waiting_transfer",
-          "transaction_amount": 99.90,
-          "currency_id": "BRL",
-          "payment_method_id": "pix",
-          "payment_type_id": "bank_transfer",
-          "date_of_expiration": "2026-12-01T12:00:00.000-03:00",
-          "point_of_interaction": {
-            "transaction_data": {
-              "qr_code": "000201-QR-CODE",
-              "qr_code_base64": "iVBORw0KGgo=",
-              "ticket_url": "https://mercadopago.test/ticket"
-            }
+          "id": "ORDTST01ABC123",
+          "type": "online",
+          "processing_mode": "automatic",
+          "external_reference": "charge-1",
+          "total_amount": "99.90",
+          "country_code": "BRA",
+          "status": "action_required",
+          "status_detail": "waiting_transfer",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01JS2V6",
+                "status": "action_required",
+                "status_detail": "pending_waiting_transfer",
+                "amount": "99.90",
+                "paid_amount": "0.00",
+                "date_of_expiration": "2026-12-01T12:00:00.000-03:00",
+                "payment_method": {
+                  "id": "pix",
+                  "type": "bank_transfer",
+                  "qr_code": "000201-QR-CODE",
+                  "qr_code_base64": "iVBORw0KGgo=",
+                  "ticket_url": "https://mercadopago.test/ticket"
+                }
+              }
+            ]
           }
         }
         """;
 
-    private static string CardResponseJson() =>
+    private static string CardOrderResponseJson() =>
         """
         {
-          "id": "111222333",
-          "status": "approved",
+          "id": "01JC1CARDORDER",
+          "type": "online",
+          "external_reference": "charge-2",
+          "total_amount": "990.00",
+          "country_code": "BRA",
+          "status": "processed",
           "status_detail": "accredited",
-          "transaction_amount": 990.00,
-          "currency_id": "BRL",
-          "payment_method_id": "visa",
-          "payment_type_id": "credit_card"
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01JC1CARD",
+                "status": "accredited",
+                "status_detail": "accredited",
+                "amount": "990.00",
+                "paid_amount": "990.00",
+                "payment_method": {
+                  "id": "visa",
+                  "type": "credit_card"
+                }
+              }
+            ]
+          }
+        }
+        """;
+
+    /// <summary>
+    /// Order aprovada com `amount` e `paid_amount` divergentes (desconto aplicado na cobrança) e
+    /// sem `currency_id` — a resposta real da Orders API só traz `country_code`.
+    /// </summary>
+    private static string ApprovedOrderJson(string amount, string paidAmount, string countryCode = "BRA") =>
+        $$"""
+        {
+          "id": "ORDA1B2C3D4",
+          "type": "online",
+          "external_reference": "charge-2",
+          "total_amount": "{{amount}}",
+          "country_code": "{{countryCode}}",
+          "status": "processed",
+          "status_detail": "accredited",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01APPROVED",
+                "status": "accredited",
+                "status_detail": "accredited",
+                "amount": "{{amount}}",
+                "paid_amount": "{{paidAmount}}",
+                "payment_method": {
+                  "id": "visa",
+                  "type": "credit_card"
+                }
+              }
+            ]
+          }
+        }
+        """;
+
+    /// <summary>
+    /// Order sem status na transação: o valor do status da order é o que normaliza.
+    /// </summary>
+    private static string StatusOnlyOrderJson(string rawStatus) =>
+        $$"""
+        {
+          "id": "ORDREVIEW01",
+          "type": "online",
+          "total_amount": "99.90",
+          "country_code": "BRA",
+          "status": "{{rawStatus}}",
+          "status_detail": "{{rawStatus}}",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01REVIEW",
+                "amount": "99.90",
+                "paid_amount": "0.00"
+              }
+            ]
+          }
+        }
+        """;
+
+    private static string PartiallyRefundedOrderJson() =>
+        """
+        {
+          "id": "ORDPARTIAL01",
+          "type": "online",
+          "total_amount": "99.90",
+          "country_code": "BRA",
+          "status": "processed",
+          "status_detail": "partially_refunded",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01PARTIAL",
+                "status": "processed",
+                "status_detail": "partially_refunded",
+                "amount": "99.90",
+                "paid_amount": "99.90"
+              }
+            ]
+          }
+        }
+        """;
+
+    private static string PreferenceResponseJson() =>
+        """
+        {
+          "id": "pref_123456789",
+          "init_point": "https://www.mercadopago.test/checkout/v1/redirect?pref_id=pref_123456789",
+          "sandbox_init_point": "https://sandbox.mercadopago.test/checkout/v1/redirect?pref_id=pref_123456789"
         }
         """;
 
@@ -276,7 +527,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             _db);
     }
 
-    private static MercadoPagoCheckoutCreateRequest CreateRequest()
+    private static MercadoPagoCheckoutCreateRequest CreateCheckoutRequest()
     {
         return new MercadoPagoCheckoutCreateRequest
         {

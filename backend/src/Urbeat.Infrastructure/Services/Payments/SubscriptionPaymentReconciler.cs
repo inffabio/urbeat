@@ -10,7 +10,7 @@ namespace Urbeat.Infrastructure.Services.Payments;
 
 /// <summary>
 /// Reconciliação do pagamento da assinatura com o Mercado Pago. O mesmo fluxo
-/// atende a resposta síncrona de <c>POST /v1/payments</c> e o webhook, e a
+/// atende a resposta síncrona de <c>POST /v1/orders</c> e o webhook, e a
 /// idempotência é garantida por <c>SubscriptionWebhookEvents</c> (EventKey
 /// único) mais o índice único de <c>GatewayPaymentId</c>.
 /// </summary>

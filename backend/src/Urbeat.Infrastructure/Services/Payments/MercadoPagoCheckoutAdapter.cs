@@ -5,7 +5,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
-using Urbeat.Domain.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -13,6 +12,23 @@ namespace Urbeat.Infrastructure.Services.Payments;
 
 public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
 {
+    private const string StatusApproved = "approved";
+    private const string StatusPending = "pending";
+    private const string StatusRejected = "rejected";
+    private const string StatusCancelled = "cancelled";
+    private const string StatusRefunded = "refunded";
+    private const string StatusChargedBack = "charged_back";
+    private const string PixPaymentMethodId = "pix";
+    private const string PixPaymentTypeId = "bank_transfer";
+    private const string CurrencyBrl = "BRL";
+
+    /// <summary>
+    /// Expiração assumida para o PIX quando a Orders API não devolve <c>date_of_expiration</c>.
+    /// Sem uma expiração registrada a cobrança <c>Pending</c> nunca venceria e a tela continuaria
+    /// bloqueando uma nova tentativa de pagamento (regra de <c>IsPayable</c>).
+    /// </summary>
+    private const int PixDefaultExpirationHours = 24;
+
     private readonly HttpClient _httpClient;
     private readonly MercadoPagoOptions _options;
     private readonly IEncryptionService _encryptionService;
@@ -82,6 +98,35 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         return _options.NotificationUrl;
     }
 
+    /// <summary>
+    /// Monta a requisição com credenciais e idempotência por chamada. O <see cref="HttpClient"/> é
+    /// injetado como cliente tipado e compartilhado pelo container, então escrever
+    /// <c>BaseAddress</c>/<c>Authorization</c> nele vazaria o token de uma loja (ou o header de
+    /// idempotência de outra cobrança) para requisições concorrentes.
+    /// </summary>
+    private HttpRequestMessage BuildRequest(
+        HttpMethod method,
+        string path,
+        string accessToken,
+        string? idempotencyKey,
+        HttpContent? content)
+    {
+        var request = new HttpRequestMessage(method, new Uri(new Uri(_options.BaseUrl), path))
+        {
+            Content = content
+        };
+
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            request.Headers.TryAddWithoutValidation("X-Idempotency-Key", idempotencyKey);
+        }
+
+        return request;
+    }
+
     public async Task<MercadoPagoCheckoutCreateResponse> CreateCheckoutAsync(
         MercadoPagoCheckoutCreateRequest request,
         Guid? storeId = null,
@@ -112,16 +157,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             };
         }
 
-        _httpClient.BaseAddress = new Uri(_options.BaseUrl);
-        _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey))
-        {
-            _httpClient.DefaultRequestHeaders.Remove("X-Idempotency-Key");
-            _httpClient.DefaultRequestHeaders.Add("X-Idempotency-Key", request.IdempotencyKey);
-        }
-
-        var response = await _httpClient.PostAsJsonAsync("/checkout/preferences", new
+        var body = new
         {
             external_reference = request.ExternalReference,
             payer = new
@@ -132,7 +168,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             {
                 title = x.Title,
                 quantity = x.Quantity,
-                currency_id = "BRL",
+                currency_id = CurrencyBrl,
                 unit_price = x.UnitPrice
             }),
             notification_url = notificationUrl,
@@ -143,8 +179,16 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
                 pending = _options.PendingUrl
             },
             auto_return = "approved"
-        }, cancellationToken);
+        };
 
+        using var httpRequest = BuildRequest(
+            HttpMethod.Post,
+            "/checkout/preferences",
+            accessToken,
+            request.IdempotencyKey,
+            JsonContent.Create(body));
+
+        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
         var rawPayload = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -170,6 +214,11 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         };
     }
 
+    /// <summary>
+    /// Detalhe de um pagamento da API legada de payments. O status é devolvido cru de propósito:
+    /// o caminho de pedido do webhook normaliza com o vocabulário dele
+    /// (<c>approved</c>/<c>rejected</c>/<c>cancelled</c>/<c>refunded</c>).
+    /// </summary>
     public async Task<MercadoPagoPaymentDetails> GetPaymentDetailsAsync(
         string transactionId,
         Guid? storeId = null,
@@ -184,28 +233,37 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             var fakePayload = JsonSerializer.Serialize(new
             {
                 id = transactionId,
-                status = "approved",
+                status = StatusApproved,
                 mode = "fake"
             });
 
             return new MercadoPagoPaymentDetails
             {
                 TransactionId = transactionId,
-                Status = "approved",
+                Status = StatusApproved,
                 IsSimulated = true,
                 RawPayload = fakePayload
             };
         }
 
-        _httpClient.BaseAddress = new Uri(_options.BaseUrl);
-        _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        using var httpRequest = BuildRequest(
+            HttpMethod.Get,
+            $"/v1/payments/{Uri.EscapeDataString(transactionId)}",
+            accessToken,
+            idempotencyKey: null,
+            content: null);
 
-        var response = await _httpClient.GetAsync($"/v1/payments/{transactionId}", cancellationToken);
+        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
         var rawPayload = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            throw new HttpRequestException($"Mercado Pago payment details failed: {response.StatusCode} - {rawPayload}");
+            // O status vai no exception para o webhook distinguir uma recusa terminal de credencial
+            // (401/403, que não melhora com retentativa) de uma falha transitória (5xx).
+            throw new HttpRequestException(
+                $"Mercado Pago payment details failed: {response.StatusCode} - {rawPayload}",
+                inner: null,
+                response.StatusCode);
         }
 
         var payload = JsonSerializer.Deserialize<MercadoPagoPaymentLookupResponse>(rawPayload, new JsonSerializerOptions
@@ -240,24 +298,28 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         };
     }
 
-    public async Task<MercadoPagoPaymentResult> CreatePaymentAsync(
-        MercadoPagoPaymentCreateRequest request,
-        Guid? storeId = null,
+    /// <summary>
+    /// Cria o pagamento pela Orders API. Diferente da API legada, o valor vai como string em
+    /// <c>total_amount</c> e em <c>transactions.payments[].amount</c>; o pagador (e-mail e CPF)
+    /// fica no <c>payer</c> do topo, e a descrição também é do topo — o item de pagamento aceita
+    /// apenas <c>amount</c>, <c>payment_method</c>, <c>expiration_time</c> e
+    /// <c>date_of_expiration</c>. A criação também não aceita <c>issuer_id</c>, expiração do PIX
+    /// nem <c>notification_url</c>: na Orders API as notificações são configuradas no painel do
+    /// Mercado Pago, e mandar campo desconhecido arrisca um 400 <c>unsupported_properties</c>.
+    /// </summary>
+    public async Task<MercadoPagoOrderPaymentResult> CreateOrderPaymentAsync(
+        MercadoPagoOrderPaymentRequest request,
         CancellationToken cancellationToken = default)
     {
-        var accessToken = await ResolveAccessTokenAsync(storeId);
-        var notificationUrl = request.NotificationUrl ?? await ResolveNotificationUrlAsync(storeId);
+        var accessToken = await ResolveAccessTokenAsync(storeId: null);
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
             EnsureSimulationAllowed();
-            return BuildSimulatedPayment(request);
+            return BuildSimulatedOrderPayment(request);
         }
 
-        _httpClient.BaseAddress = new Uri(_options.BaseUrl);
-        _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        _httpClient.DefaultRequestHeaders.Remove("X-Idempotency-Key");
-        _httpClient.DefaultRequestHeaders.Add("X-Idempotency-Key", request.IdempotencyKey);
+        var amount = FormatAmount(request.Amount);
 
         var payer = new Dictionary<string, object?>
         {
@@ -276,6 +338,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
 
         if (!string.IsNullOrWhiteSpace(request.PayerCpf))
         {
+            // O CPF é exigido pelo PIX e vive no payer da order (mesmo contrato da API legada).
             payer["identification"] = new Dictionary<string, object?>
             {
                 ["type"] = "CPF",
@@ -283,47 +346,58 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             };
         }
 
-        var body = new Dictionary<string, object?>
+        var paymentMethod = new Dictionary<string, object?>
         {
-            ["transaction_amount"] = request.Amount,
-            ["description"] = request.Description,
-            ["external_reference"] = request.ExternalReference,
-            ["payment_method_id"] = request.PaymentMethodId,
-            ["payer"] = payer
+            ["id"] = request.PaymentMethodId
         };
-
-        if (!string.IsNullOrWhiteSpace(notificationUrl))
-        {
-            body["notification_url"] = notificationUrl;
-        }
 
         if (!string.IsNullOrWhiteSpace(request.PaymentTypeId))
         {
-            body["payment_type_id"] = request.PaymentTypeId;
-        }
-
-        if (request.DateOfExpirationUtc is DateTime dateOfExpirationUtc)
-        {
-            // O Mercado Pago espera ISO 8601 com offset; o fuso do negócio é São Paulo.
-            body["date_of_expiration"] = FormatSaoPauloOffset(dateOfExpirationUtc);
+            paymentMethod["type"] = request.PaymentTypeId;
         }
 
         if (!string.IsNullOrWhiteSpace(request.Token))
         {
-            body["token"] = request.Token;
+            paymentMethod["token"] = request.Token;
         }
 
         if (request.Installments.HasValue)
         {
-            body["installments"] = request.Installments.Value;
+            paymentMethod["installments"] = request.Installments.Value;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.IssuerId))
+        var transaction = new Dictionary<string, object?>
         {
-            body["issuer_id"] = request.IssuerId;
+            ["amount"] = amount,
+            ["payment_method"] = paymentMethod
+        };
+
+        var body = new Dictionary<string, object?>
+        {
+            ["type"] = "online",
+            ["processing_mode"] = "automatic",
+            ["total_amount"] = amount,
+            ["external_reference"] = request.ExternalReference,
+            ["payer"] = payer,
+            ["transactions"] = new Dictionary<string, object?>
+            {
+                ["payments"] = new[] { transaction }
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(request.Description))
+        {
+            body["description"] = request.Description;
         }
 
-        var response = await _httpClient.PostAsJsonAsync("/v1/payments", body, cancellationToken);
+        using var httpRequest = BuildRequest(
+            HttpMethod.Post,
+            "/v1/orders",
+            accessToken,
+            request.IdempotencyKey,
+            JsonContent.Create(body));
+
+        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
         var rawPayload = await response.Content.ReadAsStringAsync(cancellationToken);
 
         if (!response.IsSuccessStatusCode)
@@ -331,87 +405,296 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             // O status vai no exception para o chamador distinguir recusa (4xx) de
             // indisponibilidade (5xx) ao traduzir a falha para o cliente.
             throw new HttpRequestException(
-                $"Mercado Pago payment creation failed: {response.StatusCode} - {rawPayload}",
+                $"Mercado Pago order creation failed: {response.StatusCode} - {rawPayload}",
                 inner: null,
                 response.StatusCode);
         }
 
-        var payload = JsonSerializer.Deserialize<MercadoPagoPaymentLookupResponse>(rawPayload, new JsonSerializerOptions
+        var payload = JsonSerializer.Deserialize<MercadoPagoOrderResponse>(rawPayload, new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true
-        }) ?? throw new InvalidOperationException("Mercado Pago payment response could not be parsed.");
+        }) ?? throw new InvalidOperationException("Mercado Pago order response could not be parsed.");
 
-        if (string.IsNullOrWhiteSpace(payload.Id) || string.IsNullOrWhiteSpace(payload.Status))
+        if (string.IsNullOrWhiteSpace(payload.Id))
         {
-            throw new InvalidOperationException("Mercado Pago payment response missing required fields.");
+            throw new InvalidOperationException("Mercado Pago order response missing required fields.");
         }
 
-        return new MercadoPagoPaymentResult
+        var payment = payload.Transactions?.Payments?.FirstOrDefault();
+        var status = NormalizeOrderStatus(payment?.Status, payload.Status, payment?.StatusDetail ?? payload.StatusDetail);
+
+        return new MercadoPagoOrderPaymentResult
         {
-            PaymentId = payload.Id,
-            Status = payload.Status,
-            StatusDetail = payload.StatusDetail,
-            PaymentMethodId = payload.PaymentMethodId ?? request.PaymentMethodId,
-            PaymentTypeId = payload.PaymentTypeId ?? request.PaymentTypeId,
-            Amount = payload.TransactionAmount,
-            CurrencyId = payload.CurrencyId,
-            QrCode = payload.PointOfInteraction?.TransactionData?.QrCode,
-            QrCodeBase64 = payload.PointOfInteraction?.TransactionData?.QrCodeBase64,
-            TicketUrl = payload.PointOfInteraction?.TransactionData?.TicketUrl,
-            // Mesmo cuidado do detalhe: o instante da expiração do PIX vem com offset do gateway.
-            ExpiresAtUtc = payload.DateOfExpiration?.UtcDateTime,
+            OrderId = payload.Id,
+            Status = status,
+            StatusDetail = FirstNonEmpty(payment?.StatusDetail, payload.StatusDetail),
+            PaymentMethodId = FirstNonEmpty(payment?.PaymentMethod?.Id, request.PaymentMethodId),
+            PaymentTypeId = ResolvePaymentTypeId(payment?.PaymentMethod?.Id, payment?.PaymentMethod?.Type, request.PaymentTypeId),
+            Amount = ResolveOrderAmount(payment, status, payload.TotalAmount),
+            CurrencyId = ResolveOrderCurrency(payment, payload),
+            QrCode = payment?.PaymentMethod?.QrCode,
+            QrCodeBase64 = payment?.PaymentMethod?.QrCodeBase64,
+            TicketUrl = payment?.PaymentMethod?.TicketUrl,
+            ExpiresAtUtc = ResolveExpirationUtc(payment?.DateOfExpiration, payment?.PaymentMethod?.Id),
             RawPayload = rawPayload
         };
     }
 
     /// <summary>
-    /// Instante UTC formatado no fuso de São Paulo (<c>yyyy-MM-ddTHH:mm:ss.fff-03:00</c>), como o
-    /// <c>date_of_expiration</c> do Mercado Pago exige. O offset sai do <see cref="TimeZoneInfo"/>,
-    /// nunca de um deslocamento fixo.
+    /// Lê a order e normaliza o status para o vocabulário da assinatura. O Mercado Pago responde
+    /// <c>processed</c>/<c>accredited</c> para pago e <c>action_required</c> para PIX aguardando
+    /// transferência; sem esta normalização o reconciler não reconheceria pagamento aprovado.
     /// </summary>
-    private static string FormatSaoPauloOffset(DateTime utc)
+    public async Task<MercadoPagoOrderDetails> GetOrderDetailsAsync(
+        string orderId,
+        CancellationToken cancellationToken = default)
     {
-        var utcInstant = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
-        var offset = SaoPauloCalendar.TimeZone.GetUtcOffset(utcInstant);
-        var localWallClock = DateTime.SpecifyKind(utcInstant.Add(offset), DateTimeKind.Unspecified);
+        var accessToken = await ResolveAccessTokenAsync(storeId: null);
 
-        return new DateTimeOffset(localWallClock, offset)
-            .ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture);
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            EnsureSimulationAllowed();
+
+            var fakePayload = JsonSerializer.Serialize(new
+            {
+                id = orderId,
+                status = StatusApproved,
+                mode = "fake"
+            });
+
+            return new MercadoPagoOrderDetails
+            {
+                OrderId = orderId,
+                Status = StatusApproved,
+                CurrencyId = CurrencyBrl,
+                IsSimulated = true,
+                RawPayload = fakePayload
+            };
+        }
+
+        using var httpRequest = BuildRequest(
+            HttpMethod.Get,
+            $"/v1/orders/{Uri.EscapeDataString(orderId)}",
+            accessToken,
+            idempotencyKey: null,
+            content: null);
+
+        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
+        var rawPayload = await response.Content.ReadAsStringAsync(cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            // O status permite ao webhook descartar ids que não são orders (404) sem derrubar a
+            // entrega, mantendo 401/403/5xx propagáveis para o Mercado Pago reenviar.
+            throw new HttpRequestException(
+                $"Mercado Pago order lookup failed: {response.StatusCode} - {rawPayload}",
+                inner: null,
+                response.StatusCode);
+        }
+
+        var payload = JsonSerializer.Deserialize<MercadoPagoOrderResponse>(rawPayload, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        }) ?? throw new InvalidOperationException("Mercado Pago order response could not be parsed.");
+
+        if (string.IsNullOrWhiteSpace(payload.Id))
+        {
+            throw new InvalidOperationException("Mercado Pago order response missing required fields.");
+        }
+
+        var payment = payload.Transactions?.Payments?.FirstOrDefault();
+        var paymentMethodId = payment?.PaymentMethod?.Id;
+        var status = NormalizeOrderStatus(payment?.Status, payload.Status, payment?.StatusDetail ?? payload.StatusDetail);
+
+        return new MercadoPagoOrderDetails
+        {
+            OrderId = payload.Id,
+            Status = status,
+            StatusDetail = FirstNonEmpty(payment?.StatusDetail, payload.StatusDetail),
+            Amount = ResolveOrderAmount(payment, status, payload.TotalAmount),
+            CurrencyId = ResolveOrderCurrency(payment, payload),
+            ExternalReference = payload.ExternalReference,
+            PaymentMethodId = paymentMethodId,
+            PaymentTypeId = ResolvePaymentTypeId(paymentMethodId, payment?.PaymentMethod?.Type, fallbackTypeId: null),
+            QrCode = payment?.PaymentMethod?.QrCode,
+            QrCodeBase64 = payment?.PaymentMethod?.QrCodeBase64,
+            TicketUrl = payment?.PaymentMethod?.TicketUrl,
+            DateApprovedUtc = payment?.DateApproved?.UtcDateTime,
+            ExpiresAtUtc = ResolveExpirationUtc(payment?.DateOfExpiration, paymentMethodId),
+            RawPayload = rawPayload
+        };
     }
 
-    private static MercadoPagoPaymentResult BuildSimulatedPayment(MercadoPagoPaymentCreateRequest request)
+    /// <summary>
+    /// Traduz o status da Orders API para o vocabulário usado pela assinatura. A transação
+    /// (<c>transactions.payments[0].status</c>) fala primeiro; o status da order serve de
+    /// fallback. Status desconhecido é devolvido em minúsculas para aparecer na auditoria sem ser
+    /// confundido com um estado conhecido.
+    /// </summary>
+    private static string NormalizeOrderStatus(
+        string? paymentStatus,
+        string? orderStatus,
+        string? statusDetail)
+    {
+        var raw = FirstNonEmpty(paymentStatus, orderStatus, statusDetail);
+        if (raw is null)
+        {
+            return StatusPending;
+        }
+
+        var value = raw.Trim().ToLowerInvariant();
+        var prefix = value.Split('/', 2)[0];
+
+        return prefix switch
+        {
+            "approved" or "accredited" or "processed" => StatusApproved,
+            // `in_review` (status da order) e `pending_review_manual` (status_detail da transação)
+            // são estados documentados de análise antifraude: o pagamento ainda pode ser aprovado,
+            // então a cobrança continua aguardando em vez de virar status desconhecido.
+            "pending" or "processing" or "in_process" or "created" or "authorized"
+                or "action_required" or "waiting_transfer" or "waiting_payment"
+                or "waiting_capture" or "pending_challenge" or "waiting_retry"
+                or "in_review" or "pending_review_manual" => StatusPending,
+            "rejected" or "failed" => StatusRejected,
+            "cancelled" or "canceled" or "expired" => StatusCancelled,
+            "refunded" => StatusRefunded,
+            "charged_back" => StatusChargedBack,
+            // `partially_refunded` chega como detalhe de uma order `processed`: o pagamento foi
+            // concluído e só parte do valor voltou, então não é um estorno do ciclo. Como valor
+            // primário ele fica sem mapeamento de propósito e o reconciler não altera a cobrança.
+            _ => value
+        };
+    }
+
+    /// <summary>
+    /// A Orders API distingue <c>amount</c> (valor cobrado) de <c>paid_amount</c> (valor realmente
+    /// pago, já com descontos). Para pagamento aprovado é o valor pago que precisa casar com a
+    /// cobrança; fora disso o <c>paid_amount</c> costuma vir <c>"0.00"</c> (PIX pendente), então o
+    /// valor cobrado é o que descreve a tentativa.
+    /// </summary>
+    private static decimal? ResolveOrderAmount(
+        MercadoPagoOrderTransaction? payment,
+        string normalizedStatus,
+        JsonElement? totalAmount)
+    {
+        return normalizedStatus == StatusApproved
+            ? ParseAmount(payment?.PaidAmount) ?? ParseAmount(payment?.Amount) ?? ParseAmount(totalAmount)
+            : ParseAmount(payment?.Amount) ?? ParseAmount(payment?.PaidAmount) ?? ParseAmount(totalAmount);
+    }
+
+    /// <summary>
+    /// A resposta da Orders API não traz <c>currency_id</c> — só <c>country_code</c>. O reconciler
+    /// recusa pagamento sem moeda, então a moeda é derivada do país da order: a aplicação do
+    /// Mercado Pago do urbeat é brasileira e transaciona só BRL. Um país diferente de <c>BRA</c>
+    /// não vira BRL por presunção: a moeda fica nula e a cobrança não é aceita como paga.
+    /// </summary>
+    private static string? ResolveOrderCurrency(
+        MercadoPagoOrderTransaction? payment,
+        MercadoPagoOrderResponse payload)
+    {
+        var explicitCurrency = FirstNonEmpty(payment?.CurrencyId, payload.CurrencyId);
+        if (explicitCurrency is not null)
+        {
+            return explicitCurrency;
+        }
+
+        if (string.IsNullOrWhiteSpace(payload.CountryCode)
+            || string.Equals(payload.CountryCode, "BRA", StringComparison.OrdinalIgnoreCase))
+        {
+            return CurrencyBrl;
+        }
+
+        return null;
+    }
+
+    private static string? ResolvePaymentTypeId(string? paymentMethodId, string? paymentTypeId, string? fallbackTypeId)
+    {
+        if (!string.IsNullOrWhiteSpace(paymentTypeId))
+        {
+            return paymentTypeId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(fallbackTypeId))
+        {
+            return fallbackTypeId;
+        }
+
+        return string.Equals(paymentMethodId, PixPaymentMethodId, StringComparison.OrdinalIgnoreCase)
+            ? PixPaymentTypeId
+            : null;
+    }
+
+    private static DateTime? ResolveExpirationUtc(DateTimeOffset? dateOfExpiration, string? paymentMethodId)
+    {
+        if (dateOfExpiration is not null)
+        {
+            return dateOfExpiration.Value.UtcDateTime;
+        }
+
+        return string.Equals(paymentMethodId, PixPaymentMethodId, StringComparison.OrdinalIgnoreCase)
+            ? DateTime.UtcNow.AddHours(PixDefaultExpirationHours)
+            : null;
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+        => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+
+    private static string FormatAmount(decimal amount)
+        => amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+    /// <summary>A Orders API devolve valores como string (por exemplo <c>"29.90"</c>).</summary>
+    private static decimal? ParseAmount(JsonElement? element)
+    {
+        if (element is not { } value)
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDecimal(out var number) => number,
+            JsonValueKind.String when decimal.TryParse(
+                value.GetString(),
+                NumberStyles.Number,
+                CultureInfo.InvariantCulture,
+                out var parsed) => parsed,
+            _ => null
+        };
+    }
+
+    private static MercadoPagoOrderPaymentResult BuildSimulatedOrderPayment(MercadoPagoOrderPaymentRequest request)
     {
         var isPix = request.IsPix;
 
-        // Id no formato do Mercado Pago (dígitos) mas sem colisão: uma sequência curta colidiria
-        // com o índice único de GatewayPaymentId e com o EventKey entre tentativas simuladas.
-        var fakeId = $"{Random.Shared.NextInt64(1_000_000_000L, 9_999_999_999L)}";
+        // Prefixo ORD: a entrega do webhook roteia ids não numéricos para a leitura de orders.
+        var fakeOrderId = $"ORDSIM{DateTime.UtcNow:yyyyMMddHHmmss}{Random.Shared.Next(1000, 10_000)}";
+        var status = isPix ? StatusPending : StatusApproved;
+        var statusDetail = isPix ? "pending_waiting_transfer" : "accredited";
 
         var fakePayload = JsonSerializer.Serialize(new
         {
-            id = fakeId,
-            status = isPix ? "pending" : "approved",
-            status_detail = isPix ? "pending_waiting_transfer" : "accredited",
-            transaction_amount = request.Amount,
-            currency_id = "BRL",
-            payment_method_id = request.PaymentMethodId,
-            payment_type_id = request.PaymentTypeId,
+            id = fakeOrderId,
+            status,
+            status_detail = statusDetail,
+            total_amount = FormatAmount(request.Amount),
+            currency_id = CurrencyBrl,
             external_reference = request.ExternalReference,
             mode = "fake"
         });
 
-        return new MercadoPagoPaymentResult
+        return new MercadoPagoOrderPaymentResult
         {
-            PaymentId = fakeId,
-            Status = isPix ? "pending" : "approved",
-            StatusDetail = isPix ? "pending_waiting_transfer" : "accredited",
+            OrderId = fakeOrderId,
+            Status = status,
+            StatusDetail = statusDetail,
             PaymentMethodId = request.PaymentMethodId,
-            PaymentTypeId = request.PaymentTypeId,
+            PaymentTypeId = request.PaymentTypeId
+                             ?? (request.IsPix ? PixPaymentTypeId : null),
             Amount = request.Amount,
-            CurrencyId = "BRL",
+            CurrencyId = CurrencyBrl,
             QrCode = isPix ? $"00020126SIMULADO{request.ExternalReference}" : null,
             QrCodeBase64 = isPix ? SimulatedQrCodeBase64 : null,
-            ExpiresAtUtc = isPix ? DateTime.UtcNow.AddHours(24) : null,
+            ExpiresAtUtc = isPix ? DateTime.UtcNow.AddHours(PixDefaultExpirationHours) : null,
             IsSimulated = true,
             RawPayload = fakePayload
         };
@@ -474,6 +757,91 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
 
     private sealed class MercadoPagoTransactionData
     {
+        [JsonPropertyName("qr_code")]
+        public string? QrCode { get; init; }
+
+        [JsonPropertyName("qr_code_base64")]
+        public string? QrCodeBase64 { get; init; }
+
+        [JsonPropertyName("ticket_url")]
+        public string? TicketUrl { get; init; }
+    }
+
+    private sealed class MercadoPagoOrderResponse
+    {
+        [JsonPropertyName("id")]
+        public string? Id { get; init; }
+
+        [JsonPropertyName("status")]
+        public string? Status { get; init; }
+
+        [JsonPropertyName("status_detail")]
+        public string? StatusDetail { get; init; }
+
+        [JsonPropertyName("external_reference")]
+        public string? ExternalReference { get; init; }
+
+        [JsonPropertyName("total_amount")]
+        public JsonElement? TotalAmount { get; init; }
+
+        [JsonPropertyName("currency_id")]
+        public string? CurrencyId { get; init; }
+
+        /// <summary>
+        /// A resposta da Orders API identifica o país da order (<c>BRA</c>) em vez de devolver
+        /// <c>currency_id</c>; é daqui que a moeda BRL é derivada.
+        /// </summary>
+        [JsonPropertyName("country_code")]
+        public string? CountryCode { get; init; }
+
+        [JsonPropertyName("transactions")]
+        public MercadoPagoOrderTransactions? Transactions { get; init; }
+    }
+
+    private sealed class MercadoPagoOrderTransactions
+    {
+        [JsonPropertyName("payments")]
+        public List<MercadoPagoOrderTransaction>? Payments { get; init; }
+    }
+
+    private sealed class MercadoPagoOrderTransaction
+    {
+        [JsonPropertyName("id")]
+        public string? Id { get; init; }
+
+        [JsonPropertyName("status")]
+        public string? Status { get; init; }
+
+        [JsonPropertyName("status_detail")]
+        public string? StatusDetail { get; init; }
+
+        [JsonPropertyName("amount")]
+        public JsonElement? Amount { get; init; }
+
+        [JsonPropertyName("paid_amount")]
+        public JsonElement? PaidAmount { get; init; }
+
+        [JsonPropertyName("currency_id")]
+        public string? CurrencyId { get; init; }
+
+        [JsonPropertyName("date_approved")]
+        public DateTimeOffset? DateApproved { get; init; }
+
+        [JsonPropertyName("date_of_expiration")]
+        public DateTimeOffset? DateOfExpiration { get; init; }
+
+        [JsonPropertyName("payment_method")]
+        public MercadoPagoOrderPaymentMethod? PaymentMethod { get; init; }
+    }
+
+    private sealed class MercadoPagoOrderPaymentMethod
+    {
+        [JsonPropertyName("id")]
+        public string? Id { get; init; }
+
+        [JsonPropertyName("type")]
+        public string? Type { get; init; }
+
         [JsonPropertyName("qr_code")]
         public string? QrCode { get; init; }
 

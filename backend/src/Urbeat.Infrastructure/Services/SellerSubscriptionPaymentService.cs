@@ -19,8 +19,6 @@ namespace Urbeat.Infrastructure.Services;
 public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymentService
 {
     private const int MaxInstallments = 12;
-    /// <summary>Janela de pagamento do PIX; igual ao padrão do Mercado Pago.</summary>
-    private const int PixExpirationHours = 24;
     private const string PixPaymentMethodId = "pix";
     private const string PixPaymentTypeId = "bank_transfer";
     private const string CreditCardPaymentTypeId = "credit_card";
@@ -141,10 +139,14 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         var idempotencyKey = BuildIdempotencyKey(charge);
         var description = BuildDescription(charge);
 
-        MercadoPagoPaymentResult gatewayResult;
+        MercadoPagoOrderPaymentResult gatewayResult;
         try
         {
-            gatewayResult = await _mercadoPagoAdapter.CreatePaymentAsync(new MercadoPagoPaymentCreateRequest
+            // `IssuerId` não é encaminhado: a Orders API não o aceita dentro de `payment_method`.
+            // A expiração do PIX também não é enviada na criação — o gateway devolve
+            // `date_of_expiration` na transação e o adapter assume 24h quando ela não vier, o que
+            // mantém a regra de `IsPayable` para uma cobrança `Pending` funcionando.
+            gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(new MercadoPagoOrderPaymentRequest
             {
                 Amount = charge.Amount,
                 Description = description,
@@ -154,15 +156,12 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
                 PaymentMethodId = paymentMethodId,
                 PaymentTypeId = paymentTypeId,
                 Token = request.CardToken,
-                Installments = request.Installments ?? 1,
-                IssuerId = request.IssuerId,
-                // PIX nasce `Pending`: a expiração enviada ao gateway é o que permite liberar uma
-                // nova tentativa quando o QR vence (regra de IsPayable para `Pending`).
-                DateOfExpirationUtc = request.PaymentMethod == SubscriptionPaymentMethod.Pix
-                    ? now.AddHours(PixExpirationHours)
+                // Parcelas são campo de cartão na Orders API; o PIX não leva o campo.
+                Installments = request.PaymentMethod == SubscriptionPaymentMethod.CreditCard
+                    ? request.Installments ?? 1
                     : null,
                 IdempotencyKey = idempotencyKey
-            }, storeId: null, cancellationToken);
+            }, cancellationToken);
         }
         catch (HttpRequestException exception)
         {
@@ -190,7 +189,7 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         }
 
         var payment = new SubscriptionGatewayPayment(
-            gatewayResult.PaymentId,
+            gatewayResult.OrderId,
             gatewayResult.Status,
             gatewayResult.StatusDetail,
             gatewayResult.Amount,
@@ -261,7 +260,7 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
     private async Task<CreateSubscriptionChargePaymentResultDto> ReloadResponseAsync(
         Guid sellerUserId,
         Guid chargeId,
-        MercadoPagoPaymentResult gatewayResult,
+        MercadoPagoOrderPaymentResult gatewayResult,
         CancellationToken cancellationToken)
     {
         _dbContext.ChangeTracker.Clear();
@@ -392,11 +391,11 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
 
     private static CreateSubscriptionChargePaymentResponseDto BuildResponse(
         SellerSubscriptionCharge charge,
-        MercadoPagoPaymentResult gatewayResult)
+        MercadoPagoOrderPaymentResult gatewayResult)
         => new()
         {
             Charge = SubscriptionChargeMapping.ToDto(charge, DateTime.UtcNow),
-            PaymentId = gatewayResult.PaymentId,
+            PaymentId = gatewayResult.OrderId,
             Status = gatewayResult.Status,
             StatusDetail = gatewayResult.StatusDetail,
             IsSimulated = gatewayResult.IsSimulated

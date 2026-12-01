@@ -1,11 +1,17 @@
 namespace Urbeat.Infrastructure.Services.Payments;
 
 /// <summary>
-/// Pedido de criação de pagamento avulso (<c>POST /v1/payments</c>). O valor é sempre
-/// calculado no servidor a partir da cobrança; o navegador só envia o token do cartão,
-/// o meio de pagamento e os dados do pagador.
+/// Pedido de criação de um pagamento avulso pela Orders API (<c>POST /v1/orders</c>). O valor é
+/// sempre calculado no servidor a partir da cobrança; o navegador só envia o token do cartão, o
+/// meio de pagamento, as parcelas e os dados do pagador.
 /// </summary>
-public sealed class MercadoPagoPaymentCreateRequest
+/// <remarks>
+/// A Orders API não aceita <c>issuer_id</c> dentro de <c>payment_method</c> (diferente da API
+/// legada de payments), não recebe <c>notification_url</c> (a notificação é configurada no painel
+/// do Mercado Pago) e a expiração do PIX não é enviada na criação: o gateway devolve
+/// <c>date_of_expiration</c> na transação.
+/// </remarks>
+public sealed class MercadoPagoOrderPaymentRequest
 {
     public required decimal Amount { get; init; }
 
@@ -34,18 +40,7 @@ public sealed class MercadoPagoPaymentCreateRequest
 
     public int? Installments { get; init; }
 
-    public string? IssuerId { get; init; }
-
-    /// <summary>
-    /// Expiração do PIX enviada ao gateway (<c>date_of_expiration</c>). O Mercado Pago assume 24h
-    /// quando ausente, mas a âncora explícita é o que garante que uma cobrança <c>Pending</c> tenha
-    /// expiração registrada — sem ela o pagamento nunca vence e a tela não libera nova tentativa.
-    /// </summary>
-    public DateTime? DateOfExpirationUtc { get; init; }
-
     public required string IdempotencyKey { get; init; }
-
-    public string? NotificationUrl { get; init; }
 
     public bool IsPix => string.Equals(PaymentMethodId, "pix", StringComparison.OrdinalIgnoreCase);
 }

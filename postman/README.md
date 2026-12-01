@@ -368,12 +368,17 @@ pedido, que fica em `09`):
 3. `GET /api/subscriptions/payment-brick?chargeId={{chargeId}}` devolve a chave
    pública e o pagador para montar o Payment Brick no navegador.
 4. `POST /api/subscriptions/charges/{{chargeId}}/payments` cria o PIX ou o cartão
-   no Mercado Pago; o valor é sempre o `amount` persistido no servidor.
+   no Mercado Pago pela **Orders API** (`POST /v1/orders`); o valor é sempre o
+   `amount` persistido no servidor. O `paymentId` da resposta e o
+   `charge.gatewayPaymentId` são o id da order (`ORD…`, alfanumérico). O `issuerId`
+   do corpo é aceito por compatibilidade com o Payment Brick, mas não é
+   encaminhado ao gateway.
 5. `GET /api/subscriptions/charges/{{chargeId}}` é o polling do estado da cobrança
    e `GET /api/subscriptions/my/charges` o histórico deduplicado.
 6. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
-   identifica a cobrança por `GatewayPaymentId` ou, sem vínculo, pelo
-   `external_reference`.
+   procura a cobrança por `GatewayPaymentId` (o id da order) e, sem vínculo, pelo
+   `external_reference`; com o id da order em `data.id` ele lê
+   `GET /v1/orders/{id}`, e só ids numéricos seguem para a API legada de payments.
 
 Passos 1 e 4 são `destructive` e cobram de verdade fora de
 `MercadoPago:AllowSimulation=true`; nunca execute na OCI.
@@ -434,10 +439,29 @@ repositório.
   `MercadoPago:WebhooksSecret` configurado a rota falha fechada: só aceita em
   `Development` (com aviso no log); em qualquer outro ambiente responde `401` e
   registra erro. Isso evita que uma requisição forjada aprove um pagamento.
-- Em local com `MercadoPago:AllowSimulation=true`, o adaptador devolve `approved`
-  para qualquer ID. Para o pagamento ser encontrado, o `data.id` da query deve ser
-  igual ao `gatewayTransactionId` capturado em `POST /api/payments/order`; o id do
-  corpo é ignorado quando a query informa outro valor.
+- O roteamento para o gateway é DB-first: primeiro a cobrança de assinatura por
+  `GatewayPaymentId`, depois o pedido por `Payments.GatewayTransactionId`. Quando
+  nenhum dos dois é dono do id, o formato decide: id alfanumérico (`ORD…`) é lido
+  pela Orders API (`GET /v1/orders/{id}`) e id só de dígitos pela API legada
+  (`GET /v1/payments/{id}`). A falha de leitura depende do caminho: order
+  desconhecida (`404`) sem vínculo com cobrança é registrada em
+  `PaymentWebhookEvents` e em `AuditLog` (`event =
+  MercadoPagoWebhookPaymentNotFound`) e respondida com `200`, para o Mercado Pago
+  parar de reentregar, enquanto `401/403/5xx` da Orders API continuam
+  propagando. Se a order já está vinculada a uma cobrança
+  (`gatewayPaymentId = ORD…`), o `404` propaga (500, reentrega) para não
+  descartar a confirmação de um pagamento que o gateway ainda não replica. No
+  payment legado, `401/403` são terminais — a aplicação está registrada para a
+  Orders API e o endpoint legado recusa ids numéricos, então o evento é gravado
+  com `EventKey = {id}:unreadable`, auditado como
+  `MercadoPagoWebhookPaymentUnreadable` e respondido com `200` (idempotente em
+  replay); `404`, `5xx` e falha de rede continuam propagando.
+- Em local com `MercadoPago:AllowSimulation=true`, o adaptador devolve `approved`.
+  Para pagamento de pedido, o `data.id` da query deve ser igual ao
+  `gatewayTransactionId` capturado em `POST /api/payments/order`; para cobrança de
+  assinatura, use o `paymentId`/`gatewayPaymentId` devolvido por
+  `POST /api/subscriptions/charges/{{chargeId}}/payments` (order `ORDSIM…`). O id
+  do corpo é ignorado quando a query informa outro valor.
 - Fora da simulação, a chamada consulta a API real e pode alterar pagamento.
 - Replay público não é seguro; execute apenas em banco local descartável.
 

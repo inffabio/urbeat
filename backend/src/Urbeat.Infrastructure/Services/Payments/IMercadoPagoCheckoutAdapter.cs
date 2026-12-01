@@ -13,12 +13,19 @@ public interface IMercadoPagoCheckoutAdapter
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Cria um pagamento avulso no Mercado Pago (PIX ou cartão tokenizado pelo Payment Brick).
-    /// A cobrança de assinatura chama sem <paramref name="storeId"/> para usar as credenciais de
-    /// plataforma.
+    /// Cria um pagamento avulso pela Orders API (<c>POST /v1/orders</c>) — PIX ou cartão
+    /// tokenizado pelo Payment Brick. Usa sempre as credenciais de plataforma: é o caminho da
+    /// cobrança de assinatura, que nunca pertence a um gateway de loja.
     /// </summary>
-    Task<MercadoPagoPaymentResult> CreatePaymentAsync(
-        MercadoPagoPaymentCreateRequest request,
-        Guid? storeId = null,
+    Task<MercadoPagoOrderPaymentResult> CreateOrderPaymentAsync(
+        MercadoPagoOrderPaymentRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Lê uma order em <c>GET /v1/orders/{id}</c> e devolve o status já normalizado para o
+    /// vocabulário da assinatura.
+    /// </summary>
+    Task<MercadoPagoOrderDetails> GetOrderDetailsAsync(
+        string orderId,
         CancellationToken cancellationToken = default);
 }

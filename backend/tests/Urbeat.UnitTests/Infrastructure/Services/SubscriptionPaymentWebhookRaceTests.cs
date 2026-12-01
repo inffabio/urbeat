@@ -34,10 +34,10 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
                 .Options);
 
         _adapter
-            .Setup(x => x.GetPaymentDetailsAsync("mp-payment-1", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new MercadoPagoPaymentDetails
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01RACE", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
             {
-                TransactionId = "mp-payment-1",
+                OrderId = "ORDTST01RACE",
                 Status = "approved",
                 StatusDetail = "accredited",
                 Amount = 99.90m,
@@ -48,7 +48,7 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
             });
 
         _reconciler
-            .Setup(x => x.FindChargeIdByGatewayPaymentIdAsync("mp-payment-1", It.IsAny<CancellationToken>()))
+            .Setup(x => x.FindChargeIdByGatewayPaymentIdAsync("ORDTST01RACE", It.IsAny<CancellationToken>()))
             .ReturnsAsync(ChargeId);
 
         _reconciler
@@ -131,5 +131,5 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
         Mock.Of<ILogger<PaymentWebhookService>>());
 
     private static string Payload()
-        => """{"type":"payment","data":{"id":"mp-payment-1"}}""";
+        => """{"type":"payment","data":{"id":"ORDTST01RACE"}}""";
 }

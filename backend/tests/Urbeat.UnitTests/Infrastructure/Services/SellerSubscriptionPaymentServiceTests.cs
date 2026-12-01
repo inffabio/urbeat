@@ -17,16 +17,17 @@ using Xunit;
 namespace Urbeat.UnitTests.Infrastructure.Services;
 
 /// <summary>
-/// Criação do pagamento da mensalidade. O que importa aqui é o contrato com o gateway: o PIX
-/// precisa levar uma expiração explícita (é a âncora que faz a cobrança <c>Pending</c> vencer e
-/// liberar nova tentativa) e o cartão não pode herdá-la.
+/// Criação do pagamento da mensalidade. O que importa aqui é o contrato com o gateway: o valor
+/// cobrado é sempre o da cobrança persistida (nunca o que o navegador manda), o PIX leva o CPF
+/// normalizado e o cartão leva só o token do Payment Brick — a expiração do PIX passou a ser
+/// resolvida no adapter, que é quem fala com a Orders API.
 /// </summary>
 public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 {
     private readonly ApplicationDbContext _db;
     private readonly Mock<IMercadoPagoCheckoutAdapter> _adapter = new();
     private readonly SellerSubscriptionPaymentService _sut;
-    private MercadoPagoPaymentCreateRequest? _capturedRequest;
+    private MercadoPagoOrderPaymentRequest? _capturedRequest;
 
     public SellerSubscriptionPaymentServiceTests()
     {
@@ -63,7 +64,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task PixPayment_ShouldSendExpirationAnchorAndThePersistedAmount()
+    public async Task PixPayment_ShouldSendThePersistedAmountAndTheNormalizedPayerCpf()
     {
         var (sellerId, chargeId) = await SeedPayableChargeAsync();
         SetupAdapter(PendingPixResult());
@@ -83,22 +84,39 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         captured.PaymentMethodId.Should().Be("pix");
         captured.PaymentTypeId.Should().Be("bank_transfer");
         captured.PayerCpf.Should().Be("12345678909");
-        captured.Token.Should().BeNull();
-
-        captured.DateOfExpirationUtc.Should().NotBeNull(
-            "sem a expiração explicitada o PIX pendente nunca vence e a tela não libera nova tentativa");
-        captured.DateOfExpirationUtc!.Value.Should().BeCloseTo(
-            DateTime.UtcNow.AddHours(24),
-            TimeSpan.FromMinutes(2));
+        captured.PayerEmail.Should().Be("lojista@urbeat.local");
+        captured.ExternalReference.Should().Be(chargeId.ToString());
+        captured.Token.Should().BeNull("PIX não leva token de cartão");
+        captured.Installments.Should().BeNull("parcelas são campo de cartão na Orders API");
+        captured.IdempotencyKey.Should().StartWith($"sub-charge:{chargeId}:");
     }
 
     [Fact]
-    public async Task CardPayment_ShouldNotSendPixExpiration()
+    public async Task PixPayment_ShouldExposeTheOrderIdAsThePaymentId()
     {
         var (sellerId, chargeId) = await SeedPayableChargeAsync();
-        SetupAdapter(new MercadoPagoPaymentResult
+        var pix = PendingPixResult();
+        SetupAdapter(pix);
+
+        var result = await _sut.CreatePaymentAsync(sellerId, chargeId, new CreateSubscriptionChargePaymentRequestDto
         {
-            PaymentId = "mp-card-1",
+            PaymentMethod = SubscriptionPaymentMethod.Pix,
+            PayerCpf = "123.456.789-09"
+        }, ipAddress: null);
+
+        var response = result.Response!;
+        response.PaymentId.Should().Be(pix.OrderId, "o id do pagamento na Orders API é o id da order");
+        response.Status.Should().Be("pending");
+        response.StatusDetail.Should().Be("pending_waiting_transfer");
+    }
+
+    [Fact]
+    public async Task CardPayment_ShouldSendTheBrickTokenAndInstallmentsWithoutPayerCpf()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        SetupAdapter(new MercadoPagoOrderPaymentResult
+        {
+            OrderId = "ORD01JCARDPAY",
             Status = "approved",
             StatusDetail = "accredited",
             PaymentMethodId = "visa",
@@ -117,30 +135,78 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         }, ipAddress: null);
 
         result.Response.Should().NotBeNull();
+        result.Response!.Status.Should().Be("approved");
 
         var captured = _capturedRequest;
         captured.Should().NotBeNull();
         captured!.Token.Should().Be("brick-card-token");
         captured.Installments.Should().Be(1);
-        captured.DateOfExpirationUtc.Should().BeNull(
-            "a expiração é do PIX; cartão sem expiração deixaria a cobrança pendente para sempre");
+        captured.PaymentMethodId.Should().Be("visa");
+        captured.PaymentTypeId.Should().Be("credit_card");
+        captured.PayerCpf.Should().BeNull("o CPF é exigido só no PIX");
     }
 
-    private void SetupAdapter(MercadoPagoPaymentResult gatewayResult)
+    [Fact]
+    public async Task CardPayment_ShouldDefaultInstallmentsToOne_WhenTheBrickOmitsIt()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        SetupAdapter(ApprovedCardResult());
+
+        await _sut.CreatePaymentAsync(sellerId, chargeId, new CreateSubscriptionChargePaymentRequestDto
+        {
+            PaymentMethod = SubscriptionPaymentMethod.CreditCard,
+            CardToken = "brick-card-token",
+            PaymentMethodId = "visa",
+            Installments = null
+        }, ipAddress: null);
+
+        _capturedRequest!.Installments.Should().Be(1);
+        _capturedRequest.PaymentTypeId.Should().Be("credit_card");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldReturnGatewayError_WhenMercadoPagoRejectsTheRequest()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order creation failed: BadRequest - invalid payment method",
+                inner: null,
+                System.Net.HttpStatusCode.BadRequest));
+
+        var result = await _sut.CreatePaymentAsync(sellerId, chargeId, new CreateSubscriptionChargePaymentRequestDto
+        {
+            PaymentMethod = SubscriptionPaymentMethod.Pix,
+            PayerCpf = "123.456.789-09"
+        }, ipAddress: null);
+
+        result.Response.Should().BeNull();
+        result.GatewayError.Should().NotBeNullOrWhiteSpace();
+        result.GatewayUnavailable.Should().BeFalse("400 é recusa do gateway, não indisponibilidade");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway,
+            "uma recusa não pode consumir a cobrança: o lojista precisa poder tentar de novo");
+        charge.LastPaymentAttemptAtUtc.Should().BeNull();
+    }
+
+    private void SetupAdapter(MercadoPagoOrderPaymentResult gatewayResult)
     {
         _adapter
-            .Setup(x => x.CreatePaymentAsync(
-                It.IsAny<MercadoPagoPaymentCreateRequest>(),
-                null,
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<MercadoPagoPaymentCreateRequest, Guid?, CancellationToken>(
-                (request, _, _) => _capturedRequest = request)
+            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
+                (request, _) => _capturedRequest = request)
             .ReturnsAsync(gatewayResult);
     }
 
-    private static MercadoPagoPaymentResult PendingPixResult() => new()
+    private static MercadoPagoOrderPaymentResult PendingPixResult() => new()
     {
-        PaymentId = "mp-pix-1",
+        OrderId = "ORDTST01PIXPAY",
         Status = "pending",
         StatusDetail = "pending_waiting_transfer",
         PaymentMethodId = "pix",
@@ -149,7 +215,19 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         CurrencyId = "BRL",
         QrCode = "000201-QR-CODE",
         QrCodeBase64 = "iVBORw0KGgo=",
+        TicketUrl = "https://mercadopago.test/ticket",
         ExpiresAtUtc = DateTime.UtcNow.AddHours(24)
+    };
+
+    private static MercadoPagoOrderPaymentResult ApprovedCardResult() => new()
+    {
+        OrderId = "ORDTST01CARDPAY",
+        Status = "approved",
+        StatusDetail = "accredited",
+        PaymentMethodId = "visa",
+        PaymentTypeId = "credit_card",
+        Amount = 99.90m,
+        CurrencyId = "BRL"
     };
 
     private async Task<(Guid SellerId, Guid ChargeId)> SeedPayableChargeAsync()

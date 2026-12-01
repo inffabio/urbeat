@@ -155,6 +155,64 @@ public sealed class SellerSubscriptionPaymentFlowTests : IClassFixture<TestWebAp
         secondAttempt.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
 
+    /// <summary>
+    /// Cartão aprovado na simulação (sem token de plataforma) segue o mesmo caminho da Orders API:
+    /// a criação já traz <c>approved</c>, o reconciler aplica o pagamento de forma síncrona e o
+    /// ciclo seguinte é aberto sem depender de webhook.
+    /// </summary>
+    [Fact]
+    public async Task SimulatedApprovedCard_ShouldMarkPaidImmediatelyAndOpenTheNextCycle()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        var createResponse = await seller.Client.PostAsJsonAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/payments",
+            new CreateSubscriptionChargePaymentRequestDto
+            {
+                PaymentMethod = SubscriptionPaymentMethod.CreditCard,
+                CardToken = "brick-simulated-card-token",
+                PaymentMethodId = "visa",
+                PaymentTypeId = "credit_card",
+                Installments = 1
+            });
+        createResponse.StatusCode.Should().Be(HttpStatusCode.OK, await createResponse.Content.ReadAsStringAsync());
+        var created = await createResponse.Content.ReadFromJsonAsync<CreateSubscriptionChargePaymentResponseDto>();
+        created.Should().NotBeNull();
+        created!.PaymentId.Should().NotBeNullOrWhiteSpace("o id da order do Mercado Pago é o id do pagamento");
+        created.Status.Should().Be("approved");
+        created.StatusDetail.Should().Be("accredited");
+        created.IsSimulated.Should().BeTrue();
+        created.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        created.Charge.IsPayable.Should().BeFalse();
+        created.Charge.QrCode.Should().BeNull("cartão não produz QR Code de PIX");
+
+        var paid = await seller.Client.GetFromJsonAsync<CurrentSubscriptionChargeDto>(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}");
+        paid.Should().NotBeNull();
+        paid!.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        paid.PaidAtUtc.Should().NotBeNull();
+        paid.GatewayPaymentId.Should().Be(created.PaymentId);
+        paid.GatewayPaymentMethodId.Should().Be("visa");
+        paid.GatewayPaymentTypeId.Should().Be("credit_card");
+
+        var anew = await seller.Client.GetFromJsonAsync<SellerSubscriptionMyResponseDto>("/api/subscriptions/my");
+        anew.Should().NotBeNull();
+        anew!.StoreBlocked.Should().BeFalse();
+        anew.CurrentCharge.Should().NotBeNull("o próximo ciclo já fica disponível para pagamento");
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var charges = await db.SellerSubscriptionCharges
+            .Where(x => x.StoreId == seller.StoreId)
+            .OrderBy(x => x.DueDateUtc)
+            .ToListAsync();
+
+        charges.Should().HaveCount(2, "o pagamento abre exatamente um ciclo futuro");
+        charges[0].Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        charges[1].Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+        charges[1].DueDateUtc.Should().Be(seller.Charge.BillingPeriodEndUtc);
+    }
+
     [Fact]
     public async Task PaymentBrickAndPayment_ShouldHideChargeOfAnotherSeller()
     {

@@ -1353,6 +1353,30 @@ O corpo é encaminhado a `ProcessMercadoPagoWebhookCommand` → `PaymentWebhookS
 primeiro a cobrança da assinatura: localiza a carga por `GatewayPaymentId` e, quando o pagamento
 ainda não está vinculado, pelo `external_reference` (o id da cobrança), reconciliando via
 `SubscriptionPaymentReconciler`. Sem carga correspondente, segue o caminho de pagamento de pedido.
+
+**Orders × Payments:** a assinatura da loja é criada e consultada pela **Orders API**
+(`POST/GET /v1/orders`), cujos ids são alfanuméricos (`ORD…`); pagamentos de pedido continuam na API
+legada (`GET /v1/payments/{id}`), com ids numéricos. O roteamento é DB-first — `GatewayPaymentId`
+da carga, depois `Payments.GatewayTransactionId` — e só cai no formato do id (só dígitos = legado)
+quando nenhum dos dois encontra um dono. Assim, um id que não pertence a pedido nenhum mas é
+alfanumérico é lido como order.
+
+A falha de leitura é classificada por caminho, para que a entrega não vire reentrega infinita:
+
+- **Order** (`GET /v1/orders/{id}`): `404` é registrado em `PaymentWebhookEvents` + auditoria
+  (`MercadoPagoWebhookPaymentNotFound`) e respondido com **200**; `401/403/5xx` propagam. O evento
+  também cobre a order existente e legível que não casa com pedido nem cobrança de assinatura.
+  Exceção: quando a order já está vinculada a uma cobrança (`GatewayPaymentId = ORD…`), o `404`
+  **propaga** (500, reentrega) para não descartar a confirmação de um pagamento real que o gateway
+  ainda não replica — só o caminho sem vínculo encerra o `404` como terminal.
+- **Payment legado** (`GET /v1/payments/{id}`): a aplicação do Mercado Pago do urbeat é registrada
+  para a Orders API, então o endpoint legado recusa os ids numéricos com `401/403`
+  (`Unauthorized use of live credentials`) de forma determinística. Esses dois status são
+  tratados como terminais: o evento é gravado com a chave `{id}:unreadable` e a auditoria
+  `MercadoPagoWebhookPaymentUnreadable`, e a entrega responde **200** (idempotente em replay).
+  `404`, `5xx` e falha de rede continuam propagando, porque são transitórios.
+  Cobranças legadas pendentes nesse estado não têm reconciliação posterior: confira o PIX/payment
+  no painel do Mercado Pago antes de orientar o lojista a pagar de novo.
 Eventos de assinatura são deduplicados por `mp-sub:{paymentId}:{status}:{statusDetail}`; uma
 divergência de valor usa a chave própria `mp-sub:{paymentId}:{status}:{statusDetail}:amount_mismatch`,
 de modo que ela nunca consome o evento de status legítimo do mesmo pagamento.
@@ -2582,7 +2606,7 @@ Cria o pagamento da cobrança no Mercado Pago (PIX ou cartão) e reconcilia a ca
 | `cardToken` | obrigatório no cartão: token gerado pelo Brick no navegador |
 | `paymentMethodId` / `paymentTypeId` | bandeira/tipo devolvidos pelo Brick (ex.: `visa`/`credit_card`) |
 | `installments` | 1–12; validado pelo servidor |
-| `issuerId` | emissor devolvido pelo Brick, quando houver |
+| `issuerId` | aceito por compatibilidade com o contrato do Brick, mas **não é encaminhado**: a Orders API não aceita `issuer_id` dentro de `payment_method` |
 
 **Response 200:** `CreateSubscriptionChargePaymentResponseDto`
 ```json
@@ -2599,23 +2623,28 @@ Cria o pagamento da cobrança no Mercado Pago (PIX ou cartão) e reconcilia a ca
     "billingPeriodEndUtc": "2026-06-27T00:00:00Z",
     "dueDateLabel": "27/06/2026",
     "isPayable": false,
-    "gatewayPaymentId": "1234567890",
+    "gatewayPaymentId": "ORDTST01ABC123",
     "gatewayPaymentMethodId": "pix",
     "gatewayPaymentTypeId": "bank_transfer",
     "gatewayStatus": "pending",
     "gatewayStatusDetail": "pending_waiting_transfer",
     "qrCode": "00020126580014BR.GOV.BCB.PIX...",
     "qrCodeBase64": "iVBORw0KGgo...",
-    "ticketUrl": "https://www.mercadopago.com.br/payments/1234567890/ticket",
+    "ticketUrl": "https://www.mercadopago.com.br/payments/ORDTST01ABC123/ticket",
     "paymentExpiresAtUtc": "2026-06-28T00:00:00Z",
     "paidAtUtc": null
   },
-  "paymentId": "1234567890",
+  "paymentId": "ORDTST01ABC123",
   "status": "pending",
   "statusDetail": "pending_waiting_transfer",
   "isSimulated": false
 }
 ```
+
+> `paymentId` é o id da **order** (`ORD…`) — é ele que o webhook reenvia em `data.id` e que o
+> polling compara com `gatewayPaymentId`. O status é normalizado para o vocabulário da assinatura
+> (`approved`/`pending`/`rejected`/`cancelled`/`refunded`/`charged_back`): a Orders API responde
+> `processed`/`accredited` para pago e `action_required` para PIX aguardando transferência.
 
 **Recusa do gateway:** um pagamento recusado (cartão negado, PIX que o Mercado Pago não aceitou
 criar por regra de negócio) **não é erro HTTP**: a resposta é `200` com a cobrança em
