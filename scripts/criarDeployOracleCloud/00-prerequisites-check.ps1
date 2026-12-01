@@ -133,7 +133,9 @@ $script:vaultEndpoint = $env:OCI_VAULT_MANAGEMENT_ENDPOINT
 $null = Test-Requirement "OCI Vault 'urbeat'/'Urbeat'/'UrBeat' exists" {
     if ([string]::IsNullOrWhiteSpace($compartmentId)) { return $false }
     try {
-        $vaults = oci kms management vault list --compartment-id $compartmentId --all 2>&1 | ConvertFrom-Json
+        # Só o stdout é JSON: o oci.exe grava avisos no stderr (exit 0) e o pipe com 2>&1 quebraria o parse.
+        $vaultRaw = @(oci kms management vault list --compartment-id $compartmentId --all 2>&1 | Where-Object { $_ -is [string] })
+        $vaults = ($vaultRaw -join "`n") | ConvertFrom-Json
         $vault = @($vaults.data | Where-Object { $_.'display-name' -ieq 'urbeat' })
         if ($vault.Count -gt 0 -and [string]::IsNullOrWhiteSpace($script:vaultEndpoint)) {
             $script:vaultEndpoint = $vault[0].'management-endpoint'
@@ -148,7 +150,8 @@ $null = Test-Requirement "OCI Vault 'urbeat'/'Urbeat'/'UrBeat' exists" {
 $null = Test-Requirement "OCI Vault has encryption key" {
     if ([string]::IsNullOrWhiteSpace($compartmentId) -or [string]::IsNullOrWhiteSpace($script:vaultEndpoint)) { return $false }
     try {
-        $keys = oci kms management key list --compartment-id $compartmentId --endpoint $script:vaultEndpoint --all 2>&1 | ConvertFrom-Json
+        $keyRaw = @(oci kms management key list --compartment-id $compartmentId --endpoint $script:vaultEndpoint --all 2>&1 | Where-Object { $_ -is [string] })
+        $keys = ($keyRaw -join "`n") | ConvertFrom-Json
         @($keys.data | Where-Object { $_.'lifecycle-state' -eq 'ENABLED' }).Count -gt 0
     } catch {
         Write-Host " ⚠️ SKIP (key check skipped)" -ForegroundColor Yellow -NoNewline

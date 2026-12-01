@@ -75,8 +75,14 @@ function Get-VaultSecretByOcid {
     param([string]$SecretOcid)
 
     try {
+        # `2>&1` junta o stderr do oci.exe à saída padrão. O CLI grava avisos no stderr em toda
+        # chamada que lê ~/.oci/config (ex.: falha do autoload de Microsoft.PowerShell.Security no
+        # checador de permissões do Windows) mesmo com exit 0, o que quebra o ConvertFrom-Json e
+        # faria todo segredo "não resolvido". Só as linhas de stdout compõem o JSON.
         $result = oci secrets secret-bundle get --secret-id $SecretOcid 2>&1
-        $content = ($result -join "`n" | ConvertFrom-Json).data.'secret-bundle-content'.content
+        $json = (@($result | Where-Object { $_ -is [string] }) -join "`n")
+        if ([string]::IsNullOrWhiteSpace($json)) { return $null }
+        $content = ($json | ConvertFrom-Json).data.'secret-bundle-content'.content
         if ([string]::IsNullOrEmpty($content) -or $content -eq "null") { return $null }
         return [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($content))
     } catch {

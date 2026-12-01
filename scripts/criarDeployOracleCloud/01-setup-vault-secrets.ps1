@@ -61,7 +61,8 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-$vaultData = @((($vaultList | ConvertFrom-Json).data) | Where-Object { $_.'display-name' -ieq $VaultName })
+# Só o stdout é JSON: o oci.exe grava avisos no stderr (exit 0) e o `2>&1` acima quebraria o parse.
+$vaultData = @(((($vaultList | Where-Object { $_ -is [string] }) -join "`n" | ConvertFrom-Json).data) | Where-Object { $_.'display-name' -ieq $VaultName })
 if ($vaultData.Count -eq 0) {
     Write-Host "❌ Vault '$VaultName' (case-insensitive) not found. Please verify OCI_COMPARTMENT_OCID and the Vault display name." -ForegroundColor Red
     exit 1
@@ -84,8 +85,9 @@ $keyList = oci kms management key list `
     --endpoint $VAULT_ENDPOINT `
     --all 2>&1
 
-# OCI CLI outputs JSON line-by-line in PowerShell, so we must join it first
-$jsonString = $keyList -join "`n"
+# OCI CLI outputs JSON line-by-line in PowerShell, so we must join it first. Apenas as linhas de
+# stdout compõem o JSON; o stderr do `2>&1` (avisos do oci.exe com exit 0) fica de fora.
+$jsonString = (@($keyList | Where-Object { $_ -is [string] }) -join "`n")
 $keyData = ($jsonString | ConvertFrom-Json).data | Where-Object { $_.'lifecycle-state' -eq 'ENABLED' }
 
 if (-not $keyData -or $keyData.Count -eq 0) {
