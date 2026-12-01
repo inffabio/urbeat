@@ -51,9 +51,13 @@ public sealed class CachedPlanService : IPlanService
     public async Task<PlanResponseDto?> UpdateAsync(
         Guid planId,
         UpdatePlanRequestDto request,
+        Guid? changedByUserId = null,
+        string? ipAddress = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await _inner.UpdateAsync(planId, request, cancellationToken).ConfigureAwait(false);
+        var result = await _inner
+            .UpdateAsync(planId, request, changedByUserId, ipAddress, cancellationToken)
+            .ConfigureAwait(false);
         _publicOfferCache.Invalidate();
         return result;
     }

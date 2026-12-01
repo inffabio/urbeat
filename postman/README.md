@@ -378,6 +378,13 @@ pedido, que fica em `09`):
 Passos 1 e 4 são `destructive` e cobram de verdade fora de
 `MercadoPago:AllowSimulation=true`; nunca execute na OCI.
 
+`PUT /api/admin/plans/{planId}` (feature `12`, também `destructive`) não é só
+edição de cadastro: aplica o novo nome/preço mensal/desconto anual aos contratos
+vigentes do plano e reajusta as cobranças abertas ainda sem objeto no gateway,
+mantendo o mesmo `chargeId`. No fluxo acima, editar o plano muda o valor de uma
+cobrança `AwaitingGateway`; a operação grava `AuditLog` com
+`event = PlanPriceUpdated`. Use um plano de teste local.
+
 ## 10. Uploads e fixtures
 
 | Requisição | Campo | Query | Fixture |

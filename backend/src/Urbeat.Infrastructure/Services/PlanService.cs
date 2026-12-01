@@ -1,9 +1,12 @@
-﻿using Urbeat.Application.DTOs;
+﻿using System.Globalization;
+using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Plans;
 using Urbeat.Domain.Entities;
 using Urbeat.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
 
 namespace Urbeat.Infrastructure.Services;
@@ -12,18 +15,27 @@ public sealed class PlanService : IPlanService
 {
     public const string DefaultGatewayProvider = "Asaas";
 
+    /// <summary>Evento de auditoria gravado em toda edição de plano.</summary>
+    public const string PlanPriceUpdatedAuditEvent = "PlanPriceUpdated";
+
+    /// <summary>Motivo gravado em <see cref="SellerSubscriptionChange"/> ao reprecificar.</summary>
+    public const string SubscriptionRepricingChangeReason = "PlanPriceUpdate";
+
     private const int DefaultPageSize = 20;
     private const int MaxPageSize = 100;
 
     private readonly ApplicationDbContext _dbContext;
     private readonly IEfUnitOfWork _efUnitOfWork;
+    private readonly ILogger<PlanService> _logger;
 
     public PlanService(
         ApplicationDbContext dbContext,
-        IEfUnitOfWork efUnitOfWork)
+        IEfUnitOfWork efUnitOfWork,
+        ILogger<PlanService>? logger = null)
     {
         _dbContext = dbContext;
         _efUnitOfWork = efUnitOfWork;
+        _logger = logger ?? NullLogger<PlanService>.Instance;
     }
 
     public async Task<PagedPlanResponseDto> ListPagedAsync(
@@ -130,7 +142,77 @@ public sealed class PlanService : IPlanService
         return Map(plan);
     }
 
-    public async Task<PlanResponseDto?> UpdateAsync(Guid planId, UpdatePlanRequestDto request, CancellationToken cancellationToken = default)
+    public async Task<PlanResponseDto?> UpdateAsync(
+        Guid planId,
+        UpdatePlanRequestDto request,
+        Guid? changedByUserId = null,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            await using var transaction = _dbContext.Database.IsRelational()
+                ? await _dbContext.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
+            if (transaction is not null)
+            {
+                // Serializa edições concorrentes do mesmo plano durante o read-modify-write das
+                // assinaturas e cobranças; o lock cai no commit/rollback. A contratação
+                // (`SellerSubscriptionStatusService.ContractAsync`) toma apenas
+                // `seller-subscription:{storeId}` e não espera por este lock: um contrato criado
+                // durante a edição pode nascer com o preço anterior e é corrigido pela próxima
+                // edição. Cobranças já enviadas ao gateway nunca são reprecificadas.
+                await AcquireLockAsync($"plan-pricing:{planId}", cancellationToken);
+            }
+
+            try
+            {
+                var plan = await ApplyUpdateAsync(planId, request, changedByUserId, ipAddress, cancellationToken);
+
+                if (plan is null)
+                {
+                    return null;
+                }
+
+                await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+
+                return Map(plan);
+            }
+            catch (DbUpdateConcurrencyException) when (attempt == 0)
+            {
+                // O webhook ou o reconciler moveu uma cobrança do plano para `Pending` entre a
+                // leitura e a gravação. A gravação perdeu a corrida: descarta o que está em
+                // memória e relê o estado real antes de uma única nova tentativa. Uma segunda
+                // falha é conflito persistente e sobe para o chamador.
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                }
+
+                _dbContext.ChangeTracker.Clear();
+                _logger.LogInformation(
+                    "Plan {PlanId} update lost a concurrency race; retrying once.",
+                    planId);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Aplica a edição, reprecifica os contratos vigentes do plano e grava a auditoria. Roda
+    /// dentro da transação e do lock de <see cref="UpdateAsync"/>.
+    /// </summary>
+    private async Task<Plan?> ApplyUpdateAsync(
+        Guid planId,
+        UpdatePlanRequestDto request,
+        Guid? changedByUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken)
     {
         var plan = await _dbContext.Plans
             .SingleOrDefaultAsync(x => x.Id == planId, cancellationToken);
@@ -149,6 +231,9 @@ public sealed class PlanService : IPlanService
         {
             return null;
         }
+
+        var previousMonthlyAmount = plan.Amount;
+        var previousAnnualAmount = plan.AnnualAmount;
 
         plan.Name = normalizedName;
         plan.Amount = request.EffectiveMonthlyAmount ?? plan.Amount;
@@ -170,11 +255,205 @@ public sealed class PlanService : IPlanService
             plan.MonthlyEnabled = true;
         }
 
-        plan.MarkAsUpdated();
+        var summary = await RepriceSubscriptionsAsync(plan, changedByUserId, cancellationToken);
 
-        await _efUnitOfWork.SaveChangesAsync(cancellationToken);
-        return Map(plan);
+        _dbContext.AuditLogs.Add(new AuditLog
+        {
+            UserId = changedByUserId,
+            ActorUserId = changedByUserId,
+            Event = PlanPriceUpdatedAuditEvent,
+            Entity = nameof(Plan),
+            EntityId = plan.Id,
+            IpAddress = ipAddress,
+            Description = BuildRepricingDescription(
+                plan,
+                previousMonthlyAmount,
+                previousAnnualAmount,
+                summary)
+        });
+
+        plan.MarkAsUpdated();
+        return plan;
     }
+
+    /// <summary>
+    /// O preço do plano é a autoridade: todo contrato vigente do plano passa a valer o preço
+    /// atual, para cima ou para baixo. Só são tocadas cobranças que ainda não têm nenhum objeto
+    /// no gateway — reprecificar uma cobrança já enviada quebraria a confirmação do pagamento
+    /// (o valor devolvido pelo gateway não bateria com o cobrado). Histórico, cobranças pagas,
+    /// pendentes e encerradas e assinaturas sem vínculo ou já encerradas ficam intactos.
+    /// </summary>
+    private async Task<PlanRepricingSummary> RepriceSubscriptionsAsync(
+        Plan plan,
+        Guid? changedByUserId,
+        CancellationToken cancellationToken)
+    {
+        var subscriptions = await _dbContext.SellerSubscriptions
+            .Where(x => x.PlanId == plan.Id && x.EndDateUtc == null)
+            .ToListAsync(cancellationToken);
+
+        var repricedSubscriptionIds = new List<Guid>();
+        var repricedSubscriptions = 0;
+        var ignoredSubscriptions = 0;
+
+        foreach (var subscription in subscriptions)
+        {
+            if (!plan.Supports(subscription.BillingPeriod))
+            {
+                // Desabilitar uma periodicidade não pode derrubar a edição nem converter o
+                // contrato em silêncio; o administrador precisa tratar esse contrato à parte.
+                ignoredSubscriptions++;
+                _logger.LogWarning(
+                    "Plan {PlanId} no longer supports {BillingPeriod}; subscription {SubscriptionId} keeps its previous amount {Amount}.",
+                    plan.Id,
+                    subscription.BillingPeriod,
+                    subscription.Id,
+                    subscription.PlanAmount);
+                continue;
+            }
+
+            repricedSubscriptionIds.Add(subscription.Id);
+
+            var newAmount = plan.GetAmountFor(subscription.BillingPeriod);
+            var previousPlanName = subscription.PlanName;
+            var previousAmount = subscription.PlanAmount;
+            var amountChanged = previousAmount != newAmount;
+            var nameChanged = previousPlanName != plan.Name;
+
+            if (amountChanged)
+            {
+                subscription.PlanAmount = newAmount;
+            }
+
+            if (nameChanged)
+            {
+                subscription.PlanName = plan.Name;
+            }
+
+            if (amountChanged || nameChanged)
+            {
+                subscription.MarkAsUpdated();
+            }
+
+            if (!amountChanged)
+            {
+                continue;
+            }
+
+            repricedSubscriptions++;
+
+            if (changedByUserId is not null)
+            {
+                _dbContext.SellerSubscriptionChanges.Add(new SellerSubscriptionChange
+                {
+                    SubscriptionId = subscription.Id,
+                    SellerUserId = subscription.SellerUserId,
+                    PreviousPlanId = plan.Id,
+                    PreviousPlanName = previousPlanName,
+                    PreviousPlanAmount = previousAmount,
+                    PreviousBillingPeriod = subscription.BillingPeriod,
+                    PreviousPlanLevel = subscription.PlanLevelSnapshot,
+                    NewPlanId = plan.Id,
+                    NewPlanName = plan.Name,
+                    NewPlanAmount = newAmount,
+                    NewBillingPeriod = subscription.BillingPeriod,
+                    NewPlanLevel = subscription.PlanLevelSnapshot,
+                    ChangedAtUtc = DateTime.UtcNow,
+                    ChangedByUserId = changedByUserId.Value,
+                    Reason = SubscriptionRepricingChangeReason
+                });
+            }
+        }
+
+        if (repricedSubscriptionIds.Count == 0)
+        {
+            return new PlanRepricingSummary(repricedSubscriptions, ignoredSubscriptions, 0, 0);
+        }
+
+        var charges = await _dbContext.SellerSubscriptionCharges
+            .Where(x => x.SubscriptionId.HasValue
+                        && repricedSubscriptionIds.Contains(x.SubscriptionId.Value)
+                        && x.Status == SellerSubscriptionChargeStatus.AwaitingGateway
+                        && x.GatewayPaymentId == null)
+            .ToListAsync(cancellationToken);
+
+        var updatedCharges = 0;
+        var ignoredCharges = 0;
+
+        foreach (var charge in charges)
+        {
+            if (!plan.Supports(charge.BillingPeriod))
+            {
+                ignoredCharges++;
+                _logger.LogWarning(
+                    "Plan {PlanId} no longer supports {BillingPeriod}; charge {ChargeId} keeps its previous amount {Amount}.",
+                    plan.Id,
+                    charge.BillingPeriod,
+                    charge.Id,
+                    charge.Amount);
+                continue;
+            }
+
+            var newAmount = plan.GetAmountFor(charge.BillingPeriod);
+            var changed = false;
+
+            if (charge.Amount != newAmount)
+            {
+                charge.Amount = newAmount;
+                changed = true;
+            }
+
+            if (charge.PlanNameSnapshot != plan.Name)
+            {
+                charge.PlanNameSnapshot = plan.Name;
+                changed = true;
+            }
+
+            if (!changed)
+            {
+                continue;
+            }
+
+            charge.MarkAsUpdated();
+            updatedCharges++;
+        }
+
+        return new PlanRepricingSummary(
+            repricedSubscriptions,
+            ignoredSubscriptions,
+            updatedCharges,
+            ignoredCharges);
+    }
+
+    private static string BuildRepricingDescription(
+        Plan plan,
+        decimal previousMonthlyAmount,
+        decimal previousAnnualAmount,
+        PlanRepricingSummary summary)
+    {
+        var culture = CultureInfo.GetCultureInfo("pt-BR");
+
+        return string.Format(
+            culture,
+            "Plano \"{0}\": mensal {1:0.00} -> {2:0.00}, anual {3:0.00} -> {4:0.00}. " +
+            "Assinaturas reprecificadas: {5}; cobranças em aberto atualizadas: {6}. " +
+            "Ignoradas por periodicidade desabilitada: {7} assinatura(s), {8} cobrança(s).",
+            plan.Name,
+            previousMonthlyAmount,
+            plan.MonthlyAmount,
+            previousAnnualAmount,
+            plan.AnnualAmount,
+            summary.RepricedSubscriptions,
+            summary.UpdatedCharges,
+            summary.IgnoredSubscriptions,
+            summary.IgnoredCharges);
+    }
+
+    private readonly record struct PlanRepricingSummary(
+        int RepricedSubscriptions,
+        int IgnoredSubscriptions,
+        int UpdatedCharges,
+        int IgnoredCharges);
 
     public async Task<PlanResponseDto?> UpdateStatusAsync(Guid planId, bool isActive, CancellationToken cancellationToken = default)
     {

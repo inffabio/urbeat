@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Security;
@@ -84,13 +85,23 @@ public sealed class AdminPlansController : ControllerBase
         [FromBody] UpdatePlanRequestDto request,
         CancellationToken cancellationToken)
     {
+        if (!TryGetActorId(out var actorId))
+        {
+            return Forbid();
+        }
+
         var validation = await _updatePlanValidator.ValidateAsync(request, cancellationToken);
         if (!validation.IsValid)
         {
             return ValidationProblemFrom(validation);
         }
 
-        var plan = await _planService.UpdateAsync(planId, request, cancellationToken);
+        var plan = await _planService.UpdateAsync(
+            planId,
+            request,
+            changedByUserId: actorId,
+            ipAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken: cancellationToken);
         if (plan is null)
         {
             var exists = (await _planService.ListAllAsync(cancellationToken)).Any(x => x.Id == planId);
@@ -153,5 +164,11 @@ public sealed class AdminPlansController : ControllerBase
                 elementSelector: group => group.Select(x => x.ErrorMessage).ToArray());
 
         return base.ValidationProblem(new ValidationProblemDetails(errors));
+    }
+
+    private bool TryGetActorId(out Guid actorId)
+    {
+        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        return Guid.TryParse(claim, out actorId) && actorId != Guid.Empty;
     }
 }

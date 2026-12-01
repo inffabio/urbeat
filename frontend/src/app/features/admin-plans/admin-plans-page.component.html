@@ -4,7 +4,8 @@
       <h1 id="admin-plans-title">Planos de assinatura</h1>
       <p class="plans-subtitle">
         Configure preço, período grátis, cobrança mensal ou anual e o nível usado para upgrades.
-        Alterações não recalculam assinaturas já contratadas.
+        Salvar um plano reprecifica as assinaturas vigentes e as cobranças ainda não enviadas ao
+        gateway.
       </p>
     </div>
     <div class="plans-header-actions">
@@ -161,6 +162,12 @@
         </div>
 
         <div class="form-actions">
+          @if (editingId()) {
+            <p class="form-note">
+              Salvar reprecifica as assinaturas vigentes deste plano e as cobranças ainda não
+              enviadas ao gateway. Cobranças pagas ou já em processamento mantêm o valor cobrado.
+            </p>
+          }
           <button type="button" class="btn-secondary" (click)="cancelForm()" [disabled]="saving()">
             Cancelar
           </button>

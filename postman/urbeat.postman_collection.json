@@ -8122,7 +8122,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.Update\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variáveis {{planId}} preenchidas.\nEfeitos: altera plano comercial da plataforma.\nCaptura: nenhuma\nManual: sim",
+                "description": "Feature: 12 · Administração / Painel e planos\nController: AdminPlans.Update\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; variável {{planId}} preenchida.\nEfeitos: altera o plano e reajusta todos os contratos vigentes do plano e as cobranças abertas ainda sem objeto no gateway (AwaitingGateway sem GatewayPaymentId, mantendo o mesmo chargeId); grava AuditLog com event PlanPriceUpdated. Cobranças com GatewayPaymentId, históricos de cobrança e contratos encerrados ou de periodicidade desabilitada não são tocados.\nCaptura: nenhuma\nManual: sim",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"name\": \"Plano Teste urbeat\",\n  \"amount\": 99.9,\n  \"description\": \"Plano atualizado em ambiente local.\",\n  \"level\": 1,\n  \"annualDiscountPercent\": 0,\n  \"annualEnabled\": false,\n  \"monthlyEnabled\": true,\n  \"benefits\": [],\n  \"trialDays\": 7,\n  \"monthlyAmount\": 99.9\n}",

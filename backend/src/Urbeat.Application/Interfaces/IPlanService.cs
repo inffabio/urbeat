@@ -16,7 +16,18 @@ public interface IPlanService
 
     Task<PlanResponseDto?> CreateAsync(CreatePlanRequestDto request, CancellationToken cancellationToken = default);
 
-    Task<PlanResponseDto?> UpdateAsync(Guid planId, UpdatePlanRequestDto request, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Edita o plano e reprecifica os contratos vigentes que o usam: assinaturas sem data de
+    /// encerramento e cobranças ainda sem pagamento no gateway passam a valer o preço atual do
+    /// plano. <paramref name="changedByUserId"/> identifica o administrador responsável pela
+    /// auditoria; <paramref name="ipAddress"/> é a origem da requisição.
+    /// </summary>
+    Task<PlanResponseDto?> UpdateAsync(
+        Guid planId,
+        UpdatePlanRequestDto request,
+        Guid? changedByUserId = null,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default);
 
     Task<PlanResponseDto?> UpdateStatusAsync(Guid planId, bool isActive, CancellationToken cancellationToken = default);
 

@@ -1542,6 +1542,31 @@ valor atual (`monthlyAmount`, `trialDays`, `benefits`, `monthlyEnabled`, `annual
 `annualDiscountPercent`, `level`); lista `benefits` vazia remove os benefícios.
 **Response 200:** `PlanResponseDto`
 
+**Reprecificação dos contratos.** O preço do plano é a autoridade: a mesma requisição aplica o
+novo `monthlyAmount`, `annualDiscountPercent` e `name` a todos os contratos vigentes do plano
+(`SellerSubscription.EndDateUtc == null`), para cima ou para baixo. O contrato passa a valer o
+valor calculado pelo servidor para a periodicidade dele — mensal ou o total anual recalculado
+(`monthlyAmount × 12 × (100 − annualDiscountPercent) / 100`) — e as cobranças abertas do ciclo
+(`SellerSubscriptionCharge.Status == AwaitingGateway` e `GatewayPaymentId == null`) também são
+reajustadas, mantendo o mesmo `chargeId`. Cada contrato reajustado gera um registro em
+`SellerSubscriptionChanges` com `reason = "PlanPriceUpdate"` quando há ator autenticado.
+
+Não são tocados:
+
+- cobranças com objeto no gateway (`GatewayPaymentId` preenchido, em qualquer status) ou já
+  encerradas (`Pending` com pagamento, `Paid`, `Failed`, `Cancelled`) — reajustá-las faria a
+  confirmação do webhook divergir do valor cobrado;
+- o histórico `SellerSubscriptionChargeHistories`;
+- contratos encerrados (`EndDateUtc` preenchido) e assinaturas sem vínculo com o plano;
+- contratos de uma periodicidade que a edição desabilitou: eles mantêm o valor anterior e são
+  contabilizados como ignorados na descrição da auditoria (a edição não falha por isso).
+
+Toda edição grava `AuditLog` com `event = "PlanPriceUpdated"`, `entity = "Plan"` e uma descrição
+pt-BR com os valores mensal/anual anterior e novo e as contagens de contratos e cobranças
+reajustados e ignorados. Duas edições concorrentes do mesmo plano são serializadas por advisory
+lock (`plan-pricing:{planId}`); se um webhook mudar uma cobrança entre a leitura e a gravação, a
+transação é refeita uma única vez com o estado relido.
+
 ### PATCH `/api/admin/plans/{planId}/status`
 Ativa/desativa plano.
 

@@ -5,7 +5,11 @@ using System.Text.Json;
 using Urbeat.Domain.Entities;
 using FluentAssertions;
 using Urbeat.Application.DTOs;
+using Urbeat.Infrastructure.Persistence;
+using Urbeat.Infrastructure.Services;
 using Urbeat.IntegrationTests.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Urbeat.IntegrationTests.Api;
 
@@ -223,6 +227,157 @@ public sealed class PlanManagementFlowTests : IClassFixture<TestWebApplicationFa
         });
 
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+    }
+
+    [Fact]
+    public async Task EditingPlanPrice_ShouldRepriceTheSellerContractAndOpenCharge_UpAndDown()
+    {
+        var adminClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        var adminToken = await LoginAdminAsync(adminClient);
+        adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var planResponse = await adminClient.PostAsJsonAsync("/api/admin/plans", new CreatePlanRequestDto
+        {
+            Name = $"Reprecifica {suffix}",
+            MonthlyAmount = 59.90m,
+            Description = "Plano reprecificado",
+            IsActive = true,
+            Level = 4,
+            TrialDays = 7
+        });
+        planResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+        var plan = await planResponse.Content.ReadFromJsonAsync<PlanResponseDto>();
+        plan.Should().NotBeNull();
+
+        var sellerClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        var email = $"plan.repricing.seller.{suffix}@urbeat.local";
+        const string password = "SenhaForte123";
+
+        var registerResponse = await sellerClient.PostAsJsonAsync("/api/auth/register/seller", new RegisterUserRequestDto
+        {
+            PlanId = plan!.Id,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            FullName = "Plan Repricing Seller",
+            Email = email,
+            Password = password,
+            PhoneNumber = "11987775555"
+        });
+        registerResponse.StatusCode.Should().Be(
+            HttpStatusCode.Created,
+            await registerResponse.Content.ReadAsStringAsync());
+        await _factory.ConfirmEmailAsync(email);
+
+        var loginResponse = await sellerClient.PostAsJsonAsync("/api/auth/login/seller", new LoginRequestDto
+        {
+            Email = email,
+            Password = password
+        });
+        loginResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var token = await loginResponse.Content.ReadFromJsonAsync<AuthTokenResponseDto>();
+        token.Should().NotBeNull();
+        sellerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token!.AccessToken);
+
+        var storeResponse = await sellerClient.PostAsJsonAsync("/api/stores", new CreateStoreRequestDto
+        {
+            Name = "Loja Reprecifica",
+            Slug = $"loja-reprecifica-{suffix}",
+            PhoneNumber = "11987775555",
+            CuisineType = "Pizza",
+            MaxDeliveryRadiusKm = 5
+        });
+        storeResponse.StatusCode.Should().Be(
+            HttpStatusCode.Created,
+            await storeResponse.Content.ReadAsStringAsync());
+        var store = await storeResponse.Content.ReadFromJsonAsync<StoreResponseDto>();
+        store.Should().NotBeNull();
+
+        // A loja nasce com a assinatura do plano escolhido no cadastro e uma cobrança em aberto.
+        var myBefore = await sellerClient.GetFromJsonAsync<SellerSubscriptionMyResponseDto>("/api/subscriptions/my");
+        myBefore.Should().NotBeNull();
+        myBefore!.PlanAmount.Should().Be(59.90m);
+        myBefore.NextChargeAmount.Should().Be(59.90m);
+        myBefore.CurrentCharge.Should().NotBeNull();
+        myBefore.CurrentCharge!.Amount.Should().Be(59.90m);
+        myBefore.CurrentCharge.IsPayable.Should().BeTrue();
+        var chargeId = myBefore.CurrentCharge.ChargeId;
+
+        var increaseResponse = await adminClient.PutAsJsonAsync($"/api/admin/plans/{plan.Id}", new UpdatePlanRequestDto
+        {
+            Name = plan.Name,
+            MonthlyAmount = 79.90m,
+            Description = "Plano reprecificado",
+            Level = 4
+        });
+        increaseResponse.StatusCode.Should().Be(
+            HttpStatusCode.OK,
+            await increaseResponse.Content.ReadAsStringAsync());
+        (await increaseResponse.Content.ReadFromJsonAsync<PlanResponseDto>())!.Amount.Should().Be(79.90m);
+
+        var myAfterIncrease = await sellerClient.GetFromJsonAsync<SellerSubscriptionMyResponseDto>("/api/subscriptions/my");
+        myAfterIncrease.Should().NotBeNull();
+        myAfterIncrease!.PlanAmount.Should().Be(79.90m);
+        myAfterIncrease.NextChargeAmount.Should().Be(79.90m);
+        myAfterIncrease.CurrentCharge.Should().NotBeNull();
+        myAfterIncrease.CurrentCharge!.ChargeId.Should().Be(chargeId);
+        myAfterIncrease.CurrentCharge.Amount.Should().Be(79.90m);
+        myAfterIncrease.CurrentCharge.IsPayable.Should().BeTrue();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+            var subscription = await db.SellerSubscriptions.SingleAsync(x => x.StoreId == store!.Id);
+            subscription.PlanAmount.Should().Be(79.90m);
+
+            var openCharges = await db.SellerSubscriptionCharges
+                .Where(x => x.SubscriptionId == subscription.Id)
+                .ToListAsync();
+            openCharges.Should().NotBeEmpty();
+            openCharges.Should().OnlyContain(x => x.Amount == 79.90m);
+
+            var audit = await db.AuditLogs.SingleAsync(x =>
+                x.Event == PlanService.PlanPriceUpdatedAuditEvent && x.EntityId == plan.Id);
+            audit.Entity.Should().Be(nameof(Plan));
+            audit.UserId.Should().NotBeNull();
+            audit.Description.Should().Contain("59,90").And.Contain("79,90");
+
+            var change = await db.SellerSubscriptionChanges.SingleAsync(x =>
+                x.SubscriptionId == subscription.Id && x.Reason == PlanService.SubscriptionRepricingChangeReason);
+            change.PreviousPlanAmount.Should().Be(59.90m);
+            change.NewPlanAmount.Should().Be(79.90m);
+            change.ChangedByUserId.Should().Be(audit.UserId!.Value);
+        }
+
+        var decreaseResponse = await adminClient.PutAsJsonAsync($"/api/admin/plans/{plan.Id}", new UpdatePlanRequestDto
+        {
+            Name = plan.Name,
+            MonthlyAmount = 39.90m,
+            Description = "Plano reprecificado",
+            Level = 4
+        });
+        decreaseResponse.StatusCode.Should().Be(
+            HttpStatusCode.OK,
+            await decreaseResponse.Content.ReadAsStringAsync());
+
+        var myAfterDecrease = await sellerClient.GetFromJsonAsync<SellerSubscriptionMyResponseDto>("/api/subscriptions/my");
+        myAfterDecrease.Should().NotBeNull();
+        myAfterDecrease!.PlanAmount.Should().Be(39.90m);
+        myAfterDecrease.NextChargeAmount.Should().Be(39.90m);
+        myAfterDecrease.CurrentCharge!.Amount.Should().Be(39.90m);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var subscription = await db.SellerSubscriptions.SingleAsync(x => x.StoreId == store!.Id);
+            subscription.PlanAmount.Should().Be(39.90m);
+
+            var changes = await db.SellerSubscriptionChanges
+                .Where(x => x.SubscriptionId == subscription.Id)
+                .ToListAsync();
+            changes.Should().HaveCount(2);
+            changes.Should().Contain(x => x.PreviousPlanAmount == 79.90m && x.NewPlanAmount == 39.90m);
+        }
     }
 
     private static async Task<string> LoginAdminAsync(HttpClient client)
