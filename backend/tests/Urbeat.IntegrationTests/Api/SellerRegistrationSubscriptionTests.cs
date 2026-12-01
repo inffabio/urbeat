@@ -159,7 +159,9 @@ public sealed class SellerRegistrationSubscriptionTests : IClassFixture<TestWebA
         my!.HasPendingGatewayCharge.Should().BeTrue();
         my.BillingPeriod.Should().Be(SubscriptionBillingPeriod.Monthly);
         my.PlanLevel.Should().NotBeNull();
-        my.PendingChargeStatus.Should().Be("Boleto aguardando integração");
+        my.CurrentCharge.Should().NotBeNull();
+        my.CurrentCharge!.IsPayable.Should().BeTrue();
+        my.CurrentCharge.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
     }
 
     [Fact]

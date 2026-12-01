@@ -12,15 +12,18 @@ public sealed class SubscriptionsController : ControllerBase
 {
     private readonly IPlanService _planService;
     private readonly ISellerSubscriptionStatusService _sellerSubscriptionStatusService;
+    private readonly ISellerSubscriptionPaymentService _sellerSubscriptionPaymentService;
     private readonly IStoreRequestContext _storeContext;
 
     public SubscriptionsController(
         IPlanService planService,
         ISellerSubscriptionStatusService sellerSubscriptionStatusService,
+        ISellerSubscriptionPaymentService sellerSubscriptionPaymentService,
         IStoreRequestContext storeContext)
     {
         _planService = planService;
         _sellerSubscriptionStatusService = sellerSubscriptionStatusService;
+        _sellerSubscriptionPaymentService = sellerSubscriptionPaymentService;
         _storeContext = storeContext;
     }
 
@@ -125,5 +128,115 @@ public sealed class SubscriptionsController : ControllerBase
 
         var response = await _sellerSubscriptionStatusService.ListMyChargeHistoryAsync(sellerUserId.Value, cancellationToken);
         return Ok(response);
+    }
+
+    /// <summary>
+    /// Dados públicos (chave pública, valor, pagador) para montar o Payment Brick
+    /// do cartão. Pagar a mensalidade não é delegável ao administrador.
+    /// </summary>
+    [HttpGet("payment-brick")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<SubscriptionPaymentBrickConfigurationDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetPaymentBrickConfiguration(
+        [FromQuery] Guid chargeId,
+        CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var configuration = await _sellerSubscriptionPaymentService.GetPaymentBrickConfigurationAsync(
+            sellerUserId.Value,
+            chargeId,
+            cancellationToken);
+
+        return configuration is null ? NotFound() : Ok(configuration);
+    }
+
+    /// <summary>
+    /// Cria o pagamento no Mercado Pago (PIX ou cartão) e reconcilia a cobrança.
+    /// Uma cobrança de outra loja responde 404 para não revelar ids de terceiros.
+    /// </summary>
+    [HttpPost("charges/{chargeId:guid}/payments")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<CreateSubscriptionChargePaymentResponseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> CreateChargePayment(
+        Guid chargeId,
+        [FromBody] CreateSubscriptionChargePaymentRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _sellerSubscriptionPaymentService.CreatePaymentAsync(
+            sellerUserId.Value,
+            chargeId,
+            request,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        if (result.NotFound)
+        {
+            return NotFound();
+        }
+
+        if (result.Conflict)
+        {
+            return Conflict(new { error = result.ConflictReason });
+        }
+
+        if (result.ValidationError is not null)
+        {
+            return BadRequest(new { error = result.ValidationError });
+        }
+
+        if (result.GatewayUnavailable)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = result.GatewayError });
+        }
+
+        if (result.GatewayError is not null)
+        {
+            return BadRequest(new { error = result.GatewayError });
+        }
+
+        return Ok(result.Response);
+    }
+
+    /// <summary>Estado da cobrança para o polling da tela enquanto o PIX aguarda pagamento.</summary>
+    [HttpGet("charges/{chargeId:guid}")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<CurrentSubscriptionChargeDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetCharge(Guid chargeId, CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var charge = await _sellerSubscriptionPaymentService.GetChargeAsync(
+            sellerUserId.Value,
+            chargeId,
+            cancellationToken);
+
+        return charge is null ? NotFound() : Ok(charge);
     }
 }

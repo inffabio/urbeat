@@ -38,10 +38,12 @@ public static class HangfireRecurringJobs
             Cron.Hourly,
             new RecurringJobOptions { QueueName = HangfireQueues.Business });
 
+        // 11:00 UTC = 08:00 em America/Sao_Paulo: o lembrete chega no começo do dia
+        // útil, com a data de vencimento já calculada no fuso oficial.
         manager.AddOrUpdate<SellerSubscriptionNotificationJob>(
             SellerSubscriptionNotificationJobId,
             job => job.ExecuteAsync(),
-            Cron.Daily,
+            "0 11 * * *",
             new RecurringJobOptions { QueueName = HangfireQueues.Business });
 
         // Every minute: re-enqueue promotion e-mails whose original enqueue was lost between the

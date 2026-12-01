@@ -57,7 +57,7 @@ public sealed class SystemParameterSeeder
             new() { Key = "Notification.MaxReturned", Value = "50", Type = SystemParameterType.Int32, Group = "Business", Description = "Máximo de notificações retornadas" },
             new() { Key = "Store.DefaultDeliveryFee", Value = "0", Type = SystemParameterType.Decimal, Group = "Business", Description = "Taxa de entrega padrão" },
             new() { Key = "Store.DefaultMinimumOrderValue", Value = "0", Type = SystemParameterType.Decimal, Group = "Business", Description = "Valor mínimo do pedido padrão" },
-            new() { Key = "Subscription.DueSoonDays", Value = "3", Type = SystemParameterType.Int32, Group = "Business", Description = "Dias antes do vencimento para notificar" },
+            new() { Key = "Subscription.DueSoonDays", Value = "5", Type = SystemParameterType.Int32, Group = "Business", Description = "Dias antes do vencimento para notificar" },
             new() { Key = "Subscription.DefaultBillingCycleDays", Value = "30", Type = SystemParameterType.Int32, Group = "Business", Description = "Ciclo de cobrança padrão em dias" },
             new() { Key = "Subscription.BillingType", Value = "UNDEFINED", Type = SystemParameterType.String, Group = "Business", Description = "Tipo de cobrança no Asaas" },
             new() { Key = "Subscription.Cycle", Value = "MONTHLY", Type = SystemParameterType.String, Group = "Business", Description = "Ciclo de cobrança no Asaas" },

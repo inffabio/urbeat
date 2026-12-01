@@ -26,7 +26,7 @@ public sealed class SellerSubscriptionStatusServiceContractTests : IDisposable
         _db = new ApplicationDbContext(options);
 
         _adapter = new Mock<IAsaasSubscriptionAdapter>();
-        _sut = new SellerSubscriptionStatusService(_db, new EfUnitOfWork(_db), _adapter.Object);
+        _sut = new SellerSubscriptionStatusService(_db, new EfUnitOfWork(_db), _adapter.Object, Mock.Of<ISystemParameterService>());
     }
 
     public void Dispose()
@@ -339,7 +339,7 @@ public sealed class SellerSubscriptionStatusServiceContractTests : IDisposable
                     "ERROR",
                     PostgresErrorCodes.UniqueViolation)));
 
-        var sut = new SellerSubscriptionStatusService(_db, uow.Object, _adapter.Object);
+        var sut = new SellerSubscriptionStatusService(_db, uow.Object, _adapter.Object, Mock.Of<ISystemParameterService>());
 
         var result = await sut.ContractAsync(
             sellerUserId,

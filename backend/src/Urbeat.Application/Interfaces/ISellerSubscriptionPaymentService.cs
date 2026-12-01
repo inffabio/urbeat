@@ -1,0 +1,34 @@
+using Urbeat.Application.DTOs;
+
+namespace Urbeat.Application.Interfaces;
+
+/// <summary>
+/// Pagamento da mensalidade da loja. O valor cobrado é sempre o da cobrança
+/// persistida; o cliente só escolhe a forma de pagamento (PIX ou cartão do
+/// Payment Brick).
+/// </summary>
+public interface ISellerSubscriptionPaymentService
+{
+    /// <summary>
+    /// Dados para montar o Payment Brick do cartão. Retorna <see langword="null"/>
+    /// quando a cobrança não existe para este lojista ou não está pagável.
+    /// </summary>
+    Task<SubscriptionPaymentBrickConfigurationDto?> GetPaymentBrickConfigurationAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Cria o pagamento no gateway e reconcilia a cobrança no mesmo passo.</summary>
+    Task<CreateSubscriptionChargePaymentResultDto> CreatePaymentAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        CreateSubscriptionChargePaymentRequestDto request,
+        string? ipAddress,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Estado atual da cobrança para o polling da tela.</summary>
+    Task<CurrentSubscriptionChargeDto?> GetChargeAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        CancellationToken cancellationToken = default);
+}

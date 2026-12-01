@@ -1,6 +1,6 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 214 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 217 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
 features funcionais e 47 subpastas de fluxo.
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 47 subpastas e 214 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 47 subpastas e 217 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,15 +45,15 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 214 |
+| Ações REST + webhooks | 217 |
 | Anônimas (`No Auth`) | 50 |
-| `sellerToken` (`SellerOnly` + `StoreAccess`) | 96 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 99 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
 | `printAgentToken` (`PrintAgentOnly`) | 3 |
 | `adminToken` | 45 |
-| `read` | 88 |
+| `read` | 90 |
 | `write` | 42 |
-| `destructive` | 81 |
+| `destructive` | 82 |
 | `webhook` | 3 |
 
 ## 4. Ambiente (somente OCI)
@@ -86,7 +86,7 @@ host da API que for usar — `https://api.urbeat.com.br` na OCI, ou o host local
 seção anterior. O valor fica criptografado no Vault local e nunca é versionado.
 
 Sem a variável no Vault, o Postman envia a URL literal e a requisição falha; as
-outras 211 requisições continuam funcionando somente com `baseUrl`.
+outras 216 requisições continuam funcionando somente com `baseUrl`.
 
 A URL OCI da API é `https://api.urbeat.com.br`, host publicado pelo nginx da
 infraestrutura (`scripts/criarDeployOracleCloud/05-configure-nginx.ps1` cria o vhost
@@ -213,8 +213,8 @@ Todas as variáveis são de **ambiente**, nunca de coleção. Catálogo:
 | URLs/dados públicos | `baseUrl`, `webBaseUrl`, `webhookPublicUrl`, `cep`, `neighborhood`, `cuisineType`, `storePath`, `storeSlug`, `landingSection`, `cityId`, `printerPresetId` |
 | Credenciais (secret) | `customerEmail`, `newCustomerEmail`, `customerPassword`, `newCustomerPassword`, `sellerEmail`, `sellerPassword`, `adminEmail`, `adminPassword`, `adminRecoveryKey`, `newAdminPassword`, `newAdminPasswordConfirm`, `newAdminEmail` |
 | Tokens (secret) | `customerToken`, `sellerToken`, `adminToken`, `printAgentToken` |
-| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `administratorId`, `planId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence`, `cursor` |
-| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `whatsappVerifyToken`, `asaasWebhookToken`, `paymentGatewayAccessToken`, `adminAccountToken`, `rolePromotionToken`, `storeContextToken`, `printerBase64Data`, `printAgentPairingCode`, `claimToken` |
+| IDs/valores | `storeId`, `cuisineTypeId`, `categoryId`, `productId`, `productImageUrl`, `uploadedImageUrl`, `additionalId`, `additionalGroupId`, `addressId`, `orderId`, `orderCode`, `paymentId`, `gatewayTransactionId`, `mercadoPagoRequestId`, `storeDriverId`, `deliveryDriverId`, `routeId`, `customerUserId`, `sellerUserId`, `administratorId`, `planId`, `chargeId`, `systemParameterKey`, `landingContentId`, `outboxEventId`, `customerNotificationId`, `sellerNotificationId`, `verificationId`, `stopSequence`, `cursor` |
+| Segredos/links/códigos (secret) | `deliveryRouteToken`, `individualDeliveryToken`, `verificationCode`, `deliveryPin`, `emailConfirmationCode`, `emailConfirmationToken`, `passwordResetToken`, `emailChangeChallenge`, `customerDocument`, `sellerDocument`, `storeDocument`, `storePixKey`, `whatsappVerifyToken`, `asaasWebhookToken`, `mercadoPagoWebhookSignature`, `paymentGatewayAccessToken`, `adminAccountToken`, `rolePromotionToken`, `storeContextToken`, `printerBase64Data`, `printAgentPairingCode`, `claimToken` |
 
 Notas de captura:
 
@@ -225,6 +225,14 @@ Notas de captura:
 - Notificações e outbox capturam `items[0].id` (não `[0].id`).
 - `administratorId` alimenta as ações de `12 · Administração > Contas administrativas`; `newAdminEmail` é o e-mail do convite e `newAdminPassword` a senha definida em `admin-account/invitation/accept` ou `admin-account/password-reset/confirm`.
 - `adminAccountToken` e `rolePromotionToken` são tokens de link, não de sessão: não substituem `adminToken` como bearer. `/api/auth/admin-account/*` e `POST /api/auth/role-promotion/confirm` são anônimas e recebem o token no corpo, por isso aparecem como `No Auth`.
+- `chargeId` é capturado por `GET /api/subscriptions/my` a partir de
+  `currentCharge.chargeId` quando ainda está vazio (ou preencha à mão com um id do
+  histórico) e alimenta `GET /api/subscriptions/payment-brick`,
+  `POST /api/subscriptions/charges/{chargeId}/payments` e
+  `GET /api/subscriptions/charges/{chargeId}`.
+- `mercadoPagoWebhookSignature` guarda o valor completo do header `x-signature`
+  (`ts=<epoch em segundos ou milissegundos>,v1=<HMAC hex>`) e `mercadoPagoRequestId` o `x-request-id`;
+  a coleção não calcula o HMAC, então preencha os dois na sessão.
 - `storeContextToken` alimenta o header `X-Admin-Store-Context` do contexto
   administrativo delegado. `POST /api/admin/stores/{storeId}/access-context` com
   `adminToken` devolve o token uma única vez e o script grava em
@@ -348,6 +356,28 @@ confirmadas/SMTP/log disponíveis.
 Reexecutar criações gera duplicatas ou `409`. Para recomeçar do zero, recrie o
 banco local com `docker compose down -v` em vez de "limpar" registros à mão.
 
+### Assinatura da loja paga pelo Mercado Pago
+
+Fluxo em `05 · Publicação e assinatura > Assinatura` (não é o pagamento do
+pedido, que fica em `09`):
+
+1. `POST /api/subscriptions/contract` (destrutivo) contrata o plano e cria a
+   cobrança do primeiro ciclo localmente (`awaitingGateway=true`, sem preapproval).
+2. `GET /api/subscriptions/my` devolve `currentCharge` e o script captura
+   `chargeId` quando a variável está vazia.
+3. `GET /api/subscriptions/payment-brick?chargeId={{chargeId}}` devolve a chave
+   pública e o pagador para montar o Payment Brick no navegador.
+4. `POST /api/subscriptions/charges/{{chargeId}}/payments` cria o PIX ou o cartão
+   no Mercado Pago; o valor é sempre o `amount` persistido no servidor.
+5. `GET /api/subscriptions/charges/{{chargeId}}` é o polling do estado da cobrança
+   e `GET /api/subscriptions/my/charges` o histórico deduplicado.
+6. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
+   identifica a cobrança por `GatewayPaymentId` ou, sem vínculo, pelo
+   `external_reference`.
+
+Passos 1 e 4 são `destructive` e cobram de verdade fora de
+`MercadoPago:AllowSimulation=true`; nunca execute na OCI.
+
 ## 10. Uploads e fixtures
 
 | Requisição | Campo | Query | Fixture |
@@ -378,11 +408,29 @@ repositório.
 
 ### Mercado Pago
 
-- `POST /api/webhooks/mercadopago` não valida assinatura no controller; consulta o
-  gateway e aplica a máquina de estados.
+- `POST /api/webhooks/mercadopago` exige a assinatura `x-signature` no formato
+  `ts=<epoch>,v1=<HMAC hex>` e o `x-request-id` do Mercado Pago. O manifesto é
+  `id:[data.id];request-id:[x-request-id];ts:[ts];`, calculado com
+  `MercadoPago:WebhooksSecret`; o `data.id` vem da query string. O `ts` é aceito
+  em segundos ou milissegundos — a magnitude não entra no manifesto, só precisa
+  ser lida corretamente. Assinatura ausente, malformada, divergente ou fora da
+  janela de 5 minutos responde `401`.
+- O `data.id` da query é o **único id coberto pela assinatura** e por isso é a
+  fonte da verdade do pagamento processado. O id do corpo (`data.id` ou `id`)
+  continua aceito como fallback quando a query não traz id (notificações por
+  tópico); se os dois divergirem, a query prevalece e a divergência é registrada
+  no log.
+- A coleção envia `?data.id={{gatewayTransactionId}}` e os headers
+  `x-signature={{mercadoPagoWebhookSignature}}` e
+  `x-request-id={{mercadoPagoRequestId}}`; preencha as duas variáveis na sessão
+  com valores coerentes, porque a coleção não tem como calcular o HMAC. Sem
+  `MercadoPago:WebhooksSecret` configurado a rota falha fechada: só aceita em
+  `Development` (com aviso no log); em qualquer outro ambiente responde `401` e
+  registra erro. Isso evita que uma requisição forjada aprove um pagamento.
 - Em local com `MercadoPago:AllowSimulation=true`, o adaptador devolve `approved`
-  para qualquer ID. Para o pagamento ser encontrado, `data.id` deve ser igual ao
-  `gatewayTransactionId` capturado em `POST /api/payments/order`.
+  para qualquer ID. Para o pagamento ser encontrado, o `data.id` da query deve ser
+  igual ao `gatewayTransactionId` capturado em `POST /api/payments/order`; o id do
+  corpo é ignorado quando a query informa outro valor.
 - Fora da simulação, a chamada consulta a API real e pode alterar pagamento.
 - Replay público não é seguro; execute apenas em banco local descartável.
 
@@ -456,7 +504,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (214 ações, 14 features, 47 subpastas)
+# Cobertura: controllers -> mapa -> coleção (217 ações, 14 features, 47 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -474,7 +522,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 214 requisições em `read-only`, `write`, `destructive`,
+as 217 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -548,7 +596,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 214 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 217 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.

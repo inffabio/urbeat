@@ -27,13 +27,13 @@ public sealed class ContractSellerSubscriptionResponseDto
     public DateTime NextBillingDateUtc { get; init; }
 
     /// <summary>
-    /// Identificadores legados do gateway. A nova contratação local não gera
-    /// identificadores; permanecem vazios até a integração futura.
+    /// Identificadores legados de assinatura no gateway. A cobrança da assinatura é
+    /// avulsa por ciclo (sem preapproval), então permanecem vazios.
     /// </summary>
     public string GatewayCustomerId { get; init; } = string.Empty;
 
     public string GatewaySubscriptionId { get; init; } = string.Empty;
 
-    /// <summary>Cobrança criada como stub aguardando integração de gateway.</summary>
+    /// <summary>Cobrança do primeiro ciclo criada localmente, ainda sem pagamento no gateway.</summary>
     public bool AwaitingGateway { get; init; }
 }

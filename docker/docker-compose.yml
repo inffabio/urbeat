@@ -62,6 +62,14 @@ x-backend-environment: &backend-environment
   Cloudinary__CloudName: "${CLOUDINARY_CLOUD_NAME}"
   Cloudinary__ApiKey: "${CLOUDINARY_API_KEY}"
   Cloudinary__ApiSecret: "${CLOUDINARY_API_SECRET}"
+  # Mercado Pago (pagamento da assinatura da loja: PIX + cartão via Payment Brick).
+  # Sem default para o Access Token e o Webhooks secret: vazios desativam a cobrança real.
+  MercadoPago__BaseUrl: "${MercadoPago__BaseUrl:-https://api.mercadopago.com}"
+  MercadoPago__AccessToken: "${MercadoPago__AccessToken:-}"
+  MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
+  MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
+  MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-false}"
+  MercadoPago__NotificationUrl: "${MercadoPago__NotificationUrl:-}"
   # WhatsApp Cloud API (Meta)
   WhatsApp__WebhookEnabled: "${WhatsApp__WebhookEnabled:-false}"
   WhatsApp__WebhookVerifyToken: "${WhatsApp__WebhookVerifyToken:-}"

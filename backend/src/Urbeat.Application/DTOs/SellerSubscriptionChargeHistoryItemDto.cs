@@ -23,8 +23,8 @@ public sealed class SellerSubscriptionChargeHistoryItemDto
     public string? ExternalReference { get; init; }
 
     /// <summary>
-    /// Verdadeiro para cobrança stub criada localmente aguardando integração de
-    /// gateway. Nesse estado não há boleto, PDF, linha digitável ou pagamento.
+    /// Verdadeiro para cobrança criada localmente que ainda não teve pagamento
+    /// enviado ao Mercado Pago. Nesse estado não há QR Code, ticket nem pagamento.
     /// </summary>
     public bool IsGatewayPending { get; init; }
 

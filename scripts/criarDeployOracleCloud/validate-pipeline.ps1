@@ -163,6 +163,20 @@ if (Test-Path -LiteralPath $environmentScriptPath -PathType Leaf) {
     if ($environmentContent -match '(?i)ADMIN_RECOVERY_(ENABLED|KEY)\b') {
         $errors.Add("03-setup-environment.ps1 must not use ADMIN_RECOVERY_* names for the AdminRecovery secrets.")
     }
+    # Mercado Pago: platform credentials for the store subscription (PIX + card). Same shape as
+    # AdminRecovery — Vault display name equals the .NET configuration key — but a missing secret
+    # must never be replaced by an empty .env line or by simulation in production.
+    foreach ($mercadoPagoSecretName in @("MercadoPago__AccessToken", "MercadoPago__PublicKey", "MercadoPago__WebhooksSecret")) {
+        if ($environmentContent -notmatch [regex]::Escape($mercadoPagoSecretName)) {
+            $errors.Add("03-setup-environment.ps1 must resolve the Vault secret '$mercadoPagoSecretName' by exact display name.")
+        }
+    }
+    if ($environmentContent -notmatch [regex]::Escape("MercadoPago__AllowSimulation=false")) {
+        $errors.Add("03-setup-environment.ps1 must pin MercadoPago__AllowSimulation=false in production.")
+    }
+    if ($environmentContent -notmatch 'api/webhooks/mercadopago') {
+        $errors.Add("03-setup-environment.ps1 must derive MercadoPago__NotificationUrl from the public API URL.")
+    }
 } else {
     $errors.Add("03-setup-environment.ps1 is missing.")
 }

@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
@@ -8,6 +8,7 @@ using Urbeat.Infrastructure.Services;
 using Urbeat.Infrastructure.Services.Payments;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Update;
+using Microsoft.Extensions.Logging;
 using Moq;
 using Npgsql;
 
@@ -28,7 +29,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
         _db = new ApplicationDbContext(options);
         _adapterMock = new Mock<IMercadoPagoCheckoutAdapter>();
         _notificationMock = new Mock<INotificationService>();
-        _sut = new PaymentWebhookService(_db, new EfUnitOfWork(_db), _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>());
+        _sut = new PaymentWebhookService(_db, new EfUnitOfWork(_db), _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
     }
 
     public void Dispose()
@@ -155,7 +156,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
                     "ERROR",
                     "ERROR",
                     PostgresErrorCodes.UniqueViolation)));
-        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>());
+        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
 
         var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("txn-race"), null);
 
@@ -184,7 +185,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
                 return _db.SaveChangesAsync(ct);
             });
 
-        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>());
+        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
 
         var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("txn-race-diff"), null);
 

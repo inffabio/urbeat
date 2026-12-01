@@ -2,6 +2,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Testcontainers.PostgreSql;
 using Urbeat.Application.DTOs;
+using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
 using Urbeat.Infrastructure.Persistence;
 using Urbeat.Infrastructure.Persistence.UnitOfWork;
@@ -151,7 +152,8 @@ public sealed class SubscriptionConcurrencyRelationalTests
         var service = new SellerSubscriptionStatusService(
             context,
             new EfUnitOfWork(context),
-            Moq.Mock.Of<IAsaasSubscriptionAdapter>());
+            Moq.Mock.Of<IAsaasSubscriptionAdapter>(),
+            Moq.Mock.Of<ISystemParameterService>());
 
         return await service.ContractAsync(
             sellerUserId,

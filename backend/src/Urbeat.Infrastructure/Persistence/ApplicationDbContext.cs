@@ -821,9 +821,23 @@ public sealed class ApplicationDbContext
             entity.HasIndex(x => x.SellerUserId);
             entity.HasIndex(x => x.DueDateUtc);
             entity.HasIndex(x => x.IdempotencyKey).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.DueDateUtc });
+            entity.HasIndex(x => x.GatewayPaymentId)
+                .IsUnique()
+                .HasFilter("\"GatewayPaymentId\" IS NOT NULL");
             entity.Property(x => x.PlanNameSnapshot).HasMaxLength(120);
             entity.Property(x => x.Amount).HasPrecision(10, 2);
             entity.Property(x => x.IdempotencyKey).HasMaxLength(160);
+            entity.Property(x => x.Gateway).HasMaxLength(40);
+            entity.Property(x => x.GatewayPaymentId).HasMaxLength(120);
+            entity.Property(x => x.GatewayPaymentMethodId).HasMaxLength(40);
+            entity.Property(x => x.GatewayPaymentTypeId).HasMaxLength(40);
+            entity.Property(x => x.GatewayStatus).HasMaxLength(60);
+            entity.Property(x => x.GatewayStatusDetail).HasMaxLength(120);
+            entity.Property(x => x.TicketUrl).HasMaxLength(500);
+            entity.Property(x => x.ConcurrencyStamp)
+                .IsConcurrencyToken()
+                .HasDefaultValueSql("gen_random_uuid()");
         });
 
         builder.Entity<SellerSubscriptionChange>(entity =>

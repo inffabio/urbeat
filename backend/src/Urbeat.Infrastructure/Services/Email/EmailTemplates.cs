@@ -202,6 +202,52 @@ internal static class EmailTemplates
         return (subject, html);
     }
 
+    /// <summary>
+    /// Monthly/annual subscription payment reminder. All dates come from the server already
+    /// formatted on the São Paulo calendar; the plan amount is formatted in pt-BR.
+    /// </summary>
+    public static (string Subject, string HtmlBody) BuildSubscriptionPaymentReminder(
+        string planName,
+        decimal amount,
+        string billingPeriodLabel,
+        int daysUntilDue,
+        string dueDateLabel,
+        string paymentUrl)
+    {
+        var safePlanName = WebUtility.HtmlEncode(planName);
+        var amountLabel = amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+        var subject = daysUntilDue > 0
+            ? $"Faltam {daysUntilDue} dias para vencer sua assinatura urbeat"
+            : "Sua assinatura urbeat vence hoje";
+
+        var html = BaseLayout(
+            preheader: $"Pagamento da assinatura {billingPeriodLabel} de {amountLabel} vence em {dueDateLabel}.",
+            title: daysUntilDue > 0 ? "Sua assinatura está perto de vencer" : "Sua assinatura vence hoje",
+            greeting: "Olá, lojista!",
+            body: $"""
+                <p style="margin:0 0 16px 0;">O próximo pagamento da sua assinatura <strong>urbeat</strong> está chegando:</p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F8FAF7;border:1px solid #E8EDE6;border-radius:12px;margin:0 0 20px 0;">
+                  <tr>
+                    <td style="padding:16px 20px;font-size:14px;line-height:1.7;color:#3F3F46;">
+                      <strong>Plano:</strong> {safePlanName} ({billingPeriodLabel})<br />
+                      <strong>Valor:</strong> {amountLabel}<br />
+                      <strong>Vencimento:</strong> {dueDateLabel}
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0;">Você pode pagar por <strong>PIX</strong> ou <strong>cartão de crédito</strong> em poucos cliques pelo painel.</p>
+                """,
+            buttonText: "Pagar minha assinatura",
+            buttonUrl: paymentUrl,
+            notice: "Após o vencimento a loja pode ser bloqueada para novos pedidos até a regularização.",
+            footer: """
+                <p style="margin:0 0 8px 0;">Se você já pagou, desconsidere esta mensagem — a confirmação chega em instantes pelo Mercado Pago.</p>
+                <p style="margin:0;">Em caso de dúvida, fale com o suporte pelo painel do lojista.</p>
+                """);
+
+        return (subject, html);
+    }
+
     public static (string Subject, string HtmlBody) BuildAdminEmailChangedToNewAddress(
         string oldEmail,
         string loginUrl)

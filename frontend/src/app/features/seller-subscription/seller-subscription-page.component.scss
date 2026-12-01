@@ -505,10 +505,336 @@
   margin-right: 8px;
 }
 
+/* Pagamento do ciclo (PIX + cartão pelo Mercado Pago) */
+.payment-success {
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+.payment-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.payment-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 16px;
+  background: #fbfbfe;
+}
+
+.payment-summary div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.payment-summary dt {
+  color: var(--dash-muted, #7d8298);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.payment-summary dd {
+  margin: 0;
+  color: var(--dash-text, #111426);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.payment-summary .is-amount dd {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.payment-outcome {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.payment-outcome > .bi {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.payment-outcome.is-success {
+  background: var(--dash-green-soft, #e8f8ef);
+  border: 1px solid #b7e4cf;
+  color: #166534;
+}
+
+.payment-outcome.is-warning {
+  background: #fff8ec;
+  border: 1px solid #f6d9a8;
+  color: #92400e;
+}
+
+.payment-outcome.is-danger {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.payment-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 4px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 14px;
+  background: #f7f7fb;
+}
+
+.payment-tab {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--dash-muted-strong, #565b70);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.payment-tab:hover {
+  color: var(--dash-text, #111426);
+}
+
+.payment-tab.is-active {
+  background: #fff;
+  border-color: var(--dash-line, #e7e9f3);
+  color: var(--dash-primary, #6d5df2);
+  box-shadow: 0 6px 16px rgba(40, 44, 80, 0.08);
+}
+
+.payment-tab:focus-visible {
+  outline: 3px solid rgba(109, 93, 242, 0.35);
+  outline-offset: 2px;
+}
+
+.payment-panel-body {
+  display: grid;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+/* `display: grid` vence o estilo do UA para `[hidden]`; a aba inativa precisa sumir de fato. */
+.payment-panel-body[hidden] {
+  display: none;
+}
+
+.field-label {
+  color: var(--dash-text, #111426);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.field-input {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--dash-text, #111426);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.field-input:focus {
+  border-color: var(--dash-primary, #6d5df2);
+  outline: 3px solid rgba(109, 93, 242, 0.2);
+  outline-offset: 0;
+}
+
+.field-input[aria-invalid='true'] {
+  border-color: #dc2626;
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--dash-muted, #7d8298);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.field-error {
+  margin: 0;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.payment-submit {
+  justify-self: start;
+  min-height: 44px;
+}
+
+.card-brick-container {
+  min-height: 44px;
+  border-radius: 14px;
+}
+
+.brick-status {
+  color: var(--dash-muted, #7d8298);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pix-pending {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  padding: 18px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 16px;
+  background: #fff;
+}
+
+.pix-media {
+  display: flex;
+  justify-content: center;
+}
+
+.pix-qr {
+  width: 220px;
+  height: 220px;
+  padding: 8px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 14px;
+  background: #fff;
+  object-fit: contain;
+}
+
+.pix-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pix-title {
+  color: var(--dash-text, #111426);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.pix-copy {
+  margin: 0;
+  color: var(--dash-muted-strong, #565b70);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pix-code-label {
+  color: var(--dash-muted, #7d8298);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pix-code {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 12px;
+  background: #fbfbfe;
+  color: var(--dash-muted-strong, #565b70);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  resize: vertical;
+  word-break: break-all;
+}
+
+.pix-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pix-actions > .seller-primary-button,
+.pix-actions > .seller-secondary-button {
+  min-height: 44px;
+}
+
+.pix-hint {
+  min-height: 16px;
+  margin: 0;
+  color: var(--dash-green, #19b86a);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pix-expiry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: #92400e;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pix-check {
+  justify-self: start;
+  min-height: 44px;
+}
+
+@media (max-width: 767.98px) {
+  .payment-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .pix-pending {
+    grid-template-columns: 1fr;
+  }
+
+  .payment-submit,
+  .pix-check {
+    width: 100%;
+    justify-self: stretch;
+  }
+
+  .pix-actions > .seller-primary-button,
+  .pix-actions > .seller-secondary-button {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .plan-card,
   .plan-card:hover {
     transition: none;
     transform: none;
+  }
+
+  .payment-tab {
+    transition: none;
   }
 }

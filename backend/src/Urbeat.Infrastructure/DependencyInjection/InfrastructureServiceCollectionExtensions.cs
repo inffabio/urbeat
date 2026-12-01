@@ -231,6 +231,8 @@ public static class InfrastructureServiceCollectionExtensions
             provider.GetRequiredService<ILiveNotificationPublisher>()));
         services.AddScoped<ISellerSubscriptionStatusService, SellerSubscriptionStatusService>();
         services.AddScoped<ISubscriptionNotificationService, SubscriptionNotificationService>();
+        services.AddScoped<ISubscriptionPaymentReconciler, SubscriptionPaymentReconciler>();
+        services.AddScoped<ISellerSubscriptionPaymentService, SellerSubscriptionPaymentService>();
         services.AddScoped<ICheckoutService, CheckoutService>();
         services.AddScoped<ICustomerOtpService, CustomerOtpService>();
         services.AddScoped<FakeSmsVerificationMessageSender>();

@@ -10,18 +10,24 @@ namespace Urbeat.Infrastructure.Services;
 
 public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusService
 {
+    private const int DefaultDueSoonDays = 5;
+    private const string DueSoonDaysParameterKey = "Subscription.DueSoonDays";
+
     private readonly ApplicationDbContext _dbContext;
     private readonly IEfUnitOfWork _efUnitOfWork;
     private readonly IAsaasSubscriptionAdapter _asaasSubscriptionAdapter;
+    private readonly ISystemParameterService _systemParameterService;
 
     public SellerSubscriptionStatusService(
         ApplicationDbContext dbContext,
         IEfUnitOfWork efUnitOfWork,
-        IAsaasSubscriptionAdapter asaasSubscriptionAdapter)
+        IAsaasSubscriptionAdapter asaasSubscriptionAdapter,
+        ISystemParameterService systemParameterService)
     {
         _dbContext = dbContext;
         _efUnitOfWork = efUnitOfWork;
         _asaasSubscriptionAdapter = asaasSubscriptionAdapter;
+        _systemParameterService = systemParameterService;
     }
 
     public async Task<ContractSellerSubscriptionResultDto> ContractAsync(
@@ -268,12 +274,19 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             .Select(x => new { x.Id, x.IsSubscriptionBlocked })
             .SingleOrDefaultAsync(cancellationToken);
 
-        var pendingCharge = await _dbContext.SellerSubscriptionCharges
+        var now = DateTime.UtcNow;
+
+        // A cobrança corrente é a mais urgente ainda em aberto: é ela que a tela
+        // apresenta para pagamento por PIX ou cartão.
+        var openCharge = await _dbContext.SellerSubscriptionCharges
             .AsNoTracking()
             .Where(x => x.SellerUserId == sellerUserId
-                        && x.Status == SellerSubscriptionChargeStatus.AwaitingGateway)
-            .OrderByDescending(x => x.DueDateUtc)
+                        && x.Status != SellerSubscriptionChargeStatus.Paid
+                        && x.Status != SellerSubscriptionChargeStatus.Cancelled)
+            .OrderBy(x => x.DueDateUtc)
             .FirstOrDefaultAsync(cancellationToken);
+
+        var currentCharge = openCharge is null ? null : SubscriptionChargeMapping.ToDto(openCharge, now);
 
         var storeBlocked = store?.IsSubscriptionBlocked ?? false;
         var storeId = subscription?.StoreId ?? store?.Id;
@@ -284,9 +297,13 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             {
                 HasSubscription = false,
                 StoreId = storeId,
-                LastChargeStatus = "Nao contratado",
+                LastChargeStatus = currentCharge?.StatusLabel ?? "Nao contratado",
+                HasPendingGatewayCharge = currentCharge is not null,
+                PendingChargeAmount = currentCharge?.Amount,
+                PendingChargeDueDateUtc = currentCharge?.DueDateUtc,
+                CurrentCharge = currentCharge,
                 StoreBlocked = storeBlocked,
-                RegularizationMessage = "Voce ainda nao possui assinatura ativa. Contrate um plano para operar a loja."
+                RegularizationMessage = "Você ainda não possui assinatura ativa. Contrate um plano para operar a loja."
             };
         }
 
@@ -325,10 +342,30 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
 
         var isTrialActive = !hasGatewaySubscription
             && trialEndsAtUtc.HasValue
-            && trialEndsAtUtc.Value > DateTime.UtcNow
+            && trialEndsAtUtc.Value > now
             && currentStatus is not (SellerSubscriptionBillingStatus.Overdue or SellerSubscriptionBillingStatus.Blocked);
 
+        var isTrialExpired = trialEndsAtUtc.HasValue && trialEndsAtUtc.Value <= now;
+
+        var todayLocal = SaoPauloCalendar.GetLocalDate(now);
+        var trialDaysRemaining = trialEndsAtUtc.HasValue
+            ? Math.Max(0, SaoPauloCalendar.GetLocalDate(trialEndsAtUtc.Value).DayNumber - todayLocal.DayNumber)
+            : (int?)null;
+
+        var dueSoonDays = await ResolveDueSoonDaysAsync(cancellationToken);
+        var dueSoonLimitUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(dueSoonDays));
+        var isDueSoon = !isTrialActive
+            && nextDueDate >= now
+            && nextDueDate < dueSoonLimitUtc;
+
         var nextChargeAmount = subscription?.PlanAmount ?? plan?.Amount;
+        var billingPeriod = subscription?.BillingPeriod ?? SubscriptionBillingPeriod.Monthly;
+
+        // A cobrança avulsa paga não preenche GatewaySubscriptionId: o histórico é
+        // a fonte para saber se o lojista já quitou algum ciclo.
+        var hasPaidCharge = await _dbContext.SellerSubscriptionCharges
+            .AsNoTracking()
+            .AnyAsync(x => x.SellerUserId == sellerUserId && x.Status == SellerSubscriptionChargeStatus.Paid, cancellationToken);
 
         return new SellerSubscriptionMyResponseDto
         {
@@ -338,30 +375,38 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             PlanName = subscription?.PlanName ?? plan?.Name ?? "Plano MVP",
             PlanDescription = subscription?.PlanDescriptionSnapshot ?? plan?.Description,
             PlanAmount = subscription?.PlanAmount,
-            BillingPeriod = subscription?.BillingPeriod ?? SubscriptionBillingPeriod.Monthly,
+            BillingPeriod = billingPeriod,
+            BillingPeriodLabel = billingPeriod == SubscriptionBillingPeriod.Annual ? "Anual" : "Mensal",
             PlanLevel = subscription?.PlanLevelSnapshot,
             NextChargeAmount = nextChargeAmount,
             TrialDays = trialDays,
             TrialEndsAtUtc = trialEndsAtUtc,
             IsTrialActive = isTrialActive,
+            IsTrialExpired = isTrialExpired,
+            TrialDaysRemaining = trialDaysRemaining,
+            IsDueSoon = isDueSoon,
             HasGatewaySubscription = hasGatewaySubscription,
-            HasPendingGatewayCharge = pendingCharge is not null,
-            PendingChargeAmount = pendingCharge?.Amount,
-            PendingChargeDueDateUtc = pendingCharge?.DueDateUtc,
+            HasPendingGatewayCharge = currentCharge is not null,
+            PendingChargeAmount = currentCharge?.Amount,
+            PendingChargeDueDateUtc = currentCharge?.DueDateUtc,
+            CurrentCharge = currentCharge,
             BillingStatus = currentStatus,
             NextDueDateUtc = nextDueDate,
-            LastChargeStatus = MapLastChargeStatus(
+            LastChargeStatus = BuildLastChargeStatus(
                 currentStatus,
                 isTrialActive,
                 hasGatewaySubscription,
-                pendingCharge is not null),
+                hasPaidCharge,
+                currentCharge),
             StoreBlocked = storeBlocked,
             RegularizationMessage = BuildRegularizationMessage(
                 currentStatus,
                 nextDueDate,
                 isTrialActive,
+                isDueSoon,
                 trialEndsAtUtc,
-                pendingCharge is not null)
+                currentCharge,
+                storeBlocked)
         };
     }
 
@@ -388,27 +433,58 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             })
             .ToListAsync(cancellationToken);
 
-        var pendingCharges = await _dbContext.SellerSubscriptionCharges
+        // "Vencida" é um dia local de São Paulo: às 21h do próprio dia do vencimento
+        // a cobrança ainda não está atrasada, mesmo que o instante UTC já tenha passado.
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var localCharges = await _dbContext.SellerSubscriptionCharges
             .AsNoTracking()
             .Where(x => x.SellerUserId == sellerUserId)
-            .Select(x => new SellerSubscriptionChargeHistoryItemDto
+            .Select(x => new
             {
-                GatewayChargeId = "stub:" + x.Id,
-                GatewayStatus = "awaiting_gateway",
-                BillingStatus = x.DueDateUtc < DateTime.UtcNow
-                    ? SellerSubscriptionBillingStatus.Overdue
-                    : SellerSubscriptionBillingStatus.Active,
-                DueDateUtc = x.DueDateUtc,
-                BillingPeriodStartUtc = x.BillingPeriodStartUtc,
-                BillingPeriodEndUtc = x.BillingPeriodEndUtc,
-                Amount = x.Amount,
-                CreatedAtUtc = x.CreatedAtUtc,
-                IsGatewayPending = true
+                x.Id,
+                x.Status,
+                x.DueDateUtc,
+                x.BillingPeriodStartUtc,
+                x.BillingPeriodEndUtc,
+                x.PaidAtUtc,
+                x.Amount,
+                x.GatewayPaymentId,
+                x.GatewayStatus,
+                x.CreatedAtUtc
             })
             .ToListAsync(cancellationToken);
 
+        // O reconciler grava a cobrança paga também em SellerSubscriptionChargeHistories.
+        // Deduplicar por GatewayChargeId evita a mesma cobrança aparecer duas vezes.
+        var knownGatewayIds = new HashSet<string>(
+            gatewayCharges.Select(x => x.GatewayChargeId),
+            StringComparer.Ordinal);
+
+        var localItems = localCharges
+            .Where(x => string.IsNullOrWhiteSpace(x.GatewayPaymentId) || !knownGatewayIds.Contains(x.GatewayPaymentId))
+            .Select(x => new SellerSubscriptionChargeHistoryItemDto
+            {
+                // Sem pagamento no gateway a linha ainda não tem id externo; o id local
+                // mantém a chave estável para o track do frontend.
+                GatewayChargeId = string.IsNullOrWhiteSpace(x.GatewayPaymentId) ? "charge:" + x.Id : x.GatewayPaymentId,
+                GatewayStatus = x.GatewayStatus ?? (x.Status == SellerSubscriptionChargeStatus.Paid ? "approved" : "awaiting_gateway"),
+                BillingStatus = x.Status == SellerSubscriptionChargeStatus.Paid
+                    ? SellerSubscriptionBillingStatus.Active
+                    : SaoPauloCalendar.GetLocalDate(x.DueDateUtc) < todayLocal
+                        ? SellerSubscriptionBillingStatus.Overdue
+                        : SellerSubscriptionBillingStatus.Active,
+                DueDateUtc = x.DueDateUtc,
+                BillingPeriodStartUtc = x.BillingPeriodStartUtc,
+                BillingPeriodEndUtc = x.BillingPeriodEndUtc,
+                PaidAtUtc = x.PaidAtUtc,
+                Amount = x.Amount,
+                CreatedAtUtc = x.CreatedAtUtc,
+                IsGatewayPending = string.IsNullOrWhiteSpace(x.GatewayPaymentId)
+            })
+            .ToList();
+
         return gatewayCharges
-            .Concat(pendingCharges)
+            .Concat(localItems)
             .OrderByDescending(x => x.DueDateUtc)
             .ThenByDescending(x => x.CreatedAtUtc)
             .ThenByDescending(x => x.GatewayChargeId, StringComparer.Ordinal)
@@ -514,35 +590,32 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             AwaitingGateway = true
         };
 
-    private static string MapLastChargeStatus(
+    private static string BuildLastChargeStatus(
         SellerSubscriptionBillingStatus billingStatus,
         bool isTrialActive,
         bool hasGatewaySubscription,
-        bool hasPendingGatewayCharge)
+        bool hasPaidCharge,
+        CurrentSubscriptionChargeDto? currentCharge)
     {
-        // Nunca reportar pagamento quando a loja esta apenas no periodo gratuito,
-        // possui somente a assinatura local ou aguarda integração de gateway.
+        // Nunca reportar pagamento quando a loja esta apenas no periodo gratuito.
         if (isTrialActive)
         {
             return "Periodo gratuito";
         }
 
-        if (hasPendingGatewayCharge)
+        if (currentCharge is not null)
         {
-            return "Boleto aguardando integração";
-        }
-
-        if (!hasGatewaySubscription && billingStatus == SellerSubscriptionBillingStatus.Active)
-        {
-            return "Nao contratado";
+            // O rotulo da cobranca corrente ja descreve o estado real
+            // (PIX aguardando, em analise, recusado, vencido).
+            return currentCharge.StatusLabel;
         }
 
         return billingStatus switch
         {
-            SellerSubscriptionBillingStatus.Active => "Pago",
-            SellerSubscriptionBillingStatus.Overdue => "Vencido",
             SellerSubscriptionBillingStatus.Blocked => "Bloqueado",
-            _ => "Desconhecido"
+            SellerSubscriptionBillingStatus.Overdue => "Vencido",
+            _ when hasGatewaySubscription || hasPaidCharge => "Pago",
+            _ => "Aguardando pagamento"
         };
     }
 
@@ -558,25 +631,88 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
         SellerSubscriptionBillingStatus billingStatus,
         DateTime nextDueDateUtc,
         bool isTrialActive,
+        bool isDueSoon,
         DateTime? trialEndsAtUtc,
-        bool hasPendingGatewayCharge)
+        CurrentSubscriptionChargeDto? currentCharge,
+        bool storeBlocked)
     {
         if (isTrialActive)
         {
-            return $"Periodo gratuito ativo ate {trialEndsAtUtc:yyyy-MM-dd}. A primeira cobranca vence em {nextDueDateUtc:yyyy-MM-dd}.";
+            var trialEndLabel = trialEndsAtUtc.HasValue ? FormatDate(trialEndsAtUtc.Value) : "em breve";
+
+            return $"Período gratuito ativo até {trialEndLabel}. A primeira cobrança vence em {FormatDate(nextDueDateUtc)}.";
         }
 
-        if (hasPendingGatewayCharge && billingStatus == SellerSubscriptionBillingStatus.Active)
+        if (currentCharge is not null)
         {
-            return "Assinatura ativa. O boleto da primeira cobrança está aguardando a integração de gateway.";
+            // Mesma regra do rótulo de status: o vencimento é um dia local de São Paulo.
+            var isDueDatePast = SaoPauloCalendar.GetLocalDate(currentCharge.DueDateUtc)
+                < SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+
+            return currentCharge.Status switch
+            {
+                SellerSubscriptionChargeStatus.Pending when IsPixCharge(currentCharge) =>
+                    $"PIX gerado para a cobrança de {FormatAmount(currentCharge.Amount)}. " +
+                    "O pagamento é confirmado automaticamente.",
+                SellerSubscriptionChargeStatus.Pending =>
+                    $"Pagamento de {FormatAmount(currentCharge.Amount)} em análise pelo Mercado Pago.",
+                SellerSubscriptionChargeStatus.Failed when isDueDatePast =>
+                    $"O pagamento da cobrança vencida em {FormatDate(currentCharge.DueDateUtc)} foi recusado. " +
+                    "Pague com PIX ou cartão para evitar o bloqueio da loja.",
+                SellerSubscriptionChargeStatus.Failed =>
+                    $"O último pagamento foi recusado. Tente novamente com PIX ou cartão até {FormatDate(currentCharge.DueDateUtc)}.",
+                _ when isDueDatePast =>
+                    $"Cobrança de {FormatAmount(currentCharge.Amount)} vencida desde {FormatDate(currentCharge.DueDateUtc)}. " +
+                    "Pague com PIX ou cartão para regularizar a assinatura.",
+                _ =>
+                    $"Cobrança de {FormatAmount(currentCharge.Amount)} vence em {FormatDate(currentCharge.DueDateUtc)}. " +
+                    "Pague com PIX ou cartão."
+            };
+        }
+
+        if (storeBlocked || billingStatus == SellerSubscriptionBillingStatus.Blocked)
+        {
+            return $"Assinatura bloqueada. Regularize o pagamento vencido em {FormatDate(nextDueDateUtc)} para reativar a loja.";
+        }
+
+        if (billingStatus == SellerSubscriptionBillingStatus.Overdue)
+        {
+            return $"Assinatura em atraso desde {FormatDate(nextDueDateUtc)}. Regularize para evitar bloqueio.";
+        }
+
+        if (isDueSoon)
+        {
+            return $"Sua assinatura vence em {FormatDate(nextDueDateUtc)}. Pague com PIX ou cartão para manter a loja ativa.";
         }
 
         return billingStatus switch
         {
-            SellerSubscriptionBillingStatus.Active => $"Assinatura ativa. Proximo vencimento em {nextDueDateUtc:yyyy-MM-dd}.",
-            SellerSubscriptionBillingStatus.Overdue => $"Assinatura em atraso desde {nextDueDateUtc:yyyy-MM-dd}. Regularize para evitar bloqueio.",
-            SellerSubscriptionBillingStatus.Blocked => $"Assinatura bloqueada. Regularize o pagamento vencido em {nextDueDateUtc:yyyy-MM-dd} para reativar a loja.",
+            SellerSubscriptionBillingStatus.Active => $"Assinatura ativa. Próximo vencimento em {FormatDate(nextDueDateUtc)}.",
             _ => "Verifique sua assinatura com o suporte."
         };
+    }
+
+    private static bool IsPixCharge(CurrentSubscriptionChargeDto charge) =>
+        string.Equals(charge.GatewayPaymentMethodId, "pix", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(charge.GatewayPaymentTypeId, "bank_transfer", StringComparison.OrdinalIgnoreCase);
+
+    private static string FormatDate(DateTime utc)
+        => SaoPauloCalendar.GetLocalDate(utc).ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatAmount(decimal amount)
+        => amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+
+    private async Task<int> ResolveDueSoonDaysAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var raw = await _systemParameterService.GetValueAsync(DueSoonDaysParameterKey, cancellationToken);
+
+            return int.TryParse(raw, out var days) && days >= 0 ? days : DefaultDueSoonDays;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return DefaultDueSoonDays;
+        }
     }
 }

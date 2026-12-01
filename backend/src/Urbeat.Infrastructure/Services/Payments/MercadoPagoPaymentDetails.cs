@@ -18,6 +18,24 @@ public sealed class MercadoPagoPaymentDetails
     /// </summary>
     public string? CurrencyId { get; init; }
 
+    public string? StatusDetail { get; init; }
+
+    public string? ExternalReference { get; init; }
+
+    public string? PaymentMethodId { get; init; }
+
+    public string? PaymentTypeId { get; init; }
+
+    public string? QrCode { get; init; }
+
+    public string? QrCodeBase64 { get; init; }
+
+    public string? TicketUrl { get; init; }
+
+    public DateTime? DateApprovedUtc { get; init; }
+
+    public DateTime? ExpiresAtUtc { get; init; }
+
     /// <summary>
     /// True only for the local fake/mock gateway path, which does not report an amount or currency.
     /// This flag is set in code by the adapter and is never derived from the external payload, so a

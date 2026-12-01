@@ -8,6 +8,17 @@ public sealed class MercadoPagoOptions
 
     public string AccessToken { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Chave pública da aplicação, usada no navegador pelo Payment Brick. Não é segredo.
+    /// </summary>
+    public string PublicKey { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Segredo exclusivo de assinatura de webhooks gerado no painel do Mercado Pago. Diferente do
+    /// Access Token. Vazio desativa a validação (com aviso no log).
+    /// </summary>
+    public string WebhooksSecret { get; init; } = string.Empty;
+
     public string? NotificationUrl { get; init; }
 
     public string? SuccessUrl { get; init; }

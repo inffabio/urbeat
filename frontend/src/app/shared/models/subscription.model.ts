@@ -17,6 +17,21 @@ export enum SubscriptionBillingPeriod {
   Annual = 2,
 }
 
+/** Espelha `SellerSubscriptionChargeStatus` no backend. */
+export enum SellerSubscriptionChargeStatus {
+  AwaitingGateway = 1,
+  Pending = 2,
+  Paid = 3,
+  Failed = 4,
+  Cancelled = 5,
+}
+
+/** Espelha `SubscriptionPaymentMethod` no backend; vai no corpo como número. */
+export enum SubscriptionPaymentMethod {
+  Pix = 1,
+  CreditCard = 2,
+}
+
 export type BillingPeriodQuery = 'monthly' | 'annual';
 
 export const BILLING_PERIOD_LABELS: Record<SubscriptionBillingPeriod, string> = {
@@ -62,6 +77,36 @@ export function subscriptionPlanPeriodOptions(plan: SellerSubscriptionPlan): Bil
   return options;
 }
 
+/**
+ * Cobrança aberta do ciclo devolvida em `currentCharge`. Os campos de gateway só
+ * vêm preenchidos depois que o lojista inicia um pagamento (PIX pendente ou
+ * cartão em análise). `status` e `billingPeriod` são numéricos no fio.
+ */
+export interface CurrentSubscriptionCharge {
+  chargeId: string;
+  planName: string;
+  amount: number;
+  billingPeriod: SubscriptionBillingPeriod;
+  status: SellerSubscriptionChargeStatus;
+  statusLabel: string;
+  dueDateUtc: string;
+  dueDateLabel: string;
+  billingPeriodStartUtc?: string | null;
+  billingPeriodEndUtc?: string | null;
+  /** O servidor decide quando a cobrança aceita um novo pagamento. */
+  isPayable: boolean;
+  gatewayPaymentId?: string | null;
+  gatewayPaymentMethodId?: string | null;
+  gatewayPaymentTypeId?: string | null;
+  gatewayStatus?: string | null;
+  gatewayStatusDetail?: string | null;
+  qrCode?: string | null;
+  qrCodeBase64?: string | null;
+  ticketUrl?: string | null;
+  paymentExpiresAtUtc?: string | null;
+  paidAtUtc?: string | null;
+}
+
 export interface SellerSubscriptionMyResponse {
   hasSubscription: boolean;
   storeId?: string | null;
@@ -70,16 +115,21 @@ export interface SellerSubscriptionMyResponse {
   planDescription?: string | null;
   planAmount?: number | null;
   billingPeriod?: SubscriptionBillingPeriod | null;
+  billingPeriodLabel?: string | null;
   planLevel?: number | null;
   nextChargeAmount?: number | null;
   trialDays?: number | null;
   trialEndsAtUtc?: string | null;
   isTrialActive?: boolean;
+  isTrialExpired?: boolean;
+  trialDaysRemaining?: number | null;
+  /** Janela de lembrete (`Subscription.DueSoonDays`, padrão 5) calculada no servidor. */
+  isDueSoon?: boolean;
   hasGatewaySubscription?: boolean;
   hasPendingGatewayCharge?: boolean;
   pendingChargeAmount?: number | null;
   pendingChargeDueDateUtc?: string | null;
-  pendingChargeStatus?: string;
+  currentCharge?: CurrentSubscriptionCharge | null;
   billingStatus?: SellerSubscriptionBillingStatus | null;
   nextDueDateUtc?: string | null;
   lastChargeStatus: string;
@@ -146,6 +196,43 @@ export interface ContractSellerSubscriptionResponse {
   trialEndsAtUtc?: string | null;
   nextBillingDateUtc: string;
   awaitingGateway?: boolean;
+}
+
+/**
+ * Configuração devolvida por `GET /api/subscriptions/payment-brick`. A public key
+ * é a de plataforma; valor e e-mail vêm do servidor para o Brick não depender de
+ * dados editáveis no cliente.
+ */
+export interface SubscriptionPaymentBrickConfiguration {
+  publicKey: string;
+  chargeId: string;
+  planName: string;
+  amount: number;
+  amountInCents: number;
+  payerEmail: string;
+  /** O backend ainda não preenche nome/sobrenome; sempre `null` hoje. */
+  payerFirstName: string | null;
+  payerLastName: string | null;
+  maxInstallments: number;
+}
+
+/** Corpo de `POST /api/subscriptions/charges/{chargeId}/payments`. */
+export interface CreateSubscriptionChargePaymentRequest {
+  paymentMethod: SubscriptionPaymentMethod;
+  cardToken?: string | null;
+  paymentMethodId?: string | null;
+  paymentTypeId?: string | null;
+  installments?: number | null;
+  issuerId?: string | null;
+  payerCpf?: string | null;
+}
+
+export interface CreateSubscriptionChargePaymentResponse {
+  charge: CurrentSubscriptionCharge;
+  paymentId: string;
+  status: string;
+  statusDetail?: string | null;
+  isSimulated: boolean;
 }
 
 export interface AdminPlan {

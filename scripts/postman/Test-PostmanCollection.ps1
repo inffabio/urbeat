@@ -43,6 +43,7 @@ $expectedGuardNames = @(
     'PATCH /api/stores/{storeId}/status',
     'DELETE /api/stores/{storeId}/cuisine-types/{cuisineTypeId}',
     'POST /api/subscriptions/contract',
+    'POST /api/subscriptions/charges/{chargeId}/payments',
     'POST /api/stores/{storeId}/publish',
     'POST /api/printer-config/wifi-print',
     'DELETE /api/stores/{storeId}/additionals/{additionalId}',
@@ -151,6 +152,7 @@ $environmentCatalog = @(
     @('customerDocument','secret'), @('sellerDocument','secret'), @('storeDocument','secret'),
     @('storePixKey','secret'), @('asaasWebhookToken','secret'), @('paymentGatewayAccessToken','secret'),
     @('printerBase64Data','secret'), @('printAgentPairingCode','secret'), @('claimToken','secret'),
+    @('chargeId','default'), @('mercadoPagoWebhookSignature','secret'), @('mercadoPagoRequestId','default'),
     @('administratorId','default'), @('newAdminEmail','secret'), @('newCustomerPassword','secret'),
     @('adminAccountToken','secret'), @('rolePromotionToken','secret'), @('whatsappVerifyToken','secret'),
     @('storeContextToken','secret')
@@ -227,7 +229,7 @@ foreach ($folder in $folders) {
     }
 }
 if ($subfolderCount -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderCount" }
-if ($requests.Count -ne 214) { Fail "requisicoes esperadas=214 encontradas=$($requests.Count)" }
+if ($requests.Count -ne 217) { Fail "requisicoes esperadas=217 encontradas=$($requests.Count)" }
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }
@@ -350,13 +352,23 @@ foreach ($r in $requests) {
     if ($accept.Count -ne 1) { Fail "Accept ausente em $($r.Name)" }
     foreach ($h in $headers) {
         if ($h.key -in @('Content-Type','Authorization')) { Fail "header proibido $($h.key) em $($r.Name)" }
-        if ($h.key -notin @('Accept','asaas-access-token','X-Admin-Recovery-Key','X-Admin-Store-Context')) { Fail "header inesperado $($h.key) em $($r.Name)" }
+        $webhookHeaders = @('x-signature','x-request-id')
+        if ($h.key -notin (@('Accept','asaas-access-token','X-Admin-Recovery-Key','X-Admin-Store-Context') + $webhookHeaders)) { Fail "header inesperado $($h.key) em $($r.Name)" }
     }
     if ($r.Name -eq 'POST /api/webhooks/asaas') {
         $asaas = @($headers | Where-Object { $_.key -eq 'asaas-access-token' -and $_.value -eq '{{asaasWebhookToken}}' })
         if ($asaas.Count -ne 1) { Fail 'header asaas-access-token ausente ou invalido' }
     } elseif (@($headers | Where-Object { $_.key -eq 'asaas-access-token' }).Count -gt 0) {
         Fail "header asaas fora do webhook em $($r.Name)"
+    }
+
+    if ($r.Name -eq 'POST /api/webhooks/mercadopago') {
+        $signature = @($headers | Where-Object { $_.key -eq 'x-signature' -and $_.value -eq '{{mercadoPagoWebhookSignature}}' })
+        if ($signature.Count -ne 1) { Fail 'header x-signature ausente ou invalido' }
+        $requestId = @($headers | Where-Object { $_.key -eq 'x-request-id' -and $_.value -eq '{{mercadoPagoRequestId}}' })
+        if ($requestId.Count -ne 1) { Fail 'header x-request-id ausente ou invalido' }
+    } elseif (@($headers | Where-Object { $_.key -in @('x-signature','x-request-id') }).Count -gt 0) {
+        Fail "headers de assinatura fora do webhook do Mercado Pago em $($r.Name)"
     }
 
     if ($r.Name -eq 'POST /api/auth/admin/recover-password') {
@@ -482,7 +494,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 84) { Fail "guard destructive esperado=84 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 85) { Fail "guard destructive esperado=85 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 

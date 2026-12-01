@@ -115,6 +115,12 @@ services:
       CustomerVerification__Infobip__BaseUrl: "${INFOBIP_BASE_URL}"
       CustomerVerification__Infobip__ApiKey: "${INFOBIP_API_KEY}"
       CustomerVerification__Infobip__Sender: "${INFOBIP_SENDER:-Urbeat}"
+      # Mercado Pago (assinatura da loja: PIX + cartão). Vazio desativa a cobrança real.
+      MercadoPago__BaseUrl: "${MercadoPago__BaseUrl:-https://api.mercadopago.com}"
+      MercadoPago__AccessToken: "${MercadoPago__AccessToken:-}"
+      MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
+      MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
+      MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-false}"
     depends_on:
       db:
         condition: service_healthy

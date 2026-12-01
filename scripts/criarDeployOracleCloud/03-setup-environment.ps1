@@ -192,6 +192,65 @@ if ($missingWhatsAppSecrets.Count -gt 0) {
 }
 
 # ─────────────────────────────────────────
+# Mercado Pago (pagamento da assinatura da loja: PIX + cartão via Payment Brick).
+# Credenciais de plataforma: nunca por loja. A resolução segue o padrão do AdminRecovery — o nome
+# de display do Vault é a própria chave de configuração, e um OCID em configs/secrets-map.json com
+# a mesma chave tem prioridade. Valores nunca são impressos; apenas o nome e se resolveu.
+#
+# Sem AccessToken o compose mantém a cobrança real desligada (AllowSimulation=false), então a API
+# responde erro em vez de criar pagamento falso — o deploy continua válido e o lojista vê a falha.
+# ─────────────────────────────────────────
+$mercadoPagoSecretNames = @(
+    "MercadoPago__AccessToken",    # obrigatório para cobrar
+    "MercadoPago__PublicKey",      # Payment Brick no navegador
+    "MercadoPago__WebhooksSecret"  # assinatura secreta do webhook
+)
+
+$mercadoPagoEnvLines = [System.Collections.Generic.List[string]]::new()
+$missingMercadoPagoSecrets = [System.Collections.Generic.List[string]]::new()
+
+foreach ($secretName in $mercadoPagoSecretNames) {
+    $value = $envVars[$secretName]
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        $value = Resolve-VaultSecretByName -SecretName $secretName
+        if (-not [string]::IsNullOrWhiteSpace($value)) {
+            $envVars[$secretName] = $value
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        $missingMercadoPagoSecrets.Add($secretName)
+        continue
+    }
+
+    $mercadoPagoEnvLines.Add("$secretName=$value")
+}
+
+$mercadoPagoEnvLines.Add("MercadoPago__BaseUrl=https://api.mercadopago.com")
+# Cobrança real é o único caminho em produção: simulação fica sempre desligada.
+$mercadoPagoEnvLines.Add("MercadoPago__AllowSimulation=false")
+
+# O webhook é derivado da URL pública da API; sem ela o gateway não notifica e o status da carga
+# só avança pelo polling da tela, então registre isso no log do deploy.
+$mercadoPagoApiBase = ([string]$envVars['URBEAT_API_URL']).Trim().TrimEnd('/')
+if ($mercadoPagoApiBase) {
+    $mercadoPagoEnvLines.Add("MercadoPago__NotificationUrl=$mercadoPagoApiBase/api/webhooks/mercadopago")
+} else {
+    Write-Host "  ⚠️ URBEAT_API_URL não resolvida: MercadoPago__NotificationUrl não será escrita." -ForegroundColor Yellow
+    Write-Host "     Sem notification_url o Mercado Pago não chama api/webhooks/mercadopago." -ForegroundColor Yellow
+}
+
+$mercadoPagoEnvBlock = $mercadoPagoEnvLines -join "`n"
+
+if ($missingMercadoPagoSecrets.Count -gt 0) {
+    Write-Host "  ⚠️ Mercado Pago incompleto; segredos do Vault não resolvidos: $($missingMercadoPagoSecrets -join ', ')" -ForegroundColor Yellow
+    Write-Host "     Crie-os no Vault com o próprio nome de display, ou adicione o OCID em configs/secrets-map.json." -ForegroundColor Yellow
+    Write-Host "     Sem AccessToken a cobrança da assinatura fica desativada (falha explícita, sem simulação)." -ForegroundColor Yellow
+} else {
+    Write-Host "  🔐 Mercado Pago: credenciais de plataforma resolvidas do Vault." -ForegroundColor Green
+}
+
+# ─────────────────────────────────────────
 # Admin recovery (break-glass): the operator publishes two Vault secrets whose display names are
 # exactly the .NET configuration keys, so no secrets-map.json OCID is required.
 #   AdminRecovery__Enabled -> "true"/"false" (anything else keeps the feature disabled)
@@ -317,6 +376,12 @@ Cloudinary__ApiSecret=$($envVars['CLOUDINARY_API_SECRET'])
 # MetaWhatsappWABA/MetaTokenWhatsapp). Empty lines are never emitted: a missing secret sets
 # WhatsApp__WebhookEnabled=false and the API starts with the webhook fail-closed.
 $whatsAppEnvBlock
+
+# ─── Mercado Pago (assinatura da loja: PIX + cartão) ─────────────────
+# Credenciais de plataforma resolvidas do Vault (nome de display = chave de configuração).
+# Linhas vazias nunca são emitidas; AllowSimulation=false faz a API falhar explícita quando o
+# Access Token não chegou, em vez de responder um pagamento falso.
+$mercadoPagoEnvBlock
 
 # ─── Customer Verification SMS ───────────────────────────────
 CUSTOMER_VERIFICATION_CHANNEL=Sms

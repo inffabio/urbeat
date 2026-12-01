@@ -1,17 +1,38 @@
 ﻿import { HttpErrorResponse } from '@angular/common/http';
 import { CommonModule } from '@angular/common';
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { forkJoin } from 'rxjs';
+import {
+  Component,
+  DestroyRef,
+  OnDestroy,
+  OnInit,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription, forkJoin, lastValueFrom, switchMap, timer } from 'rxjs';
+import { MercadoPagoBrickService } from '../../core/services/mercadopago-brick.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
-import { formatSaoPauloDate } from '../../core/utils/sao-paulo-date.helper';
+import type {
+  MercadoPagoBrickController,
+  MercadoPagoCardFormData,
+} from '../../core/services/mercadopago-sdk.types';
+import {
+  formatSaoPauloDate,
+  formatSaoPauloDateTime,
+} from '../../core/utils/sao-paulo-date.helper';
 import {
   BILLING_PERIOD_LABELS,
   BillingPeriodOption,
+  CreateSubscriptionChargePaymentResponse,
+  CurrentSubscriptionCharge,
   SellerSubscriptionBillingStatus,
   SellerSubscriptionChargeHistoryItem,
+  SellerSubscriptionChargeStatus,
   SellerSubscriptionMyResponse,
   SellerSubscriptionPlan,
   SubscriptionBillingPeriod,
+  SubscriptionPaymentMethod,
   subscriptionPlanPeriodOptions,
 } from '../../shared/models/subscription.model';
 
@@ -24,10 +45,33 @@ export type SellerSubscriptionDisplayState =
   | 'blocked'
   | 'cancelled';
 
+export type SubscriptionPaymentTab = 'pix' | 'card';
+
+/** Id fixo do container: o Brick é montado dentro do elemento que já está no DOM. */
+const CARD_BRICK_CONTAINER_ID = 'mp-subscription-payment-brick';
+/** O polling só existe enquanto o gateway ainda não confirmou; 5s é o ritmo do webhook. */
+const CHARGE_POLL_INTERVAL_MS = 5_000;
+
+/**
+ * Recusa de cartão devolvida como 200 (cobrança em `Failed`). A mensagem do gateway já está em
+ * `cardError`; o erro existe só para rejeitar a promessa do `onSubmit` do Brick — promessa
+ * resolvida faria o SDK limpar o formulário e o lojista não conseguiria corrigir os dados.
+ */
+class CardPaymentDeclinedError extends Error {
+  constructor() {
+    super('card-payment-declined');
+    this.name = 'CardPaymentDeclinedError';
+  }
+}
+
 /**
  * Visão do lojista sobre a própria assinatura. O lojista nunca administra o
  * catálogo: a tela mostra o plano contratado e, quando o catálogo tem mais de
  * um plano, oferece somente upgrade para um nível superior.
+ *
+ * O pagamento do ciclo é feito aqui com PIX (QR gerado pelo servidor) ou cartão
+ * de crédito (Payment Brick do Mercado Pago). O servidor é a única autoridade
+ * sobre valor, vencimento e se a cobrança ainda aceita pagamento.
  */
 @Component({
   selector: 'app-seller-subscription-page',
@@ -36,11 +80,14 @@ export type SellerSubscriptionDisplayState =
   templateUrl: './seller-subscription-page.component.html',
   styleUrl: './seller-subscription-page.component.scss',
 })
-export class SellerSubscriptionPageComponent implements OnInit {
+export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
   private readonly subscriptions = inject(SubscriptionService);
+  private readonly bricks = inject(MercadoPagoBrickService);
+  private readonly destroyRef = inject(DestroyRef);
 
   readonly BillingStatus = SellerSubscriptionBillingStatus;
   readonly BillingPeriod = SubscriptionBillingPeriod;
+  readonly ChargeStatus = SellerSubscriptionChargeStatus;
   readonly loading = signal(true);
   readonly error = signal(false);
   readonly subscription = signal<SellerSubscriptionMyResponse | null>(null);
@@ -54,6 +101,37 @@ export class SellerSubscriptionPageComponent implements OnInit {
   readonly contracting = signal(false);
   readonly contractError = signal<string | null>(null);
   readonly contractSuccess = signal<string | null>(null);
+
+  /** Cobrança do ciclo em exibição; o polling sobrescreve o snapshot de `my`. */
+  readonly liveCharge = signal<CurrentSubscriptionCharge | null>(null);
+  readonly paymentTab = signal<SubscriptionPaymentTab>('pix');
+  readonly pixCpf = signal('');
+  readonly pixSubmitting = signal(false);
+  readonly pixError = signal<string | null>(null);
+  readonly copyFeedback = signal<string | null>(null);
+  readonly cardSubmitting = signal(false);
+  readonly cardError = signal<string | null>(null);
+  readonly brickLoading = signal(false);
+  readonly brickReady = signal(false);
+  readonly brickError = signal<string | null>(null);
+  readonly paymentSuccess = signal<string | null>(null);
+  /**
+   * Falha da checagem manual do pagamento. Tem sinal próprio porque os botões
+   * "Verificar agora" aparecem também fora das abas, onde `cardError` não é renderizado.
+   */
+  readonly checkError = signal<string | null>(null);
+
+  private pollSubscription: Subscription | null = null;
+  private cardController: MercadoPagoBrickController | null = null;
+  private brickTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastChargeId: string | null = null;
+  private destroyed = false;
+
+  readonly charge = computed<CurrentSubscriptionCharge | null>(
+    () => this.liveCharge() ?? this.subscription()?.currentCharge ?? null,
+  );
+
+  readonly pixCpfLabel = computed(() => formatCpfDigits(this.pixCpf()));
 
   readonly selectedPlan = computed<SellerSubscriptionPlan | null>(() => {
     const selectedId = this.selectedPlanId();
@@ -114,13 +192,14 @@ export class SellerSubscriptionPageComponent implements OnInit {
     if (current.isTrialActive) {
       return 'trial';
     }
-    if (current.hasGatewaySubscription) {
-      if (current.billingStatus === SellerSubscriptionBillingStatus.DueSoon) {
-        return 'due-soon';
-      }
-      return this.isDueSoon(current.nextDueDateUtc) ? 'due-soon' : 'active';
+    // A janela de lembrete é calculada no servidor (`Subscription.DueSoonDays`).
+    if (current.isDueSoon) {
+      return 'due-soon';
     }
-    return current.hasPendingGatewayCharge || current.planId ? 'active' : 'none';
+    if (this.charge() || current.hasGatewaySubscription) {
+      return 'active';
+    }
+    return current.planId ? 'active' : 'none';
   });
 
   readonly needsRegularization = computed(() => {
@@ -169,25 +248,26 @@ export class SellerSubscriptionPageComponent implements OnInit {
   readonly stateCopy = computed(() => {
     const current = this.subscription();
     if (!current) return '';
+    const charge = this.charge();
+    const amount = this.formatCurrency(charge?.amount ?? current.nextChargeAmount ?? current.planAmount);
 
     switch (this.displayState()) {
       case 'trial': {
         const trialEnd = this.formatDateValue(current.trialEndsAtUtc);
-        const amount = this.formatCurrency(current.nextChargeAmount ?? current.planAmount);
-        const dueDate = this.formatDateValue(current.nextDueDateUtc);
-        return `Seu período grátis vai até ${trialEnd}. A primeira cobrança de ${amount} está prevista para ${dueDate}.`;
+        const dueDate = this.formatDateValue(charge?.dueDateUtc ?? current.nextDueDateUtc);
+        return `Seu período grátis vai até ${trialEnd}. A primeira cobrança de ${amount} vence em ${dueDate}.`;
       }
       case 'active':
-        if (current.hasPendingGatewayCharge) {
-          return `Sua assinatura está ativa. O boleto de ${this.formatCurrency(current.pendingChargeAmount ?? current.planAmount)} está aguardando a integração de gateway.`;
+        if (charge) {
+          return `Sua assinatura está ativa. A cobrança de ${amount} vence em ${this.formatDateValue(charge.dueDateUtc)}.`;
         }
         return `Sua assinatura está em dia. Próxima cobrança de ${this.formatCurrency(current.planAmount)} em ${this.formatDateValue(current.nextDueDateUtc)}.`;
       case 'due-soon':
-        return `Sua mensalidade vence em ${this.formatDateValue(current.nextDueDateUtc)}. A cobrança será gerada quando a integração de gateway estiver disponível.`;
+        return `Sua mensalidade de ${amount} vence em ${this.formatDateValue(charge?.dueDateUtc ?? current.nextDueDateUtc)}. Pague com PIX ou cartão abaixo para manter a loja ativa.`;
       case 'overdue':
-        return 'A mensalidade está atrasada. A regularização online ainda não está disponível; fale com o suporte para orientar o pagamento.';
+        return 'A mensalidade está atrasada. Pague com PIX ou cartão abaixo para regularizar a assinatura e liberar o bloqueio da loja.';
       case 'blocked':
-        return 'A loja está bloqueada por inadimplência. Fale com o suporte para regularizar a mensalidade e reabrir a loja.';
+        return 'A loja está bloqueada por inadimplência. Pague a mensalidade abaixo para liberar o bloqueio; a loja volta a abrir quando você publicá-la novamente.';
       case 'cancelled':
         return 'A assinatura foi cancelada. Fale com o suporte para contratar um novo plano.';
       default:
@@ -199,7 +279,7 @@ export class SellerSubscriptionPageComponent implements OnInit {
     const current = this.subscription();
     if (!current) return null;
     if (this.planChangesBlocked()) {
-      return 'Regularize a assinatura com o suporte antes de solicitar qualquer troca de plano.';
+      return 'Pague a mensalidade desta página antes de solicitar qualquer troca de plano.';
     }
     if (this.hasNoPlan()) {
       return 'Sua loja ainda não possui plano vinculado. Escolha um plano ativo para regularizar a assinatura.';
@@ -218,6 +298,12 @@ export class SellerSubscriptionPageComponent implements OnInit {
     this.loadPlans();
   }
 
+  ngOnDestroy(): void {
+    this.destroyed = true;
+    this.stopPolling();
+    this.destroyBrick();
+  }
+
   load(): void {
     this.loading.set(true);
     this.error.set(false);
@@ -229,6 +315,7 @@ export class SellerSubscriptionPageComponent implements OnInit {
       next: ({ subscription, charges }) => {
         this.subscription.set(subscription);
         this.charges.set(charges);
+        this.syncPaymentState(subscription.currentCharge ?? null);
         this.loading.set(false);
       },
       error: () => {
@@ -263,6 +350,11 @@ export class SellerSubscriptionPageComponent implements OnInit {
   refresh(): void {
     this.contractError.set(null);
     this.contractSuccess.set(null);
+    this.paymentSuccess.set(null);
+    this.checkError.set(null);
+    this.pixError.set(null);
+    this.cardError.set(null);
+    this.brickError.set(null);
     this.load();
     this.loadPlans();
   }
@@ -319,7 +411,7 @@ export class SellerSubscriptionPageComponent implements OnInit {
         this.selectedPlanId.set(null);
         this.selectedPeriod.set(null);
         this.contractSuccess.set(
-          `${contract.planName} ativado no período ${BILLING_PERIOD_LABELS[contract.billingPeriod].toLowerCase()}. A cobrança de ${this.formatCurrency(contract.planAmount)} está aguardando a integração de gateway.`,
+          `${contract.planName} ativado no período ${BILLING_PERIOD_LABELS[contract.billingPeriod].toLowerCase()}. A cobrança de ${this.formatCurrency(contract.planAmount)} está disponível para pagamento abaixo.`,
         );
         this.load();
         this.loadPlans();
@@ -336,6 +428,156 @@ export class SellerSubscriptionPageComponent implements OnInit {
         }
       },
     });
+  }
+
+  selectPaymentTab(tab: SubscriptionPaymentTab): void {
+    if (this.paymentTab() === tab) return;
+    this.paymentTab.set(tab);
+    this.pixError.set(null);
+    this.cardError.set(null);
+    this.brickError.set(null);
+    this.copyFeedback.set(null);
+    if (tab === 'card') {
+      this.scheduleBrickMount();
+    } else {
+      this.destroyBrick();
+    }
+  }
+
+  /**
+   * Navegação por setas do padrão ARIA de abas: só a aba ativa fica no tab order
+   * (roving tabindex) e as setas, Home e End movem o foco entre elas.
+   */
+  onPaymentTabKeydown(event: KeyboardEvent, tab: SubscriptionPaymentTab): void {
+    let target: SubscriptionPaymentTab | null = null;
+
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        target = tab === 'pix' ? 'card' : 'pix';
+        break;
+      case 'Home':
+        target = 'pix';
+        break;
+      case 'End':
+        target = 'card';
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+
+    if (target === tab) return;
+
+    this.selectPaymentTab(target);
+
+    const container = (event.currentTarget as HTMLElement | null)?.parentElement;
+    const tabId = target === 'pix' ? 'payment-tab-pix' : 'payment-tab-card';
+    container?.querySelector<HTMLElement>(`#${tabId}`)?.focus();
+  }
+
+  onPixCpfInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    if (!input) return;
+    const digits = input.value.replace(/\D/g, '').slice(0, 11);
+    input.value = formatCpfDigits(digits);
+    this.pixCpf.set(digits);
+    this.pixError.set(null);
+  }
+
+  startPixPayment(): void {
+    const charge = this.charge();
+    if (!charge?.isPayable || this.pixSubmitting()) return;
+
+    const cpf = this.pixCpf().replace(/\D/g, '');
+    if (cpf.length !== 11) {
+      this.pixError.set('Informe um CPF válido para pagar com PIX.');
+      return;
+    }
+
+    this.pixSubmitting.set(true);
+    this.pixError.set(null);
+    this.paymentSuccess.set(null);
+
+    this.subscriptions
+      .createChargePayment(charge.chargeId, {
+        paymentMethod: SubscriptionPaymentMethod.Pix,
+        payerCpf: cpf,
+      })
+      .subscribe({
+        next: (response) => {
+          this.pixSubmitting.set(false);
+          this.pixCpf.set('');
+          this.applyPaymentResult(response);
+          if (response.charge.status === SellerSubscriptionChargeStatus.Failed) {
+            // A recusa também pode vir como 200 com a cobrança em `Failed`: sem este
+            // aviso o lojista concluiria que o QR foi gerado e nada apareceria na tela.
+            this.pixError.set(
+              this.rejectionMessage(
+                response.charge.statusLabel,
+                'Não foi possível gerar o PIX. Tente novamente ou pague com cartão.',
+              ),
+            );
+          }
+        },
+        error: (error: unknown) => {
+          this.pixSubmitting.set(false);
+          this.pixError.set(this.paymentErrorMessage(error));
+        },
+      });
+  }
+
+  async copyPixCode(code: string | null | undefined): Promise<void> {
+    const value = typeof code === 'string' ? code.trim() : '';
+    if (!value) return;
+    if (!navigator.clipboard) {
+      this.copyFeedback.set('Selecione o código e copie manualmente.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      this.copyFeedback.set('Código PIX copiado.');
+    } catch {
+      this.copyFeedback.set('Selecione o código e copie manualmente.');
+    }
+  }
+
+  checkChargeNow(): void {
+    const charge = this.charge();
+    if (!charge) return;
+    this.checkError.set(null);
+    this.subscriptions.getCharge(charge.chargeId).subscribe({
+      next: (updated) => {
+        this.syncPaymentState(updated);
+        if (updated.status === SellerSubscriptionChargeStatus.Paid) {
+          this.paymentSuccess.set('Pagamento confirmado. Sua assinatura está em dia.');
+          this.load();
+        }
+      },
+      error: () => {
+        // A checagem é manual e não pode falhar em silêncio: sem o aviso o lojista
+        // conclui que o pagamento não foi recebido.
+        this.paymentSuccess.set(null);
+        this.checkError.set('Não foi possível verificar o pagamento agora. Tente novamente em instantes.');
+      },
+    });
+  }
+
+  retryBrick(): void {
+    this.brickError.set(null);
+    this.destroyBrick();
+    this.scheduleBrickMount();
+  }
+
+  qrImageSrc(charge: CurrentSubscriptionCharge): string | null {
+    const base64 = typeof charge.qrCodeBase64 === 'string' ? charge.qrCodeBase64.trim() : '';
+    return base64 ? `data:image/png;base64,${base64}` : null;
+  }
+
+  formatDateTime(value: string | null | undefined): string {
+    if (!value) return 'Sem data';
+    return formatSaoPauloDateTime(value);
   }
 
   stateIcon(): string {
@@ -357,7 +599,12 @@ export class SellerSubscriptionPageComponent implements OnInit {
   }
 
   billingPeriodLabel(current: SellerSubscriptionMyResponse): string {
+    if (current.billingPeriodLabel) return current.billingPeriodLabel;
     return current.billingPeriod ? BILLING_PERIOD_LABELS[current.billingPeriod] : 'Mensal';
+  }
+
+  chargePeriodLabel(charge: CurrentSubscriptionCharge): string {
+    return BILLING_PERIOD_LABELS[charge.billingPeriod] ?? 'Mensal';
   }
 
   planMeta(current: SellerSubscriptionMyResponse): string {
@@ -368,14 +615,30 @@ export class SellerSubscriptionPageComponent implements OnInit {
     return `${this.formatCurrency(current.planAmount)}/${period === 'anual' ? 'ano' : 'mês'}`;
   }
 
+  trialMeta(current: SellerSubscriptionMyResponse): string {
+    if (current.isTrialActive) {
+      const remaining = current.trialDaysRemaining ?? null;
+      if (remaining != null && remaining > 0) {
+        return `Faltam ${remaining} ${remaining === 1 ? 'dia' : 'dias'}. Depois dessa data a assinatura passa a ser cobrada.`;
+      }
+      return 'Depois dessa data a assinatura passa a ser cobrada.';
+    }
+    if (current.isTrialExpired) {
+      return 'O período grátis terminou e a cobrança está em aberto.';
+    }
+    return 'O plano atual não possui período grátis ativo.';
+  }
+
   nextChargeDate(current: SellerSubscriptionMyResponse): string {
     if (this.displayState() === 'none') return 'Após contratar';
-    return this.formatDate(current.nextDueDateUtc);
+    const charge = this.charge();
+    return this.formatDate(charge?.dueDateUtc ?? current.nextDueDateUtc);
   }
 
   nextChargeMeta(current: SellerSubscriptionMyResponse): string {
-    if (current.hasPendingGatewayCharge) {
-      return 'Boleto aguardando integração';
+    const charge = this.charge();
+    if (charge) {
+      return `${charge.statusLabel} · ${this.formatCurrency(charge.amount)}`;
     }
     const value = current.nextChargeAmount ?? current.planAmount;
     if (this.displayState() === 'none') {
@@ -402,6 +665,76 @@ export class SellerSubscriptionPageComponent implements OnInit {
         return 'Cancelada';
       default:
         return 'Não contratada';
+    }
+  }
+
+  /** Status textual do histórico; o backend envia o gateway em snake_case. */
+  chargeStatusLabel(charge: SellerSubscriptionChargeHistoryItem): string {
+    if (charge.paidAtUtc) {
+      return `Pago em ${this.formatDate(charge.paidAtUtc)}`;
+    }
+    switch ((charge.gatewayStatus ?? '').toLowerCase()) {
+      case 'approved':
+        return 'Pago';
+      case 'pending':
+      case 'in_process':
+      case 'authorized':
+        return 'Pagamento em análise';
+      case 'awaiting_gateway':
+        return 'Aguardando pagamento';
+      case 'rejected':
+        return 'Pagamento recusado';
+      case 'cancelled':
+        return 'Pagamento cancelado';
+      case 'refunded':
+      case 'charged_back':
+        return 'Pagamento estornado';
+      default:
+        break;
+    }
+    if (charge.billingStatus === SellerSubscriptionBillingStatus.Overdue
+      || charge.billingStatus === SellerSubscriptionBillingStatus.Blocked) {
+      return 'Cobrança vencida';
+    }
+    return this.statusLabel(charge.billingStatus);
+  }
+
+  chargeStatusClass(charge: SellerSubscriptionChargeHistoryItem): string {
+    if (charge.paidAtUtc || (charge.gatewayStatus ?? '').toLowerCase() === 'approved') {
+      return 'is-success';
+    }
+    switch ((charge.gatewayStatus ?? '').toLowerCase()) {
+      case 'pending':
+      case 'in_process':
+      case 'authorized':
+        return 'is-warning';
+      case 'rejected':
+      case 'cancelled':
+      case 'refunded':
+      case 'charged_back':
+        return 'is-danger';
+      default:
+        break;
+    }
+    if (charge.billingStatus === SellerSubscriptionBillingStatus.Overdue
+      || charge.billingStatus === SellerSubscriptionBillingStatus.Blocked) {
+      return 'is-danger';
+    }
+    return 'is-neutral';
+  }
+
+  chargeBadgeClass(charge: CurrentSubscriptionCharge): string {
+    switch (charge.status) {
+      case SellerSubscriptionChargeStatus.Paid:
+        return 'is-success';
+      case SellerSubscriptionChargeStatus.Pending:
+        return 'is-warning';
+      case SellerSubscriptionChargeStatus.Failed:
+        return 'is-danger';
+      case SellerSubscriptionChargeStatus.Cancelled:
+        return 'is-neutral';
+      default:
+        return 'is-neutral';
     }
   }
 
@@ -443,16 +776,267 @@ export class SellerSubscriptionPageComponent implements OnInit {
   }
 
   /**
-   * O backend não emite DueSoon hoje; para assinaturas contratadas, o vencimento
-   * nos próximos cinco dias é apresentado como "vencendo" sem alterar o status
-   * autoritativo retornado pela API.
+   * O Brick nunca é montado com a cobrança já paga ou aguardando o gateway: ou
+   * existe um container no DOM (aba do cartão), ou o formulário nem aparece.
    */
-  private isDueSoon(value: string | null | undefined): boolean {
-    if (!value) return false;
-    const dueDate = new Date(value).getTime();
-    if (Number.isNaN(dueDate)) return false;
-    const remaining = dueDate - Date.now();
-    return remaining >= 0 && remaining <= 5 * 24 * 60 * 60 * 1000;
+  private scheduleBrickMount(): void {
+    this.clearBrickTimer();
+    // Dá um tick para o `@if` da aba renderizar o container antes do Brick.
+    this.brickTimer = setTimeout(() => {
+      this.brickTimer = null;
+      void this.mountCardForm();
+    }, 0);
+  }
+
+  private async mountCardForm(): Promise<void> {
+    const charge = this.charge();
+    if (!charge?.isPayable || this.cardController || this.brickLoading()) return;
+
+    this.brickLoading.set(true);
+    this.brickError.set(null);
+    this.brickReady.set(false);
+
+    try {
+      const config = await lastValueFrom(
+        this.subscriptions.getPaymentBrickConfiguration(charge.chargeId),
+      );
+
+      // A tela pode ter sido destruída (navegação, troca de rota) enquanto as duas
+      // chamadas assíncronas estavam em andamento: montar o Brick depois disso deixaria
+      // um formulário órfão no DOM e callbacks escrevendo em signals mortas.
+      if (this.destroyed) {
+        return;
+      }
+
+      const controller = await this.bricks.createPaymentBrick({
+        publicKey: config.publicKey,
+        containerId: CARD_BRICK_CONTAINER_ID,
+        amount: config.amount,
+        payerEmail: config.payerEmail,
+        callbacks: {
+          onReady: () => {
+            this.brickLoading.set(false);
+            this.brickReady.set(true);
+          },
+          onSubmit: (cardFormData) => this.submitCardPayment(charge.chargeId, cardFormData),
+          onError: (brickError) => {
+            this.brickLoading.set(false);
+            this.brickError.set(
+              brickError?.message?.trim()
+                || 'Não foi possível carregar o formulário do cartão. Use o PIX ou tente novamente.',
+            );
+          },
+        },
+      });
+
+      if (this.destroyed) {
+        try {
+          void controller?.unmount();
+        } catch {
+          // A tela já não existe; nada a limpar no DOM.
+        }
+        return;
+      }
+
+      if (!controller) {
+        this.brickLoading.set(false);
+        this.brickError.set('O formulário de cartão não carregou. Verifique sua conexão ou pague com PIX.');
+        return;
+      }
+
+      this.cardController = controller;
+    } catch {
+      if (this.destroyed) return;
+      this.brickLoading.set(false);
+      this.brickError.set('O formulário de cartão não carregou. Verifique sua conexão ou pague com PIX.');
+    }
+  }
+
+  private async submitCardPayment(
+    chargeId: string,
+    cardFormData: MercadoPagoCardFormData,
+  ): Promise<void> {
+    const token = typeof cardFormData.token === 'string' ? cardFormData.token.trim() : '';
+    if (!token) {
+      this.cardError.set('Não foi possível tokenizar o cartão. Revise os dados e tente novamente.');
+      // Rejeitar mantém o Brick montado para o lojista corrigir os dados.
+      throw new Error('card-token-missing');
+    }
+
+    this.cardSubmitting.set(true);
+    this.cardError.set(null);
+    this.paymentSuccess.set(null);
+
+    try {
+      const response = await lastValueFrom(
+        this.subscriptions.createChargePayment(chargeId, {
+          paymentMethod: SubscriptionPaymentMethod.CreditCard,
+          cardToken: token,
+          paymentMethodId: cardFormData.payment_method_id ?? null,
+          paymentTypeId: cardFormData.payment_type_id ?? null,
+          installments: cardFormData.installments ?? null,
+          issuerId: cardFormData.issuer_id ?? null,
+          payerCpf: cardFormData.payer?.identification?.number ?? null,
+        }),
+      );
+      this.applyPaymentResult(response);
+
+      if (response.charge.status === SellerSubscriptionChargeStatus.Failed) {
+        // Recusa de cartão chega como 200 com a cobrança em `Failed`. O Brick fica montado
+        // para o lojista corrigir os dados, o motivo é o rótulo do servidor e a promessa é
+        // rejeitada para o SDK não tratar a submissão como concluída.
+        this.cardError.set(
+          this.rejectionMessage(
+            response.charge.statusLabel,
+            'O cartão não foi aprovado. Revise os dados ou pague com PIX.',
+          ),
+        );
+        throw new CardPaymentDeclinedError();
+      }
+
+      this.destroyBrick();
+    } catch (error) {
+      if (!(error instanceof CardPaymentDeclinedError)) {
+        this.cardError.set(this.paymentErrorMessage(error));
+      }
+      throw error;
+    } finally {
+      this.cardSubmitting.set(false);
+    }
+  }
+
+  private applyPaymentResult(response: CreateSubscriptionChargePaymentResponse): void {
+    this.liveCharge.set(response.charge);
+
+    if (response.charge.status === SellerSubscriptionChargeStatus.Paid) {
+      this.paymentSuccess.set(
+        `Pagamento de ${this.formatCurrency(response.charge.amount)} confirmado. Sua assinatura está em dia.`,
+      );
+      this.stopPolling();
+      this.destroyBrick();
+      this.load();
+      return;
+    }
+
+    if (response.charge.status === SellerSubscriptionChargeStatus.Pending) {
+      this.startPolling(response.charge.chargeId);
+    }
+  }
+
+  /**
+   * Cobrança em aberto e pagável vem do servidor; o painel nunca decide sozinho
+   * se um cartão vencido pode ser pago novamente.
+   */
+  private syncPaymentState(charge: CurrentSubscriptionCharge | null): void {
+    const chargeId = charge?.chargeId ?? null;
+    if (chargeId !== this.lastChargeId) {
+      this.lastChargeId = chargeId;
+      this.paymentTab.set('pix');
+      this.checkError.set(null);
+      this.pixError.set(null);
+      this.cardError.set(null);
+      this.brickError.set(null);
+      this.copyFeedback.set(null);
+      this.destroyBrick();
+    }
+
+    this.liveCharge.set(charge);
+    this.stopPolling();
+
+    if (!charge?.isPayable) {
+      this.destroyBrick();
+    }
+
+    if (charge && charge.status === SellerSubscriptionChargeStatus.Pending && !charge.isPayable) {
+      this.startPolling(charge.chargeId);
+    }
+  }
+
+  private startPolling(chargeId: string): void {
+    this.stopPolling();
+
+    this.pollSubscription = timer(0, CHARGE_POLL_INTERVAL_MS)
+      .pipe(
+        switchMap(() => this.subscriptions.getCharge(chargeId, { background: true })),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (charge) => {
+          this.liveCharge.set(charge);
+          if (charge.status === SellerSubscriptionChargeStatus.Paid) {
+            this.stopPolling();
+            this.paymentSuccess.set('Pagamento confirmado. Sua assinatura está em dia.');
+            this.load();
+            return;
+          }
+          if (charge.status !== SellerSubscriptionChargeStatus.Pending || charge.isPayable) {
+            this.stopPolling();
+          }
+        },
+        error: () => this.stopPolling(),
+      });
+  }
+
+  private stopPolling(): void {
+    this.pollSubscription?.unsubscribe();
+    this.pollSubscription = null;
+  }
+
+  private destroyBrick(): void {
+    this.clearBrickTimer();
+    const controller = this.cardController;
+    this.cardController = null;
+    this.brickReady.set(false);
+    this.brickLoading.set(false);
+    if (!controller) return;
+    try {
+      void controller.unmount();
+    } catch {
+      // O Brick já saiu do DOM (troca de aba durante o unmount).
+    }
+  }
+
+  private clearBrickTimer(): void {
+    if (this.brickTimer === null) return;
+    clearTimeout(this.brickTimer);
+    this.brickTimer = null;
+  }
+
+  /**
+   * Recusa síncrona: o servidor devolve 200 com a cobrança em `Failed` e o motivo no
+   * `statusLabel`. O rótulo é texto final para o lojista; sem ele, usa o texto padrão.
+   */
+  private rejectionMessage(statusLabel: string | null | undefined, fallback: string): string {
+    const label = typeof statusLabel === 'string' ? statusLabel.trim() : '';
+    if (!label) return fallback;
+    const sentence = label.endsWith('.') ? label.slice(0, -1) : label;
+    return `${sentence}. ${fallback}`;
+  }
+
+  /** 400/409 vêm com `{ error }` do servidor; o texto dele é a melhor mensagem. */
+  private paymentErrorMessage(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      const body: unknown = error.error;
+      if (typeof body === 'string' && body.trim()) return body.trim();
+      if (body && typeof body === 'object' && 'error' in body) {
+        const message = (body as { error?: unknown }).error;
+        if (typeof message === 'string' && message.trim()) return message.trim();
+      }
+      switch (error.status) {
+        case 401:
+        case 403:
+          return 'Sua sessão expirou. Entre novamente para concluir o pagamento.';
+        case 404:
+          return 'Esta cobrança não está mais disponível. Atualize a página.';
+        case 409:
+          return 'Esta cobrança não aceita um novo pagamento. Atualize a página.';
+        case 502:
+          return 'O Mercado Pago não respondeu. Tente novamente em instantes.';
+        default:
+          return 'Não foi possível processar o pagamento agora. Tente novamente.';
+      }
+    }
+    return 'Não foi possível processar o pagamento agora. Tente novamente.';
   }
 
   private contractErrorMessage(error: unknown): string {
@@ -472,4 +1056,13 @@ export class SellerSubscriptionPageComponent implements OnInit {
     }
     return 'Não foi possível concluir a alteração agora. Tente novamente em instantes.';
   }
+}
+
+/** Mantém o CPF visível no formato do documento enquanto o sinal guarda só dígitos. */
+function formatCpfDigits(digits: string): string {
+  const value = digits.replace(/\D/g, '').slice(0, 11);
+  if (value.length <= 3) return value;
+  if (value.length <= 6) return `${value.slice(0, 3)}.${value.slice(3)}`;
+  if (value.length <= 9) return `${value.slice(0, 3)}.${value.slice(3, 6)}.${value.slice(6)}`;
+  return `${value.slice(0, 3)}.${value.slice(3, 6)}.${value.slice(6, 9)}-${value.slice(9)}`;
 }

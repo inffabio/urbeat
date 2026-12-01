@@ -1,12 +1,16 @@
 import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
+import { MercadoPagoBrickService } from '../../core/services/mercadopago-brick.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
-import { formatSaoPauloDate } from '../../core/utils/sao-paulo-date.helper';
+import { formatSaoPauloDate, formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import {
+  CurrentSubscriptionCharge,
   SellerSubscriptionBillingStatus,
+  SellerSubscriptionChargeStatus,
   SellerSubscriptionPlan,
   SubscriptionBillingPeriod,
+  SubscriptionPaymentMethod,
 } from '../../shared/models/subscription.model';
 import { SellerSubscriptionPageComponent } from './seller-subscription-page.component';
 
@@ -29,6 +33,23 @@ function plan(overrides: Partial<SellerSubscriptionPlan>): SellerSubscriptionPla
   };
 }
 
+function charge(overrides: Partial<CurrentSubscriptionCharge> = {}): CurrentSubscriptionCharge {
+  return {
+    chargeId: 'charge:1',
+    planName: 'Começar',
+    amount: 19.9,
+    billingPeriod: SubscriptionBillingPeriod.Monthly,
+    status: SellerSubscriptionChargeStatus.AwaitingGateway,
+    statusLabel: 'Aguardando pagamento',
+    dueDateUtc: '2026-12-03T00:00:00Z',
+    dueDateLabel: '03/12/2026',
+    billingPeriodStartUtc: '2026-11-03T00:00:00Z',
+    billingPeriodEndUtc: '2026-12-03T00:00:00Z',
+    isPayable: true,
+    ...overrides,
+  };
+}
+
 const BASE_PLAN = plan({ id: 'plan-base', name: 'Começar', level: 0 });
 const GROWTH_PLAN = plan({ id: 'plan-growth', name: 'Crescer', level: 1, monthlyAmount: 39.9, amount: 39.9, annualAmount: 407 });
 const PREMIUM_PLAN = plan({ id: 'plan-premium', name: 'Profissional', level: 2, monthlyAmount: 79.9, amount: 79.9, annualAmount: 767.04 });
@@ -39,19 +60,45 @@ describe('SellerSubscriptionPageComponent', () => {
     listMyCharges: jest.Mock;
     listPlans: jest.Mock;
     contract: jest.Mock;
+    getPaymentBrickConfiguration: jest.Mock;
+    createChargePayment: jest.Mock;
+    getCharge: jest.Mock;
   };
+  let brickServiceMock: { createPaymentBrick: jest.Mock; load: jest.Mock };
+  let unmountMock: jest.Mock;
 
   beforeEach(async () => {
+    unmountMock = jest.fn().mockResolvedValue(undefined);
     subscriptionServiceMock = {
       getMySubscription: jest.fn(),
       listMyCharges: jest.fn().mockReturnValue(of([])),
       listPlans: jest.fn().mockReturnValue(of([BASE_PLAN])),
       contract: jest.fn(),
+      getPaymentBrickConfiguration: jest.fn().mockReturnValue(of({
+        publicKey: 'public-key',
+        chargeId: 'charge:1',
+        planName: 'Começar',
+        amount: 19.9,
+        amountInCents: 1990,
+        payerEmail: 'loja@urbeat.com',
+        payerFirstName: null,
+        payerLastName: null,
+        maxInstallments: 12,
+      })),
+      createChargePayment: jest.fn(),
+      getCharge: jest.fn().mockReturnValue(of(charge())),
+    };
+    brickServiceMock = {
+      load: jest.fn(),
+      createPaymentBrick: jest.fn().mockResolvedValue({ unmount: unmountMock }),
     };
 
     await TestBed.configureTestingModule({
       imports: [SellerSubscriptionPageComponent],
-      providers: [{ provide: SubscriptionService, useValue: subscriptionServiceMock }],
+      providers: [
+        { provide: SubscriptionService, useValue: subscriptionServiceMock },
+        { provide: MercadoPagoBrickService, useValue: brickServiceMock },
+      ],
     }).compileComponents();
   });
 
@@ -61,7 +108,18 @@ describe('SellerSubscriptionPageComponent', () => {
     return fixture;
   }
 
-  it('renders the contracted plan, period, trial, snapshot amount and pending boleto state', () => {
+  async function flush(fixture: ReturnType<typeof create>): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  function buttonByText(fixture: ReturnType<typeof create>, text: string): HTMLButtonElement | undefined {
+    return Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
+      .find((button) => (button.textContent ?? '').trim().includes(text));
+  }
+
+  it('renders the contracted plan, period and trial from the server snapshot', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -70,15 +128,14 @@ describe('SellerSubscriptionPageComponent', () => {
       planDescription: 'Plano de entrada',
       planAmount: 214.92,
       billingPeriod: SubscriptionBillingPeriod.Annual,
+      billingPeriodLabel: 'Anual',
       planLevel: 0,
       trialDays: 15,
       trialEndsAtUtc: '2026-12-03T00:00:00Z',
       isTrialActive: true,
+      trialDaysRemaining: 4,
       hasGatewaySubscription: false,
-      hasPendingGatewayCharge: true,
-      pendingChargeAmount: 214.92,
-      pendingChargeDueDateUtc: '2026-12-03T00:00:00Z',
-      pendingChargeStatus: 'Boleto aguardando integração',
+      currentCharge: charge({ billingPeriod: SubscriptionBillingPeriod.Annual, amount: 214.92 }),
       billingStatus: SellerSubscriptionBillingStatus.Active,
       nextDueDateUtc: '2026-12-03T00:00:00Z',
       lastChargeStatus: 'Periodo gratuito',
@@ -93,10 +150,522 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(text).toContain('Periodicidade');
     expect(text).toContain('Anual');
     expect(text).toContain('Período grátis');
+    expect(text).toContain('Faltam 4 dias');
     expect(text).toContain('214,92');
-    expect(text).toContain('Boleto aguardando integração');
     expect(text).toContain(formatSaoPauloDate('2026-12-03T00:00:00Z'));
-    expect(text).not.toContain('Pagar');
+  });
+
+  it('renders the PIX and card payment panel for a payable charge', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      planLevel: 0,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const text = fixture.nativeElement.textContent as string;
+
+    expect(text).toContain('Pagar mensalidade');
+    expect(text).toContain('PIX');
+    expect(text).toContain('Cartão de crédito');
+    expect(text).toContain('CPF do titular');
+    expect(fixture.nativeElement.querySelector('#payment-tab-pix')?.getAttribute('aria-selected')).toBe('true');
+    expect(text).not.toContain('Boleto');
+    expect(text).not.toContain('integração de gateway');
+  });
+
+  it('moves the payment tab selection with the arrow keys and keeps a single tab stop', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const pixTab = fixture.nativeElement.querySelector('#payment-tab-pix') as HTMLButtonElement;
+    const cardTab = fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement;
+
+    // Roving tabindex: só a aba selecionada entra no tab order.
+    expect(pixTab.getAttribute('tabindex')).toBe('0');
+    expect(cardTab.getAttribute('tabindex')).toBe('-1');
+
+    pixTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    fixture.detectChanges();
+
+    expect(cardTab.getAttribute('aria-selected')).toBe('true');
+    expect(cardTab.getAttribute('tabindex')).toBe('0');
+    expect(pixTab.getAttribute('tabindex')).toBe('-1');
+
+    cardTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    fixture.detectChanges();
+
+    expect(pixTab.getAttribute('aria-selected')).toBe('true');
+    expect(pixTab.getAttribute('tabindex')).toBe('0');
+  });
+
+  it('warns instead of failing silently when the manual payment check fails', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.getCharge.mockReturnValue(
+      throwError(() => new HttpErrorResponse({ status: 503 })),
+    );
+
+    const fixture = create();
+    (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Não foi possível verificar o pagamento agora.');
+  });
+
+  it('generates the PIX QR code with the seller CPF', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.createChargePayment.mockReturnValue(of({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+        gatewayPaymentId: 'mp-1',
+        qrCode: '00020126580014BR.GOV.BCB.PIX0136abc',
+        qrCodeBase64: 'iVBORw0KGgoAAAANSUhEUg==',
+        ticketUrl: 'https://www.mercadopago.com.br/payments/mp-1/ticket',
+        paymentExpiresAtUtc: '2026-12-03T15:30:00Z',
+      }),
+      paymentId: 'mp-1',
+      status: 'pending',
+      statusDetail: 'pending_waiting_transfer',
+      isSimulated: false,
+    }));
+
+    const fixture = create();
+    const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
+    cpfInput.value = '12345678901';
+    cpfInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Gerar QR Code PIX')!.click();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).toHaveBeenCalledWith('charge:1', {
+      paymentMethod: SubscriptionPaymentMethod.Pix,
+      payerCpf: '12345678901',
+    });
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Escaneie o QR Code');
+    expect(text).toContain('Abrir no Mercado Pago');
+    expect(text).toContain(formatSaoPauloDateTime('2026-12-03T15:30:00Z'));
+
+    const code = fixture.nativeElement.querySelector('#pix-code-copy') as HTMLTextAreaElement;
+    expect(code.value).toBe('00020126580014BR.GOV.BCB.PIX0136abc');
+
+    const qr = fixture.nativeElement.querySelector('.pix-qr') as HTMLImageElement;
+    expect(qr.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==');
+  });
+
+  it('blocks the PIX generation when the CPF is incomplete', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
+    cpfInput.value = '123';
+    cpfInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Gerar QR Code PIX')!.click();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Informe um CPF válido');
+  });
+
+  it('mounts the card Brick and posts the token to the backend', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.createChargePayment.mockReturnValue(of({
+      charge: charge({ status: SellerSubscriptionChargeStatus.Paid, statusLabel: 'Pago', isPayable: false }),
+      paymentId: 'mp-2',
+      status: 'approved',
+      statusDetail: 'accredited',
+      isSimulated: false,
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    expect(subscriptionServiceMock.getPaymentBrickConfiguration).toHaveBeenCalledWith('charge:1');
+    expect(brickServiceMock.createPaymentBrick).toHaveBeenCalledTimes(1);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      publicKey: string;
+      containerId: string;
+      amount: number;
+      payerEmail?: string;
+      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+    };
+    expect(options.publicKey).toBe('public-key');
+    expect(options.containerId).toBe('mp-subscription-payment-brick');
+    expect(options.amount).toBe(19.9);
+    expect(options.payerEmail).toBe('loja@urbeat.com');
+
+    await options.callbacks.onSubmit({
+      token: 'card-token',
+      payment_method_id: 'master',
+      payment_type_id: 'credit_card',
+      installments: 3,
+      issuer_id: 'issuer-1',
+      payer: { identification: { type: 'CPF', number: '12345678901' } },
+    });
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).toHaveBeenCalledWith('charge:1', {
+      paymentMethod: SubscriptionPaymentMethod.CreditCard,
+      cardToken: 'card-token',
+      paymentMethodId: 'master',
+      paymentTypeId: 'credit_card',
+      installments: 3,
+      issuerId: 'issuer-1',
+      payerCpf: '12345678901',
+    });
+    expect(unmountMock).toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Pagamento de');
+  });
+
+  it('shows a live processing status while the card payment is in flight', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    // Requisição sem resposta: o Brick já montou (`onReady`), o POST fica em voo.
+    const inFlight = new Subject<unknown>();
+    subscriptionServiceMock.createChargePayment.mockReturnValue(inFlight.asObservable());
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onReady: () => void; onSubmit: (data: unknown) => Promise<void> };
+    };
+    options.callbacks.onReady();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).not.toContain('Processando pagamento');
+
+    const submitted = options.callbacks.onSubmit({ token: 'card-token' });
+    fixture.detectChanges();
+
+    const status = fixture.nativeElement.querySelector('.brick-status') as HTMLElement | null;
+    expect(status).not.toBeNull();
+    expect(status?.getAttribute('role')).toBe('status');
+    expect(status?.textContent).toContain('Processando pagamento');
+
+    inFlight.next({
+      charge: charge({ status: SellerSubscriptionChargeStatus.Paid, statusLabel: 'Pago', isPayable: false }),
+      paymentId: 'mp-2',
+      status: 'approved',
+      statusDetail: 'accredited',
+      isSimulated: false,
+    });
+    inFlight.complete();
+    await submitted;
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Processando pagamento');
+  });
+
+  it('keeps the Brick mounted and shows the error when the card payment is rejected', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.createChargePayment.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 400,
+      error: { error: 'O cartão foi recusado pelo emissor.' },
+    })));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+    };
+
+    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
+    fixture.detectChanges();
+
+    expect(unmountMock).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('O cartão foi recusado pelo emissor.');
+  });
+
+  it('shows the server decline reason and keeps the Brick mounted when the card is refused with 200', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    // Recusa síncrona do gateway: 200 com a cobrança em `Failed`, sem QR e sem cartão.
+    subscriptionServiceMock.createChargePayment.mockReturnValue(of({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Failed,
+        statusLabel: 'Pagamento recusado',
+        isPayable: true,
+      }),
+      paymentId: 'mp-3',
+      status: 'rejected',
+      statusDetail: 'cc_rejected_insufficient_amount',
+      isSimulated: false,
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+    };
+
+    // Rejeitar mantém o Brick utilizável: promessa resolvida faria o SDK tratar a recusa
+    // como submissão concluída e limpar o formulário.
+    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
+    fixture.detectChanges();
+
+    expect(unmountMock).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain(
+      'Pagamento recusado. O cartão não foi aprovado. Revise os dados ou pague com PIX.',
+    );
+  });
+
+  it('shows the server decline reason when the PIX generation returns a failed charge', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.createChargePayment.mockReturnValue(of({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Failed,
+        statusLabel: 'Pagamento recusado',
+        isPayable: true,
+      }),
+      paymentId: 'mp-4',
+      status: 'rejected',
+      statusDetail: 'payer_identification_error',
+      isSimulated: false,
+    }));
+
+    const fixture = create();
+    const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
+    cpfInput.value = '12345678901';
+    cpfInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Gerar QR Code PIX')!.click();
+    fixture.detectChanges();
+
+    // Sem o aviso o lojista concluiria que o QR foi gerado e não veria nada na tela.
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Pagamento recusado. Não foi possível gerar o PIX.');
+    expect(fixture.nativeElement.querySelector('#pix-cpf')?.getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('keeps both tab panels in the DOM so each aria-controls resolves', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const pixPanel = fixture.nativeElement.querySelector('#payment-panel-pix') as HTMLElement | null;
+    const cardPanel = fixture.nativeElement.querySelector('#payment-panel-card') as HTMLElement | null;
+
+    expect(pixPanel).not.toBeNull();
+    expect(cardPanel).not.toBeNull();
+    expect(pixPanel!.hidden).toBe(false);
+    expect(cardPanel!.hidden).toBe(true);
+
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(pixPanel!.hidden).toBe(true);
+    expect(cardPanel!.hidden).toBe(false);
+  });
+
+  it('shows the QR code instead of the form while a PIX payment is pending', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+        qrCode: '0002012658',
+        qrCodeBase64: 'iVBORw0KGgo=',
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.getCharge.mockReturnValue(of(charge({
+      status: SellerSubscriptionChargeStatus.Pending,
+      statusLabel: 'Aguardando pagamento',
+      isPayable: false,
+      qrCode: '0002012658',
+    })));
+
+    const fixture = create();
+    const text = fixture.nativeElement.textContent as string;
+
+    expect(text).toContain('Escaneie o QR Code');
+    expect(text).toContain('Já paguei');
+    expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+  });
+
+  it('marks a paid charge as settled without offering a new payment', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Paid,
+        statusLabel: 'Pago',
+        isPayable: false,
+        paidAtUtc: '2026-11-20T13:00:00Z',
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const text = fixture.nativeElement.textContent as string;
+
+    expect(text).toContain('já foi paga');
+    expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
   });
 
   it('does not offer plan administration or a switch when there is only one active plan', () => {
@@ -135,7 +704,6 @@ describe('SellerSubscriptionPageComponent', () => {
       planLevel: 0,
       billingStatus: SellerSubscriptionBillingStatus.Active,
       hasGatewaySubscription: false,
-      hasPendingGatewayCharge: true,
       storeBlocked: false,
       regularizationMessage: '',
     }));
@@ -215,15 +783,11 @@ describe('SellerSubscriptionPageComponent', () => {
     periodRadios[1].dispatchEvent(new Event('change'));
     fixture.detectChanges();
 
-    const upgradeButton = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
-      .find((button) => button.textContent?.includes('Solicitar upgrade'));
-    upgradeButton!.click();
+    buttonByText(fixture, 'Solicitar upgrade')!.click();
     fixture.detectChanges();
 
     expect(subscriptionServiceMock.contract).not.toHaveBeenCalled();
-    const confirm = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
-      .find((button) => button.textContent?.trim() === 'Confirmar');
-    confirm!.click();
+    buttonByText(fixture, 'Confirmar')!.click();
     fixture.detectChanges();
 
     expect(subscriptionServiceMock.contract).toHaveBeenCalledWith({
@@ -231,10 +795,13 @@ describe('SellerSubscriptionPageComponent', () => {
       planId: 'plan-growth',
       billingPeriod: SubscriptionBillingPeriod.Annual,
     });
-    expect(fixture.nativeElement.textContent).toContain('aguardando a integração de gateway');
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Crescer ativado no período anual');
+    expect(text).toContain('disponível para pagamento abaixo');
+    expect(text).not.toContain('integração de gateway');
   });
 
-  it('renders an awaiting-gateway charge row without payment actions', () => {
+  it('renders the charge history with the gateway status labels', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -244,32 +811,42 @@ describe('SellerSubscriptionPageComponent', () => {
       billingPeriod: SubscriptionBillingPeriod.Monthly,
       billingStatus: SellerSubscriptionBillingStatus.Active,
       hasGatewaySubscription: false,
-      hasPendingGatewayCharge: true,
       storeBlocked: false,
       regularizationMessage: '',
     }));
     subscriptionServiceMock.listMyCharges.mockReturnValue(of([
       {
-        gatewayChargeId: 'stub:1',
+        gatewayChargeId: 'charge:1',
         gatewayStatus: 'awaiting_gateway',
         billingStatus: SellerSubscriptionBillingStatus.Active,
         dueDateUtc: '2026-12-03T00:00:00Z',
         billingPeriodStartUtc: '2026-12-03T00:00:00Z',
         billingPeriodEndUtc: '2027-01-03T00:00:00Z',
         amount: 19.9,
-        isGatewayPending: true,
+      },
+      {
+        gatewayChargeId: 'charge:2',
+        gatewayStatus: 'approved',
+        billingStatus: SellerSubscriptionBillingStatus.Active,
+        dueDateUtc: '2026-11-03T00:00:00Z',
+        amount: 19.9,
+        paidAtUtc: '2026-11-02T12:00:00Z',
       },
     ]));
 
     const fixture = create();
-    const text = fixture.nativeElement.textContent as string;
+    const badges = Array.from(fixture.nativeElement.querySelectorAll('.table tbody .seller-status-badge') as NodeListOf<HTMLElement>)
+      .map((element) => element.textContent?.trim());
 
-    expect(text).toContain('Boleto aguardando integração');
-    expect(fixture.nativeElement.querySelector('.btn-pagar')).toBeNull();
-    expect(text).not.toContain('Pagar');
+    expect(badges).toHaveLength(2);
+    expect(badges[0]).toBe('Aguardando pagamento');
+    expect(badges[1]).toContain('Pago em');
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).not.toContain('Boleto');
+    expect(text).not.toContain('Regularização em breve');
   });
 
-  it('renders overdue and blocked states with the support action', () => {
+  it('renders overdue and blocked states with the payment panel and support action', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -279,7 +856,7 @@ describe('SellerSubscriptionPageComponent', () => {
       billingPeriod: SubscriptionBillingPeriod.Monthly,
       billingStatus: SellerSubscriptionBillingStatus.Blocked,
       hasGatewaySubscription: false,
-      hasPendingGatewayCharge: true,
+      currentCharge: charge({ status: SellerSubscriptionChargeStatus.AwaitingGateway }),
       storeBlocked: true,
       regularizationMessage: 'Regularize sua mensalidade para reabrir a loja.',
     }));
@@ -289,6 +866,8 @@ describe('SellerSubscriptionPageComponent', () => {
 
     expect(text).toContain('Loja bloqueada');
     expect(text).toContain('Falar com o suporte');
+    expect(text).toContain('Pagar mensalidade');
+    expect(text).toContain('PIX');
   });
 
   it('reloads authoritative state when the upgrade is rejected', () => {
@@ -313,14 +892,10 @@ describe('SellerSubscriptionPageComponent', () => {
     growthRadio.dispatchEvent(new Event('change'));
     fixture.detectChanges();
 
-    const upgradeButton = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
-      .find((button) => button.textContent?.includes('Solicitar upgrade'));
-    upgradeButton!.click();
+    buttonByText(fixture, 'Solicitar upgrade')!.click();
     fixture.detectChanges();
 
-    const confirm = Array.from(fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>)
-      .find((button) => button.textContent?.trim() === 'Confirmar');
-    confirm!.click();
+    buttonByText(fixture, 'Confirmar')!.click();
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Downgrade não é permitido');

@@ -6,6 +6,7 @@ using Urbeat.Infrastructure.Hangfire;
 namespace Urbeat.Infrastructure.Jobs;
 
 [Queue(HangfireQueues.Business)]
+[DisableConcurrentExecution(timeoutInSeconds: 600)]
 public sealed class SellerSubscriptionNotificationJob
 {
     private readonly ISubscriptionNotificationService _subscriptionNotificationService;

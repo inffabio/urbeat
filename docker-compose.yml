@@ -57,6 +57,14 @@ services:
       # it is empty/placeholder. Generate a random value, e.g. `openssl rand -base64 48`.
       RolePromotionChallenge__SigningKey: "${ROLE_PROMOTION_SIGNING_KEY:-}"
       Email__LogOnly: "true"
+      # Stack LOCAL apenas (Postgres/Redis/WebApi na máquina do desenvolvedor). AllowSimulation
+      # gera PIX/cartão simulados sem chamar a API real do Mercado Pago; o stack de deploy em
+      # docker/ mantém o padrão false e nunca deve herdar este valor.
+      MercadoPago__BaseUrl: "https://api.mercadopago.com"
+      MercadoPago__AccessToken: "${MercadoPago__AccessToken:-}"
+      MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
+      MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
+      MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-true}"
     ports:
       - "5000:5000"
     depends_on:

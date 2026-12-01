@@ -3692,16 +3692,54 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("BillingPeriodStartUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid>("ConcurrencyStamp")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime>("DueDateUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Gateway")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("GatewayPaymentId")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("GatewayPaymentMethodId")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("GatewayPaymentTypeId")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("GatewayStatus")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("GatewayStatusDetail")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
                     b.Property<string>("IdempotencyKey")
                         .IsRequired()
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
+
+                    b.Property<DateTime?>("LastPaymentAttemptAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("PaidAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("PaymentExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid?>("PlanId")
                         .HasColumnType("uuid");
@@ -3710,6 +3748,15 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
+
+                    b.Property<string>("QrCode")
+                        .HasColumnType("text");
+
+                    b.Property<string>("QrCodeBase64")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ReminderEmailSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("SellerUserId")
                         .HasColumnType("uuid");
@@ -3723,6 +3770,10 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("SubscriptionId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("TicketUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<DateTime?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
@@ -3730,10 +3781,16 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DueDateUtc");
 
+                    b.HasIndex("GatewayPaymentId")
+                        .IsUnique()
+                        .HasFilter("\"GatewayPaymentId\" IS NOT NULL");
+
                     b.HasIndex("IdempotencyKey")
                         .IsUnique();
 
                     b.HasIndex("SellerUserId");
+
+                    b.HasIndex("Status", "DueDateUtc");
 
                     b.ToTable("SellerSubscriptionCharges");
                 });

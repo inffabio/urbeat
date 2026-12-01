@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
+using Urbeat.Domain.Services;
 using Urbeat.Infrastructure.Persistence;
 using Urbeat.Infrastructure.Persistence.UnitOfWork;
 using Urbeat.Infrastructure.Services;
@@ -24,7 +25,8 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
         _sut = new SellerSubscriptionStatusService(
             _db,
             new EfUnitOfWork(_db),
-            Mock.Of<IAsaasSubscriptionAdapter>());
+            Mock.Of<IAsaasSubscriptionAdapter>(),
+            Mock.Of<ISystemParameterService>());
     }
 
     public void Dispose()
@@ -122,7 +124,7 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
         result.TrialDays.Should().Be(0);
         result.TrialEndsAtUtc.Should().BeNull();
         result.IsTrialActive.Should().BeFalse();
-        result.LastChargeStatus.Should().Be("Nao contratado");
+        result.LastChargeStatus.Should().Be("Aguardando pagamento");
         result.NextChargeAmount.Should().Be(plan.Amount);
     }
 
@@ -137,7 +139,7 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
 
         result.TrialEndsAtUtc.Should().BeCloseTo(DateTime.UtcNow.AddDays(-15), TimeSpan.FromMinutes(1));
         result.IsTrialActive.Should().BeFalse();
-        result.LastChargeStatus.Should().Be("Nao contratado");
+        result.LastChargeStatus.Should().Be("Aguardando pagamento");
     }
 
     [Fact]
@@ -217,10 +219,110 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
         result.RegularizationMessage.Should().Contain("Contrate um plano");
     }
 
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldReportExpiredTrial_WithZeroDaysRemaining()
+    {
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 15,
+            startUtc: DateTime.UtcNow.AddDays(-30));
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.IsTrialExpired.Should().BeTrue();
+        result.TrialDaysRemaining.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldCountTrialDaysRemainingInSaoPauloLocalDays()
+    {
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 5,
+            startUtc: DateTime.UtcNow);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.IsTrialActive.Should().BeTrue();
+        result.IsTrialExpired.Should().BeFalse();
+        result.TrialDaysRemaining.Should().Be(5);
+    }
+
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldFlagDueSoon_WhenDueInsideConfiguredWindow()
+    {
+        var dueUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(3));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: dueUtc);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.IsTrialActive.Should().BeFalse();
+        result.IsDueSoon.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldNotFlagDueSoon_WhenDueOutsideConfiguredWindow()
+    {
+        var dueUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(10));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: dueUtc);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.IsDueSoon.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldExposeOldestOpenChargeAsCurrent()
+    {
+        var dueUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(2));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: dueUtc);
+
+        var oldestOpen = await SeedDomainCharge(
+            sellerUserId, dueUtc, SellerSubscriptionChargeStatus.AwaitingGateway);
+        await SeedDomainCharge(sellerUserId, dueUtc.AddDays(1), SellerSubscriptionChargeStatus.Pending);
+        await SeedDomainCharge(sellerUserId, dueUtc.AddDays(5), SellerSubscriptionChargeStatus.Paid);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.HasPendingGatewayCharge.Should().BeTrue();
+        result.CurrentCharge.Should().NotBeNull();
+        result.CurrentCharge!.ChargeId.Should().Be(oldestOpen.Id);
+        result.CurrentCharge.IsPayable.Should().BeTrue();
+        result.CurrentCharge.StatusLabel.Should().Be("Aguardando pagamento");
+        result.CurrentCharge.DueDateLabel.Should().Be(
+            SaoPauloCalendar.GetLocalDate(oldestOpen.DueDateUtc).ToString("dd/MM/yyyy"));
+    }
+
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldLabelAnnualPeriod()
+    {
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            billingPeriod: SubscriptionBillingPeriod.Annual);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.BillingPeriod.Should().Be(SubscriptionBillingPeriod.Annual);
+        result.BillingPeriodLabel.Should().Be("Anual");
+    }
+
     private async Task<(Guid SellerUserId, Guid StoreId, Plan Plan)> SeedSubscriptionAsync(
         int trialDays,
         DateTime startUtc,
-        string gatewaySubscriptionId = "")
+        string gatewaySubscriptionId = "",
+        DateTime? nextBillingDateUtc = null,
+        SubscriptionBillingPeriod billingPeriod = SubscriptionBillingPeriod.Monthly)
     {
         var sellerUserId = Guid.NewGuid();
         var store = new Store
@@ -242,7 +344,7 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
         _db.Stores.Add(store);
         _db.Plans.Add(plan);
 
-        var nextBillingDateUtc = startUtc.AddDays(trialDays > 0 ? trialDays : 30);
+        var nextBilling = nextBillingDateUtc ?? startUtc.AddDays(trialDays > 0 ? trialDays : 30);
         _db.SellerSubscriptions.Add(new SellerSubscription
         {
             StoreId = store.Id,
@@ -252,19 +354,45 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
             PlanAmount = plan.Amount,
             Status = SellerSubscriptionBillingStatus.Active,
             StartDateUtc = startUtc,
-            NextBillingDateUtc = nextBillingDateUtc,
+            NextBillingDateUtc = nextBilling,
+            BillingPeriod = billingPeriod,
             GatewayCustomerId = string.IsNullOrWhiteSpace(gatewaySubscriptionId) ? string.Empty : "cus_existing",
             GatewaySubscriptionId = gatewaySubscriptionId,
         });
         _db.SellerSubscriptionStatuses.Add(new SellerSubscriptionStatus
         {
             SellerUserId = sellerUserId,
-            NextDueDateUtc = nextBillingDateUtc,
+            NextDueDateUtc = nextBilling,
             BillingStatus = SellerSubscriptionBillingStatus.Active,
         });
 
         await _db.SaveChangesAsync();
         return (sellerUserId, store.Id, plan);
+    }
+
+    private async Task<SellerSubscriptionCharge> SeedDomainCharge(
+        Guid sellerUserId,
+        DateTime dueDateUtc,
+        SellerSubscriptionChargeStatus status)
+    {
+        var charge = new SellerSubscriptionCharge
+        {
+            SellerUserId = sellerUserId,
+            StoreId = Guid.NewGuid(),
+            PlanNameSnapshot = "Plano Pro",
+            Amount = 49.90m,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            Status = status,
+            DueDateUtc = dueDateUtc,
+            BillingPeriodStartUtc = dueDateUtc,
+            BillingPeriodEndUtc = SubscriptionBillingCalculator.CalculatePeriodEndUtc(
+                dueDateUtc, SubscriptionBillingPeriod.Monthly),
+            IdempotencyKey = $"seed:{Guid.NewGuid():N}"
+        };
+
+        _db.SellerSubscriptionCharges.Add(charge);
+        await _db.SaveChangesAsync();
+        return charge;
     }
 
     private async Task SeedCharge(

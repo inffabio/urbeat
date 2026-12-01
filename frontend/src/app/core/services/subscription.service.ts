@@ -1,12 +1,21 @@
 import { Injectable, inject } from '@angular/core';
+import { HttpContext, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import {
   ContractSellerSubscriptionRequest,
   ContractSellerSubscriptionResponse,
+  CreateSubscriptionChargePaymentRequest,
+  CreateSubscriptionChargePaymentResponse,
+  CurrentSubscriptionCharge,
   SellerSubscriptionChargeHistoryItem,
   SellerSubscriptionMyResponse,
   SellerSubscriptionPlan,
+  SubscriptionPaymentBrickConfiguration,
 } from '../../shared/models/subscription.model';
+import {
+  SKIP_GLOBAL_ERROR_TOAST,
+  SKIP_SERVER_ACCESS_OVERLAY,
+} from '../interceptors/server-access.context';
 import { ApiService } from './api.service';
 
 @Injectable({ providedIn: 'root' })
@@ -34,5 +43,47 @@ export class SubscriptionService {
     request: ContractSellerSubscriptionRequest,
   ): Observable<ContractSellerSubscriptionResponse> {
     return this.api.post<ContractSellerSubscriptionResponse>('/api/subscriptions/contract', request);
+  }
+
+  /**
+   * Public key de plataforma e dados da cobrança para montar o Payment Brick.
+   * O servidor responde 404 quando a cobrança não está mais pagável.
+   */
+  getPaymentBrickConfiguration(
+    chargeId: string,
+  ): Observable<SubscriptionPaymentBrickConfiguration> {
+    const params = new HttpParams().set('chargeId', chargeId);
+    return this.api.get<SubscriptionPaymentBrickConfiguration>(
+      '/api/subscriptions/payment-brick',
+      params,
+    );
+  }
+
+  /** Cria o pagamento no Mercado Pago. Validação, valor e chave de idempotência são do servidor. */
+  createChargePayment(
+    chargeId: string,
+    request: CreateSubscriptionChargePaymentRequest,
+  ): Observable<CreateSubscriptionChargePaymentResponse> {
+    return this.api.post<CreateSubscriptionChargePaymentResponse>(
+      `/api/subscriptions/charges/${chargeId}/payments`,
+      request,
+    );
+  }
+
+  /**
+   * Estado atual da cobrança, usado no polling do PIX. Em segundo plano a
+   * falha transitória não pode virar toast nem overlay de erro.
+   */
+  getCharge(chargeId: string, options?: { background?: boolean }): Observable<CurrentSubscriptionCharge> {
+    const context = options?.background
+      ? new HttpContext()
+          .set(SKIP_SERVER_ACCESS_OVERLAY, true)
+          .set(SKIP_GLOBAL_ERROR_TOAST, true)
+      : undefined;
+    return this.api.get<CurrentSubscriptionCharge>(
+      `/api/subscriptions/charges/${chargeId}`,
+      undefined,
+      context,
+    );
   }
 }

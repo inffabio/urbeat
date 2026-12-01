@@ -22,6 +22,9 @@ public sealed class SellerSubscriptionMyResponseDto
 
     public SubscriptionBillingPeriod? BillingPeriod { get; init; }
 
+    /// <summary>Rótulo do ciclo em português (<c>Mensal</c>/<c>Anual</c>).</summary>
+    public string BillingPeriodLabel { get; init; } = "Mensal";
+
     /// <summary>Nível do plano contratado; maior = superior.</summary>
     public int? PlanLevel { get; init; }
 
@@ -37,18 +40,27 @@ public sealed class SellerSubscriptionMyResponseDto
     /// <summary>Verdadeiro somente entre o inicio da assinatura e o fim do trial, sem contrato de gateway.</summary>
     public bool IsTrialActive { get; init; }
 
+    /// <summary>Verdadeiro quando o periodo gratuito já terminou.</summary>
+    public bool IsTrialExpired { get; init; }
+
+    /// <summary>Dias locais (America/Sao_Paulo) restantes de trial; zero quando expirado ou sem trial.</summary>
+    public int? TrialDaysRemaining { get; init; }
+
+    /// <summary>Verdadeiro quando o vencimento está dentro da janela de lembrete configurada.</summary>
+    public bool IsDueSoon { get; init; }
+
     /// <summary>Verdadeiro quando a assinatura ja foi contratada junto ao gateway.</summary>
     public bool HasGatewaySubscription { get; init; }
 
-    /// <summary>Existe cobrança stub aguardando integração de gateway.</summary>
+    /// <summary>Existe cobrança em aberto (aguardando pagamento, pendente ou recusada).</summary>
     public bool HasPendingGatewayCharge { get; init; }
 
     public decimal? PendingChargeAmount { get; init; }
 
     public DateTime? PendingChargeDueDateUtc { get; init; }
 
-    /// <summary>Texto honesto exibido ao lojista enquanto o boleto real não é gerado.</summary>
-    public string PendingChargeStatus { get; init; } = "Boleto aguardando integração";
+    /// <summary>Cobrança em aberto mais urgente, com o estado de pagamento vigente.</summary>
+    public CurrentSubscriptionChargeDto? CurrentCharge { get; init; }
 
     public SellerSubscriptionBillingStatus? BillingStatus { get; init; }
 

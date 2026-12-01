@@ -15,6 +15,10 @@ public sealed class ProcessMercadoPagoWebhookCommandHandler : IRequestHandler<Pr
 
     public Task<ProcessWebhookResultDto> Handle(ProcessMercadoPagoWebhookCommand request, CancellationToken cancellationToken)
     {
-        return _paymentWebhookService.ProcessMercadoPagoWebhookAsync(request.RawPayload, request.IpAddress, cancellationToken);
+        return _paymentWebhookService.ProcessMercadoPagoWebhookAsync(
+            request.RawPayload,
+            request.IpAddress,
+            request.DataId,
+            cancellationToken);
     }
 }

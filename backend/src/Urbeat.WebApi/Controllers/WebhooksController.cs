@@ -2,10 +2,13 @@
 using Urbeat.Application.Subscriptions;
 using Urbeat.Application.WhatsApp;
 using Urbeat.Infrastructure.Services;
+using Urbeat.Infrastructure.Services.Payments;
 using Urbeat.Infrastructure.Services.WhatsApp;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using System.Text;
 
@@ -18,31 +21,47 @@ public sealed class WebhooksController : ControllerBase
     private readonly ISender _sender;
     private readonly AsaasWebhookOptions _asaasWebhookOptions;
     private readonly WhatsAppOptions _whatsAppOptions;
+    private readonly MercadoPagoOptions _mercadoPagoOptions;
+    private readonly IWebHostEnvironment _environment;
     private readonly ILogger<WebhooksController> _logger;
 
     public WebhooksController(
         ISender sender,
         IOptions<AsaasWebhookOptions> asaasWebhookOptions,
         IOptions<WhatsAppOptions> whatsAppOptions,
+        IOptions<MercadoPagoOptions> mercadoPagoOptions,
+        IWebHostEnvironment environment,
         ILogger<WebhooksController> logger)
     {
         _sender = sender;
         _asaasWebhookOptions = asaasWebhookOptions.Value;
         _whatsAppOptions = whatsAppOptions.Value;
+        _mercadoPagoOptions = mercadoPagoOptions.Value;
+        _environment = environment;
         _logger = logger;
     }
 
     [HttpPost("mercadopago")]
     [AllowAnonymous]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> MercadoPago(CancellationToken cancellationToken)
     {
+        // O `data.id` da query é o que a assinatura cobre, então ele é a fonte do id processado.
+        var dataId = Request.Query["data.id"].FirstOrDefault();
+
+        if (!IsValidMercadoPagoSignature(dataId))
+        {
+            return Unauthorized();
+        }
+
         using var reader = new StreamReader(Request.Body);
         var payload = await reader.ReadToEndAsync(cancellationToken);
 
         await _sender.Send(new ProcessMercadoPagoWebhookCommand(
             payload,
-            HttpContext.Connection.RemoteIpAddress?.ToString()), cancellationToken);
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            dataId), cancellationToken);
 
         return Ok(new { received = true });
     }
@@ -127,6 +146,43 @@ public sealed class WebhooksController : ControllerBase
         }
 
         return Ok(new { received = true });
+    }
+
+    private bool IsValidMercadoPagoSignature(string? dataId)
+    {
+        if (!MercadoPagoWebhookSignature.IsConfigured(_mercadoPagoOptions.WebhooksSecret))
+        {
+            // Fora de Development a rota falha fechada: sem o segredo de webhooks qualquer
+            // requisição poderia forjar um pagamento aprovado. A tolerância sem segredo
+            // existe só para o desenvolvimento local e para a suíte de testes.
+            if (!_environment.IsDevelopment())
+            {
+                _logger.LogError(
+                    "Mercado Pago webhook rejected because MercadoPago:WebhooksSecret is not configured outside Development.");
+                return false;
+            }
+
+            _logger.LogWarning(
+                "Mercado Pago webhook accepted without signature validation because MercadoPago:WebhooksSecret is not configured in Development.");
+            return true;
+        }
+
+        var signature = Request.Headers["x-signature"].FirstOrDefault();
+        var requestId = Request.Headers["x-request-id"].FirstOrDefault();
+
+        if (MercadoPagoWebhookSignature.IsValid(
+                signature,
+                requestId,
+                dataId,
+                _mercadoPagoOptions.WebhooksSecret,
+                DateTimeOffset.UtcNow,
+                out var failureReason))
+        {
+            return true;
+        }
+
+        _logger.LogWarning("Mercado Pago webhook rejected because the signature is missing or invalid ({Reason}).", failureReason);
+        return false;
     }
 
     private bool IsValidAsaasToken()

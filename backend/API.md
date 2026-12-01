@@ -1315,10 +1315,55 @@ Histórico de status do pagamento.
 Todas as rotas `[AllowAnonymous]`.
 
 ### POST `/api/webhooks/mercadopago`
-Recebe notificações de pagamento do Mercado Pago.
+Recebe notificações de pagamento do Mercado Pago (pagamentos de pedido **e** cobranças da
+assinatura da loja).
 
-**Request:** raw JSON body (enviado pelo Mercado Pago)
-**Response 200:** `{ "received": true }`
+**Request:** raw JSON body + query `data.id`, header `x-signature`, header `x-request-id`
+**Response 200:** `{ "received": true }` — também para reentregas duplicadas
+**Response 401:** assinatura ausente/inválida, ou janela de tempo expirada
+**Response 500:** falha persistente ao aplicar o pagamento da assinatura (o Mercado Pago reenvia)
+
+Assinatura (quando `MercadoPago:WebhooksSecret` está configurado): manifest
+`id:[data.id];request-id:[x-request-id];ts:[ts];`, HMAC-SHA256 em hex com o segredo dedicado,
+comparação em tempo constante e janela de 5 minutos. O `ts` é aceito tanto em segundos quanto em
+milissegundos — a magnitude não entra no manifesto, só precisa ser lida corretamente. Com o segredo
+configurado, requisição sem `data.id`, sem `x-request-id` ou sem `x-signature` é recusada. Sem o
+segredo, a rota só aceita a requisição **em Development** (registra aviso explícito); com qualquer
+outro ambiente ela responde 401 e registra erro, porque sem o segredo qualquer origem poderia
+forjar um pagamento aprovado.
+
+O `data.id` da query é o **único id coberto pela assinatura** e por isso é a fonte da verdade do
+pagamento processado. O id do corpo continua aceito como fallback quando a query não trouxer id
+(notificações por tópico); se os dois divergirem, a query prevalece e a divergência é registrada em
+log.
+
+| Chave | Variável de ambiente | Origem esperada |
+|---|---|---|
+| `AccessToken` | `MercadoPago__AccessToken` | Vault `MercadoPago__AccessToken` — credencial **de plataforma**, nunca por loja |
+| `PublicKey` | `MercadoPago__PublicKey` | Vault `MercadoPago__PublicKey` (chave pública do Payment Brick; não é segredo) |
+| `WebhooksSecret` | `MercadoPago__WebhooksSecret` | Vault `MercadoPago__WebhooksSecret` |
+| `BaseUrl` | `MercadoPago__BaseUrl` | `https://api.mercadopago.com` |
+| `NotificationUrl` | `MercadoPago__NotificationUrl` | derivada de `URBEAT_API_URL` no deploy (`…/api/webhooks/mercadopago`) |
+| `AllowSimulation` | `MercadoPago__AllowSimulation` | fixado em `false` pelo deploy; só existe no Compose local |
+
+Sem `AccessToken` o adapter **não simula**: com `AllowSimulation=false` a cobrança falha de forma
+explícita em vez de devolver um pagamento falso. O webhook nunca devolve valores de configuração.
+
+O corpo é encaminhado a `ProcessMercadoPagoWebhookCommand` → `PaymentWebhookService`, que tenta
+primeiro a cobrança da assinatura: localiza a carga por `GatewayPaymentId` e, quando o pagamento
+ainda não está vinculado, pelo `external_reference` (o id da cobrança), reconciliando via
+`SubscriptionPaymentReconciler`. Sem carga correspondente, segue o caminho de pagamento de pedido.
+Eventos de assinatura são deduplicados por `mp-sub:{paymentId}:{status}:{statusDetail}`; uma
+divergência de valor usa a chave própria `mp-sub:{paymentId}:{status}:{statusDetail}:amount_mismatch`,
+de modo que ela nunca consome o evento de status legítimo do mesmo pagamento.
+
+**Concorrência:** se outra execução (webhook irmão, resposta síncrona ou polling) alterar a cobrança
+entre a leitura e a gravação, a entrega é repetida uma vez com o estado relido. Se a repetição também
+perder a corrida, a rota responde **500** de propósito em vez de 200: o Mercado Pago só reentrega em
+falha, e não há job que reconculie a cobrança — responder 200 descartaria a confirmação do pagamento
+e o PIX vencido liberaria uma nova cobrança. Replay concorrente do mesmo evento (violação de
+unicidade em `EventKey`/`GatewayPaymentId`/`IdempotencyKey`/`GatewayChargeId`) continua 200 idempotente.
+
 
 ### POST `/api/webhooks/asaas`
 Recebe notificações de assinatura do Asaas. Valida o header `asaas-access-token` contra o token
@@ -2437,21 +2482,136 @@ Contrata um plano de assinatura.
 | Mudança de plano para nível inferior | 409 | `{ "error": "Plan changes are upgrade-only." }` |
 | Loja já tem assinatura contratada | 409 | `{ "error": "Store already has a contracted subscription." }` |
 
-`awaitingGateway: true` indica cobrança stub criada localmente; `gatewayCustomerId` e
-`gatewaySubscriptionId` ficam vazios até a integração de gateway.
+`awaitingGateway: true` indica que a cobrança do primeiro ciclo foi criada localmente e ainda não
+teve pagamento enviado ao Mercado Pago; ela vira pagável em `/app/mensalidade` e o primeiro
+`POST /api/subscriptions/charges/{chargeId}/payments` transiciona a mesma linha.
+`gatewayCustomerId` e `gatewaySubscriptionId` seguem vazios: a cobrança da assinatura é avulsa por
+ciclo (sem assinatura/preapproval no gateway).
 
 ### GET `/api/subscriptions/my`
 Dados da assinatura do vendedor. **Response 200:** `SellerSubscriptionMyResponseDto`
 
 Campos: `hasSubscription`, `storeId`, `planId`, `planName`, `planDescription`, `planAmount`,
-`billingPeriod`, `planLevel`, `nextChargeAmount`, `trialDays`, `trialEndsAtUtc`, `isTrialActive`,
-`hasGatewaySubscription`, `hasPendingGatewayCharge`, `pendingChargeAmount`,
-`pendingChargeDueDateUtc`, `pendingChargeStatus` (default `"Boleto aguardando integração"`),
-`billingStatus`, `nextDueDateUtc`, `lastChargeStatus` (default `"Nao contratado"`), `storeBlocked`,
-`regularizationMessage`. Todos os campos de plano são nulos quando `hasSubscription` é `false`.
+`billingPeriod`, `billingPeriodLabel` (`Mensal`/`Anual`), `planLevel`, `nextChargeAmount`,
+`trialDays`, `trialEndsAtUtc`, `isTrialActive`, `isTrialExpired`, `trialDaysRemaining`,
+`isDueSoon`, `hasGatewaySubscription`, `hasPendingGatewayCharge`, `pendingChargeAmount`,
+`pendingChargeDueDateUtc`, `currentCharge`, `billingStatus`, `nextDueDateUtc`,
+`lastChargeStatus`, `storeBlocked`, `regularizationMessage`. Todos os campos de plano são nulos
+quando `hasSubscription` é `false`.
+
+- `isTrialExpired` / `trialDaysRemaining` são calculados com datas locais de São Paulo; o número de
+  dias restantes vem da diferença entre o vencimento e o dia local atual.
+- `isDueSoon` usa a janela `Subscription.DueSoonDays` (padrão **5** dias), a mesma do e-mail de
+  lembrete.
+- `currentCharge` é a cobrança em aberto mais urgente (`AwaitingGateway`/`Pending`) com o estado de
+  pagamento vigente; é a fonte da verdade do painel de pagamento. `lastChargeStatus` não carrega
+  mais o texto fixo "Boleto aguardando integração" nem "Nao contratado".
+
+### GET `/api/subscriptions/payment-brick?chargeId={guid}`
+Configuração pública para montar o Payment Brick do Mercado Pago. Policy `SellerOnly` — pagar a
+mensalidade **não** é delegável ao administrador (`X-Admin-Store-Context` não se aplica).
+
+**Response 200:** `SubscriptionPaymentBrickConfigurationDto`
+```json
+{
+  "publicKey": "TEST-00000000-0000-0000-0000-000000000000",
+  "chargeId": "guid...",
+  "planName": "Essencial",
+  "amount": 49.90,
+  "amountInCents": 4990,
+  "payerEmail": "loja@exemplo.com",
+  "payerFirstName": null,
+  "payerLastName": null,
+  "maxInstallments": 12
+}
+```
+**Erros:** `401` sem sessão; `403` para usuário sem papel Seller; `404` para cobrança inexistente,
+já paga/cancelada, com pagamento vivo aguardando confirmação, de outra loja, ou quando a conta do
+lojista não tem e-mail (o Brick exige `payerEmail`).
+
+### POST `/api/subscriptions/charges/{chargeId}/payments`
+Cria o pagamento da cobrança no Mercado Pago (PIX ou cartão) e reconcilia a carga. Policy
+`SellerOnly`. O valor cobrado é sempre o `Amount` persistido — o corpo nunca informa valor.
+
+**Request:** `CreateSubscriptionChargePaymentRequestDto`
+```json
+{
+  "paymentMethod": 1,
+  "cardToken": null,
+  "paymentMethodId": null,
+  "paymentTypeId": null,
+  "installments": null,
+  "issuerId": null,
+  "payerCpf": "12345678901"
+}
+```
+
+| Campo | Regra |
+|---|---|
+| `paymentMethod` | `1` = Pix, `2` = CreditCard (enums trafegam como número) |
+| `payerCpf` | obrigatório no PIX (11 dígitos); opcional no cartão |
+| `cardToken` | obrigatório no cartão: token gerado pelo Brick no navegador |
+| `paymentMethodId` / `paymentTypeId` | bandeira/tipo devolvidos pelo Brick (ex.: `visa`/`credit_card`) |
+| `installments` | 1–12; validado pelo servidor |
+| `issuerId` | emissor devolvido pelo Brick, quando houver |
+
+**Response 200:** `CreateSubscriptionChargePaymentResponseDto`
+```json
+{
+  "charge": {
+    "chargeId": "guid...",
+    "planName": "Essencial",
+    "amount": 49.90,
+    "billingPeriod": 1,
+    "status": 2,
+    "statusLabel": "PIX aguardando pagamento",
+    "dueDateUtc": "2026-06-27T00:00:00Z",
+    "billingPeriodStartUtc": "2026-05-27T00:00:00Z",
+    "billingPeriodEndUtc": "2026-06-27T00:00:00Z",
+    "dueDateLabel": "27/06/2026",
+    "isPayable": false,
+    "gatewayPaymentId": "1234567890",
+    "gatewayPaymentMethodId": "pix",
+    "gatewayPaymentTypeId": "bank_transfer",
+    "gatewayStatus": "pending",
+    "gatewayStatusDetail": "pending_waiting_transfer",
+    "qrCode": "00020126580014BR.GOV.BCB.PIX...",
+    "qrCodeBase64": "iVBORw0KGgo...",
+    "ticketUrl": "https://www.mercadopago.com.br/payments/1234567890/ticket",
+    "paymentExpiresAtUtc": "2026-06-28T00:00:00Z",
+    "paidAtUtc": null
+  },
+  "paymentId": "1234567890",
+  "status": "pending",
+  "statusDetail": "pending_waiting_transfer",
+  "isSimulated": false
+}
+```
+
+**Recusa do gateway:** um pagamento recusado (cartão negado, PIX que o Mercado Pago não aceitou
+criar por regra de negócio) **não é erro HTTP**: a resposta é `200` com a cobrança em
+`charge.status = 4` (`Failed`), `paymentId`/`status`/`statusDetail` do gateway e o motivo em
+`charge.statusLabel` ("Pagamento recusado" ou "Pagamento recusado e cobrança vencida"). A cobrança
+continua pagável (`charge.isPayable = true`) para o lojista tentar de novo.
+
+**Erros:**
+
+| Situação | Status | Body |
+|---|---|---|
+| Cobrança inexistente ou de outra loja | 404 | — |
+| PIX sem CPF válido, cartão sem token, parcelas fora de 1–12, conta sem e-mail | 400 | `{ "error": "…" }` |
+| Cobrança paga, cancelada, ou com pagamento vivo aguardando confirmação (PIX não expirado ou cartão em análise) | 409 | `{ "error": "<rótulo do estado atual>" }` |
+| Gateway rejeitou a requisição de criação (erro HTTP não-transporte) | 400 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` |
+| Falha de transporte/comunicação com o gateway, gateway `401/403` (credencial recusada) ou plataforma sem token configurado | 502 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` / `{ "error": "Pagamento indisponível no momento." }` |
+
+### GET `/api/subscriptions/charges/{chargeId}`
+Estado da cobrança, usado pelo polling da tela enquanto o PIX aguarda pagamento. Policy
+`SellerOnly`. **Response 200:** `CurrentSubscriptionChargeDto` (mesmo objeto `charge` acima);
+`404` para cobrança inexistente ou de outra loja.
 
 ### GET `/api/subscriptions/my/charges`
-Histórico de cobranças. **Response 200:** `IReadOnlyList<SellerSubscriptionChargeHistoryItemDto>`
+Histórico de cobranças, deduplicado por `gatewayChargeId` (a cobrança paga aparece uma única vez).
+**Response 200:** `IReadOnlyList<SellerSubscriptionChargeHistoryItemDto>`
 
 ```json
 [
@@ -2470,7 +2630,9 @@ Histórico de cobranças. **Response 200:** `IReadOnlyList<SellerSubscriptionCha
   }
 ]
 ```
-> `isGatewayPending: true` = cobrança stub sem boleto, PDF, linha digitável ou pagamento.
+> `isGatewayPending: true` = cobrança criada localmente que ainda não teve pagamento enviado ao
+> gateway (sem QR Code, ticket ou pagamento). Depois do primeiro `POST …/payments` a carga passa a
+> trazer o estado real do Mercado Pago.
 > `createdAtUtc` existe apenas para ordenação estável do histórico.
 
 ---

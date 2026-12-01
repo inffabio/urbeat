@@ -3370,7 +3370,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.Contract\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{planId}} preenchidas.\nEfeitos: contrata assinatura para a loja e gera cobrança.\nCaptura: nenhuma\nManual: sim",
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.Contract\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variáveis {{storeId}}, {{planId}} preenchidas.\nEfeitos: contrata assinatura para a loja e gera cobrança.\nCaptura: nenhuma\nResposta: ContractSellerSubscriptionResponseDto; gatewayCustomerId/gatewaySubscriptionId permanecem vazios (cobrança avulsa por ciclo, sem preapproval) e awaitingGateway=true indica a cobrança do primeiro ciclo criada localmente, ainda sem pagamento no Mercado Pago.\nManual: sim",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"planId\": \"{{planId}}\",\n  \"firstDueDateUtc\": \"2026-11-10T00:00:00Z\",\n  \"billingPeriod\": 1\n}",
@@ -3416,9 +3416,20 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetMySubscription\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetMySubscription\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; sem contexto delegado a policy StoreAccess cai no papel Seller.\nEfeitos: nenhum.\nCaptura: chargeId ← currentCharge.chargeId (se vazio)\nResposta: SellerSubscriptionMyResponseDto. billingPeriod/billingPeriodLabel, isTrialExpired, trialDaysRemaining e isDueSoon usam datas de São Paulo; isDueSoon considera a janela Subscription.DueSoonDays. currentCharge é a cobrança em aberto mais urgente (chargeId, status, statusLabel, amount, dueDateUtc, dueDateLabel, isPayable e dados de PIX/cartão) e é a fonte da verdade do painel. O placeholder \"Boleto aguardando integração\" não existe mais: lastChargeStatus espelha o estado real (currentCharge, trial, bloqueio ou vencimento) e mantém \"Nao contratado\" apenas enquanto o lojista nunca contratou."
               },
-              "response": []
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "(() => {\n  try {\n    if (!pm.response || pm.response.code < 200 || pm.response.code >= 300) return;\n    if (pm.environment.get('chargeId')) return;\n    const body = pm.response.json();\n    const charge = body && body.currentCharge;\n    if (!charge || typeof charge.chargeId !== 'string' || !charge.chargeId) return;\n    pm.environment.set('chargeId', charge.chargeId);\n  } catch (e) { /* captura best-effort */ }\n})();"
+                    ]
+                  }
+                }
+              ]
             },
             {
               "id": "b4f9482e-0661-5183-b980-45c4938ca960",
@@ -3454,7 +3465,138 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetMyChargeHistory\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: nenhuma"
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetMyChargeHistory\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: histórico deduplicado por gatewayChargeId. isGatewayPending=true identifica a cobrança criada localmente que ainda não teve pagamento enviado ao Mercado Pago: nesse estado não há PIX, QR Code, ticket nem pagamento. Depois do primeiro POST /api/subscriptions/charges/{chargeId}/payments a linha passa a refletir o estado real do gateway."
+              },
+              "response": []
+            },
+            {
+              "id": "a001e534-183e-47c6-8e01-b46b6b4ce204",
+              "name": "GET /api/subscriptions/payment-brick",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/payment-brick?chargeId={{chargeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "payment-brick"
+                  ],
+                  "query": [
+                    {
+                      "key": "chargeId",
+                      "value": "{{chargeId}}",
+                      "description": "Id da cobrança em aberto devolvido por GET /api/subscriptions/my (currentCharge.chargeId) ou pelo histórico de cobranças.",
+                      "disabled": false
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetPaymentBrickConfiguration\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: SubscriptionPaymentBrickConfigurationDto (publicKey, chargeId, planName, amount, amountInCents, payerEmail, payerFirstName, payerLastName, maxInstallments) para montar o Payment Brick no navegador. Pagar a mensalidade não é delegável: a policy é SellerOnly e X-Admin-Store-Context não se aplica. Cobrança inexistente, já paga/cancelada ou de outra loja responde 404, assim como conta de lojista sem e-mail; payerFirstName/payerLastName fazem parte do contrato mas hoje vêm nulos."
+              },
+              "response": []
+            },
+            {
+              "id": "46122a69-7ba0-4c57-81e0-80e368569422",
+              "name": "POST /api/subscriptions/charges/{chargeId}/payments",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/charges/{{chargeId}}/payments",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "charges",
+                    "{{chargeId}}",
+                    "payments"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CreateChargePayment\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; {{chargeId}} de uma cobrança em aberto da própria loja; {{sellerDocument}} com CPF sintético de teste (obrigatório no PIX, opcional no cartão).\nEfeitos: cria o pagamento da mensalidade no Mercado Pago (paymentMethod 1=Pix, 2=CreditCard) e reconcilia a cobrança. O valor cobrado é sempre o amount persistido no servidor, nunca o do corpo. Cartão usa cardToken do Payment Brick; PIX devolve QR Code/copia-e-cola. No cartão, cardToken e paymentMethodId do Payment Brick são obrigatórios e installments fica entre 1 e 12; no PIX o payerCpf precisa ter 11 dígitos. Cobrança inexistente/de outra loja responde 404, cobrança já paga/cancelada ou com pagamento pendente vivo responde 409, corpo inválido ou erro HTTP não-transporte do gateway 400 e falha de transporte/indisponibilidade 502. Recusa do gateway (cartão negado) é 200 com charge.status=Failed e o motivo em charge.statusLabel; a cobrança continua pagável (charge.isPayable=true).\nCaptura: nenhuma\nResposta: CreateSubscriptionChargePaymentResponseDto (charge com o estado mais recente da cobrança para atualizar QR Code/status na tela, paymentId, status bruto do gateway, statusDetail e isSimulated).\nManual: sim\nAVISO: com o gateway fora de simulação o pagamento é cobrado de verdade. NUNCA execute na OCI.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"paymentMethod\": 1,\n  \"cardToken\": null,\n  \"paymentMethodId\": null,\n  \"paymentTypeId\": null,\n  \"installments\": null,\n  \"issuerId\": null,\n  \"payerCpf\": \"{{sellerDocument}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "39a86b41-bc59-4cd4-9916-3c49a861cc26",
+              "name": "GET /api/subscriptions/charges/{chargeId}",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/charges/{{chargeId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "charges",
+                    "{{chargeId}}"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetCharge\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: CurrentSubscriptionChargeDto (o mesmo objeto charge devolvido por POST /api/subscriptions/charges/{chargeId}/payments), usado no polling enquanto o PIX aguarda pagamento. Status 1=AwaitingGateway, 2=Pending, 3=Paid, 4=Failed, 5=Cancelled; isPayable indica se a cobrança ainda aceita um novo pagamento. Cobrança inexistente ou de outra loja responde 404."
               },
               "response": []
             },
@@ -10019,10 +10161,20 @@
                     "key": "Accept",
                     "value": "application/json",
                     "type": "text"
+                  },
+                  {
+                    "key": "x-signature",
+                    "value": "{{mercadoPagoWebhookSignature}}",
+                    "type": "text"
+                  },
+                  {
+                    "key": "x-request-id",
+                    "value": "{{mercadoPagoRequestId}}",
+                    "type": "text"
                   }
                 ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/webhooks/mercadopago",
+                  "raw": "{{baseUrl}}/api/webhooks/mercadopago?data.id={{gatewayTransactionId}}",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -10030,12 +10182,20 @@
                     "api",
                     "webhooks",
                     "mercadopago"
+                  ],
+                  "query": [
+                    {
+                      "key": "data.id",
+                      "value": "{{gatewayTransactionId}}",
+                      "description": "data.id assinado e lido pelo controller em Request.Query[\"data.id\"]. É a fonte da verdade do pagamento processado e prevalece sobre o id do corpo; o id do corpo só vale como fallback quando a query não traz id (notificações por tópico).",
+                      "disabled": false
+                    }
                   ]
                 },
                 "auth": {
                   "type": "noauth"
                 },
-                "description": "Feature: 13 · Webhooks / Mercado Pago\nController: Webhooks.MercadoPago\nAuth: No Auth\nClassificação: webhook\nPré-requisitos: variáveis {{gatewayTransactionId}} preenchidas; ambiente local com MercadoPago:AllowSimulation=true e gatewayTransactionId capturado.\nEfeitos: processa callback do Mercado Pago; pode alterar pagamento/assinatura existente.\nCaptura: nenhuma\nManual: sim\nAVISO: execute apenas em ambiente local descartável, com runMode=destructive e allowWebhooks=true. NUNCA execute na OCI. Replay com simulação pode marcar pagamento como pago.",
+                "description": "Feature: 13 · Webhooks / Mercado Pago\nController: Webhooks.MercadoPago\nAuth: No Auth\nClassificação: webhook\nPré-requisitos: {{gatewayTransactionId}} com o data.id do evento; {{mercadoPagoRequestId}} igual ao x-request-id; {{mercadoPagoWebhookSignature}} com o valor completo do header x-signature no formato ts=<epoch>,v1=<HMAC-SHA256 hex>, calculado com MercadoPago:WebhooksSecret sobre id:[data.id];request-id:[x-request-id];ts:[ts];. O ts pode vir em segundos ou milissegundos: a magnitude não entra no manifesto, só precisa ser lida corretamente. Em local, MercadoPago:AllowSimulation=true para o caminho simulado.\nEfeitos: valida a assinatura (janela de 5 minutos) e processa o pagamento cujo id vem do data.id da query, que é a fonte da verdade por ser o único id coberto pela assinatura. O id do corpo continua aceito como fallback quando a query não traz id (notificações por tópico); se os dois divergirem, a query prevalece e a divergência é registrada no log. Pode alterar pagamento de pedido ou cobrança de assinatura existente; reentrega duplicada também responde { \"received\": true }.\nCaptura: nenhuma\nManual: sim\nAVISO: assinatura ausente, inválida ou fora da janela responde 401; sem MercadoPago:WebhooksSecret configurado a rota só aceita em Development e, em qualquer outro ambiente, responde 401 e registra erro no log. Execute apenas em ambiente local descartável, com runMode=destructive e allowWebhooks=true. NUNCA execute na OCI.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"id\": 123456789,\n  \"live_mode\": false,\n  \"type\": \"payment\",\n  \"action\": \"payment.updated\",\n  \"data\": {\n    \"id\": \"{{gatewayTransactionId}}\"\n  }\n}",
@@ -10453,6 +10613,7 @@
           "    'PATCH /api/stores/{storeId}/status',",
           "    'DELETE /api/stores/{storeId}/cuisine-types/{cuisineTypeId}',",
           "    'POST /api/subscriptions/contract',",
+          "    'POST /api/subscriptions/charges/{chargeId}/payments',",
           "    'POST /api/stores/{storeId}/publish',",
           "    'POST /api/printer-config/wifi-print',",
           "    'DELETE /api/stores/{storeId}/additionals/{additionalId}',",
