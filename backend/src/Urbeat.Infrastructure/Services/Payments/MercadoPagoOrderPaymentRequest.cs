@@ -7,9 +7,11 @@ namespace Urbeat.Infrastructure.Services.Payments;
 /// </summary>
 /// <remarks>
 /// A Orders API não aceita <c>issuer_id</c> dentro de <c>payment_method</c> (diferente da API
-/// legada de payments), não recebe <c>notification_url</c> (a notificação é configurada no painel
-/// do Mercado Pago) e a expiração do PIX não é enviada na criação: o gateway devolve
-/// <c>date_of_expiration</c> na transação.
+/// legada de payments) e não recebe <c>notification_url</c> (a notificação é configurada no painel
+/// do Mercado Pago). A expiração do PIX não vem do navegador: é configurada no adapter
+/// (<c>MercadoPago:PixExpirationMinutes</c>) e enviada em
+/// <c>transactions.payments[].expiration_time</c>; o gateway ainda pode devolver
+/// <c>date_of_expiration</c>, que prevalece sobre o fallback local.
 /// </remarks>
 public sealed class MercadoPagoOrderPaymentRequest
 {

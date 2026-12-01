@@ -28,7 +28,13 @@ param(
     # Public Meta App ID (not a secret). Optional: leave empty to keep the manual profile
     # picture update disabled. Pass it explicitly when invoking this script.
     [Parameter(Mandatory=$false)]
-    [string]$MetaAppId = ""
+    [string]$MetaAppId = "",
+
+    # Minutos de validade do PIX enviados ao Mercado Pago. 0 mantém o padrão do gateway (24 h) e
+    # não escreve a variável. O ambiente OCI compartilhado é homologação: use 30 (mínimo do gateway)
+    # para o PIX vencer rápido e liberar o teste do cartão. A API limita a faixa 30–43200.
+    [Parameter(Mandatory=$false)]
+    [int]$PixExpirationMinutes = 0
 )
 
 # Graph API version written to the generated .env. Keep it in sync with
@@ -235,6 +241,15 @@ foreach ($secretName in $mercadoPagoSecretNames) {
 $mercadoPagoEnvLines.Add("MercadoPago__BaseUrl=https://api.mercadopago.com")
 # Cobrança real é o único caminho em produção: simulação fica sempre desligada.
 $mercadoPagoEnvLines.Add("MercadoPago__AllowSimulation=false")
+
+# Validade do PIX: só é escrita quando configurada. Fora da faixa do gateway a API limita à borda
+# e registra aviso — o deploy continua válido.
+if ($PixExpirationMinutes -gt 0) {
+    if ($PixExpirationMinutes -lt 30 -or $PixExpirationMinutes -gt 43200) {
+        Write-Host "  ⚠️ PixExpirationMinutes=$PixExpirationMinutes fora de 30–43200; a API vai limitar à faixa do gateway." -ForegroundColor Yellow
+    }
+    $mercadoPagoEnvLines.Add("MercadoPago__PixExpirationMinutes=$PixExpirationMinutes")
+}
 
 # O webhook é derivado da URL pública da API; sem ela o gateway não notifica e o status da carga
 # só avança pelo polling da tela, então registre isso no log do deploy.

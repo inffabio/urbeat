@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Urbeat.Infrastructure.Services.Payments;
@@ -23,28 +24,41 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     private const string PixPaymentTypeId = "bank_transfer";
     private const string CurrencyBrl = "BRL";
 
-    /// <summary>
-    /// Expiração assumida para o PIX quando a Orders API não devolve <c>date_of_expiration</c>.
-    /// Sem uma expiração registrada a cobrança <c>Pending</c> nunca venceria e a tela continuaria
-    /// bloqueando uma nova tentativa de pagamento (regra de <c>IsPayable</c>).
-    /// </summary>
-    private const int PixDefaultExpirationHours = 24;
-
     private readonly HttpClient _httpClient;
     private readonly MercadoPagoOptions _options;
     private readonly IEncryptionService _encryptionService;
     private readonly Urbeat.Infrastructure.Persistence.ApplicationDbContext _dbContext;
 
+    /// <summary>
+    /// Expiração do PIX resolvida uma vez a partir de <c>MercadoPago:PixExpirationMinutes</c>. O
+    /// mesmo valor vai em <c>expiration_time</c> e no fallback de <c>ExpiresAtUtc</c>, para o banco
+    /// não liberar nova tentativa enquanto o gateway ainda aceita o PIX.
+    /// </summary>
+    private readonly PixExpirationPolicy.Resolution _pixExpiration;
+
     public MercadoPagoCheckoutAdapter(
         HttpClient httpClient,
         IOptions<MercadoPagoOptions> options,
         IEncryptionService encryptionService,
-        Urbeat.Infrastructure.Persistence.ApplicationDbContext dbContext)
+        Urbeat.Infrastructure.Persistence.ApplicationDbContext dbContext,
+        ILogger<MercadoPagoCheckoutAdapter> logger)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _encryptionService = encryptionService;
         _dbContext = dbContext;
+
+        _pixExpiration = PixExpirationPolicy.Resolve(_options.PixExpirationMinutes);
+        if (_pixExpiration.WasClamped)
+        {
+            // Só inteiros de configuração vão para o log; nada de credenciais.
+            logger.LogWarning(
+                "MercadoPago:PixExpirationMinutes={ConfiguredMinutes} is outside the gateway range ({MinimumMinutes}-{MaximumMinutes}); using {EffectiveMinutes} minutes.",
+                _options.PixExpirationMinutes,
+                PixExpirationPolicy.GatewayMinimumMinutes,
+                PixExpirationPolicy.GatewayMaximumMinutes,
+                _pixExpiration.FallbackMinutes);
+        }
     }
 
     private async Task<string> ResolveAccessTokenAsync(Guid? storeId)
@@ -304,9 +318,13 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     /// <c>total_amount</c> e em <c>transactions.payments[].amount</c>; o pagador (e-mail e CPF)
     /// fica no <c>payer</c> do topo, e a descrição também é do topo — o item de pagamento aceita
     /// apenas <c>amount</c>, <c>payment_method</c>, <c>expiration_time</c> e
-    /// <c>date_of_expiration</c>. A criação também não aceita <c>issuer_id</c>, expiração do PIX
-    /// nem <c>notification_url</c>: na Orders API as notificações são configuradas no painel do
-    /// Mercado Pago, e mandar campo desconhecido arrisca um 400 <c>unsupported_properties</c>.
+    /// <c>date_of_expiration</c>. Para PIX o adapter envia <c>expiration_time</c> (duração ISO 8601,
+    /// 30 min–30 dias) quando <c>MercadoPago:PixExpirationMinutes</c> está configurado; o nível da
+    /// order não é usado porque um <c>expiration_time</c> de order só existe em
+    /// <c>processing_mode=manual</c> e aqui o modo é <c>automatic</c>. A criação também não aceita
+    /// <c>issuer_id</c> nem <c>notification_url</c>: na Orders API as notificações são configuradas
+    /// no painel do Mercado Pago, e mandar campo desconhecido arrisca um 400
+    /// <c>unsupported_properties</c>.
     /// </summary>
     public async Task<MercadoPagoOrderPaymentResult> CreateOrderPaymentAsync(
         MercadoPagoOrderPaymentRequest request,
@@ -372,6 +390,13 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             ["amount"] = amount,
             ["payment_method"] = paymentMethod
         };
+
+        if (request.IsPix && _pixExpiration.SendMinutes is { } pixExpirationMinutes)
+        {
+            // Irmão de `amount`/`payment_method`: o `expiration_time` de item de pagamento é uma
+            // duração ISO 8601. No nível da order o campo só existe em `processing_mode=manual`.
+            transaction["expiration_time"] = PixExpirationPolicy.ToIso8601Duration(pixExpirationMinutes);
+        }
 
         var body = new Dictionary<string, object?>
         {
@@ -448,7 +473,10 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             QrCode = payment?.PaymentMethod?.QrCode,
             QrCodeBase64 = payment?.PaymentMethod?.QrCodeBase64,
             TicketUrl = payment?.PaymentMethod?.TicketUrl,
-            ExpiresAtUtc = ResolveExpirationUtc(payment?.DateOfExpiration, payment?.PaymentMethod?.Id),
+            ExpiresAtUtc = ResolveExpirationUtc(
+                payment?.DateOfExpiration,
+                payment?.PaymentMethod?.Id,
+                _pixExpiration.FallbackMinutes),
             RawPayload = rawPayload
         };
     }
@@ -533,7 +561,10 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             QrCodeBase64 = payment?.PaymentMethod?.QrCodeBase64,
             TicketUrl = payment?.PaymentMethod?.TicketUrl,
             DateApprovedUtc = payment?.DateApproved?.UtcDateTime,
-            ExpiresAtUtc = ResolveExpirationUtc(payment?.DateOfExpiration, paymentMethodId),
+            ExpiresAtUtc = ResolveExpirationUtc(
+                payment?.DateOfExpiration,
+                paymentMethodId,
+                _pixExpiration.FallbackMinutes),
             RawPayload = rawPayload
         };
     }
@@ -637,15 +668,21 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             : null;
     }
 
-    private static DateTime? ResolveExpirationUtc(DateTimeOffset? dateOfExpiration, string? paymentMethodId)
+    private static DateTime? ResolveExpirationUtc(
+        DateTimeOffset? dateOfExpiration,
+        string? paymentMethodId,
+        int pixFallbackMinutes)
     {
         if (dateOfExpiration is not null)
         {
             return dateOfExpiration.Value.UtcDateTime;
         }
 
+        // Sem `date_of_expiration` do gateway, o PIX ainda precisa vencer: sem uma expiração
+        // registrada a cobrança `Pending` nunca liberaria nova tentativa (`IsPayable`). O fallback
+        // usa a mesma duração enviada em `expiration_time`, para banco e gateway concordarem.
         return string.Equals(paymentMethodId, PixPaymentMethodId, StringComparison.OrdinalIgnoreCase)
-            ? DateTime.UtcNow.AddHours(PixDefaultExpirationHours)
+            ? DateTime.UtcNow.AddMinutes(pixFallbackMinutes)
             : null;
     }
 
@@ -714,7 +751,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         };
     }
 
-    private static MercadoPagoOrderPaymentResult BuildSimulatedOrderPayment(MercadoPagoOrderPaymentRequest request)
+    private MercadoPagoOrderPaymentResult BuildSimulatedOrderPayment(MercadoPagoOrderPaymentRequest request)
     {
         var isPix = request.IsPix;
 
@@ -746,7 +783,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             CurrencyId = CurrencyBrl,
             QrCode = isPix ? $"00020126SIMULADO{request.ExternalReference}" : null,
             QrCodeBase64 = isPix ? SimulatedQrCodeBase64 : null,
-            ExpiresAtUtc = isPix ? DateTime.UtcNow.AddHours(PixDefaultExpirationHours) : null,
+            ExpiresAtUtc = isPix ? DateTime.UtcNow.AddMinutes(_pixExpiration.FallbackMinutes) : null,
             IsSimulated = true,
             RawPayload = fakePayload
         };

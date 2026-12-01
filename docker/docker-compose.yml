@@ -69,6 +69,7 @@ x-backend-environment: &backend-environment
   MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
   MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
   MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-false}"
+  MercadoPago__PixExpirationMinutes: "${MercadoPago__PixExpirationMinutes:-0}"
   MercadoPago__NotificationUrl: "${MercadoPago__NotificationUrl:-}"
   # WhatsApp Cloud API (Meta)
   WhatsApp__WebhookEnabled: "${WhatsApp__WebhookEnabled:-false}"

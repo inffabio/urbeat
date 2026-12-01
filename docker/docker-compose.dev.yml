@@ -121,6 +121,7 @@ services:
       MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
       MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
       MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-false}"
+      MercadoPago__PixExpirationMinutes: "${MercadoPago__PixExpirationMinutes:-0}"
     depends_on:
       db:
         condition: service_healthy

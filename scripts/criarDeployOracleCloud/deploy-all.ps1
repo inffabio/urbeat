@@ -28,7 +28,12 @@ param(
     [switch]$AllowDirty,
 
     [Parameter(Mandatory=$false)]
-    [string]$ExpectedCommit
+    [string]$ExpectedCommit,
+
+    # Forwarded to the environment step only. Minutos de validade do PIX da assinatura (0 = padrão
+    # de 24 h do gateway). Homologação usa 30 para o PIX vencer rápido e liberar nova tentativa.
+    [Parameter(Mandatory=$false)]
+    [int]$PixExpirationMinutes = 0
 )
 
 $commonParams = @{
@@ -44,6 +49,11 @@ if ($AllowDirty) {
 }
 if (-not [string]::IsNullOrWhiteSpace($ExpectedCommit)) {
     $applicationParams["ExpectedCommit"] = $ExpectedCommit
+}
+
+$environmentParams = @{}
+if ($PixExpirationMinutes -gt 0) {
+    $environmentParams["PixExpirationMinutes"] = $PixExpirationMinutes
 }
 
 $scriptRoot = $PSScriptRoot
@@ -108,11 +118,13 @@ if ($Step -eq "all") {
     foreach ($stepName in @("prerequisites", "vault", "docker", "environment", "application", "nginx", "ssl", "verify")) {
         $extraParams = @{}
         if ($stepName -eq "application") { $extraParams = $applicationParams }
+        if ($stepName -eq "environment") { $extraParams = $environmentParams }
         Run-Step -StepName $stepName -ScriptPath $steps[$stepName] -ExtraParams $extraParams
     }
 } else {
     $extraParams = @{}
     if ($Step -eq "application") { $extraParams = $applicationParams }
+    if ($Step -eq "environment") { $extraParams = $environmentParams }
     Run-Step -StepName $Step -ScriptPath $steps[$Step] -ExtraParams $extraParams
 }
 

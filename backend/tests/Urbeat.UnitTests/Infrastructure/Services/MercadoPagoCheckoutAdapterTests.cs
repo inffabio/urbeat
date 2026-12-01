@@ -4,6 +4,7 @@ using Urbeat.Application.Interfaces;
 using Urbeat.Infrastructure.Persistence;
 using Urbeat.Infrastructure.Services.Payments;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 
@@ -154,6 +155,8 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         paymentMethod.GetProperty("type").GetString().Should().Be("bank_transfer");
         paymentMethod.TryGetProperty("token", out _).Should().BeFalse("PIX não leva token de cartão");
         paymentMethod.TryGetProperty("issuer_id", out _).Should().BeFalse("a Orders API não aceita issuer_id");
+        transaction.TryGetProperty("expiration_time", out _).Should().BeFalse(
+            "sem `MercadoPago:PixExpirationMinutes` configurado o gateway mantém o padrão de 24 h");
         root.TryGetProperty("date_of_expiration", out _).Should().BeFalse(
             "a Orders API não recebe a expiração do PIX na criação");
 
@@ -206,6 +209,125 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         result.Status.Should().Be("approved", "`processed`/`accredited` é pagamento aprovado na Orders API");
         result.PaymentMethodId.Should().Be("visa");
         result.QrCode.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldSendPixExpirationTime_WhenConfigured()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30);
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var root = body.RootElement;
+        var transaction = root.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.GetProperty("expiration_time").GetString().Should().Be(
+            "PT30M",
+            "a validade do PIX vai no item de pagamento como duração ISO 8601");
+        transaction.GetProperty("payment_method").TryGetProperty("expiration_time", out _).Should().BeFalse(
+            "`expiration_time` é irmão de `payment_method`, não campo dele");
+        root.TryGetProperty("expiration_time", out _).Should().BeFalse(
+            "no nível da order o campo só existe em `processing_mode=manual`");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldClampAndSendTheGatewayMinimum_WhenConfiguredBelow30()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 10);
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.GetProperty("expiration_time").GetString().Should().Be(
+            "PT30M",
+            "o gateway recusa expiração abaixo de 30 minutos junto com a order inteira");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldNotSendExpirationTimeForCard()
+    {
+        var handler = new RecordingHttpHandler(CardOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30);
+
+        await sut.CreateOrderPaymentAsync(new MercadoPagoOrderPaymentRequest
+        {
+            Amount = 990m,
+            Description = "Assinatura anual - Plano Pro",
+            ExternalReference = "charge-2",
+            PayerEmail = "lojista@teste.com",
+            PaymentMethodId = "visa",
+            PaymentTypeId = "credit_card",
+            Token = "brick-card-token",
+            Installments = 3,
+            IdempotencyKey = "sub-charge:card-1"
+        });
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+        transaction.TryGetProperty("expiration_time", out _).Should().BeFalse(
+            "expiração é conceito de PIX; cartão aprova na hora");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldUseConfiguredExpirationInTheFallback_WhenGatewayOmitsDateOfExpiration()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseWithoutExpirationJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30);
+
+        var before = DateTime.UtcNow.AddMinutes(30);
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
+        var after = DateTime.UtcNow.AddMinutes(30);
+
+        result.ExpiresAtUtc.Should().NotBeNull();
+        result.ExpiresAtUtc!.Value.Should().BeOnOrAfter(before.AddMinutes(-1)).And.BeOnOrBefore(after.AddMinutes(1),
+            "sem `date_of_expiration` o fallback local precisa usar a mesma duração enviada ao gateway");
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldUseConfiguredExpirationInTheFallback_WhenGatewayOmitsDateOfExpiration()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseWithoutExpirationJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30);
+
+        var before = DateTime.UtcNow.AddMinutes(30);
+        var details = await sut.GetOrderDetailsAsync("ORDTST01ABC123");
+        var after = DateTime.UtcNow.AddMinutes(30);
+
+        details.ExpiresAtUtc.Should().NotBeNull();
+        details.ExpiresAtUtc!.Value.Should().BeOnOrAfter(before.AddMinutes(-1)).And.BeOnOrBefore(after.AddMinutes(1),
+            "a releitura da order não pode liberar a cobrança antes do gateway deixar o PIX vencer");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldKeepGatewayDateOfExpirationOverTheConfiguredFallback()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30);
+
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        result.ExpiresAtUtc.Should().Be(
+            new DateTime(2026, 12, 1, 15, 0, 0, DateTimeKind.Utc),
+            "quando o gateway devolve `date_of_expiration`, ele prevalece sobre o fallback configurado");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldUseConfiguredExpirationInSimulatedPix()
+    {
+        var sut = CreateAdapter(allowSimulation: true, pixExpirationMinutes: 30);
+
+        var before = DateTime.UtcNow.AddMinutes(30);
+        var result = await sut.CreateOrderPaymentAsync(CreatePixRequest());
+        var after = DateTime.UtcNow.AddMinutes(30);
+
+        result.ExpiresAtUtc.Should().NotBeNull();
+        result.ExpiresAtUtc!.Value.Should().BeOnOrAfter(before.AddMinutes(-1)).And.BeOnOrBefore(after.AddMinutes(1),
+            "o PIX simulado também precisa vencer no prazo configurado para liberar o teste do cartão");
     }
 
     [Fact]
@@ -264,7 +386,8 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             client,
             Options.Create(new MercadoPagoOptions { AccessToken = "TEST-ACCESS-TOKEN" }),
             Mock.Of<IEncryptionService>(),
-            _db);
+            _db,
+            Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
 
         await sut.CreateOrderPaymentAsync(CreatePixRequest());
 
@@ -424,6 +547,42 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         }
         """;
 
+    /// <summary>
+    /// Order PIX que não devolve <c>date_of_expiration</c>: força o fallback local de vencimento,
+    /// que precisa acompanhar a duração configurada em <c>expiration_time</c>.
+    /// </summary>
+    private static string PixOrderResponseWithoutExpirationJson() =>
+        """
+        {
+          "id": "ORDTST01ABC123",
+          "type": "online",
+          "processing_mode": "automatic",
+          "external_reference": "charge-1",
+          "total_amount": "99.90",
+          "country_code": "BRA",
+          "status": "action_required",
+          "status_detail": "waiting_transfer",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAY01JS2V6",
+                "status": "action_required",
+                "status_detail": "pending_waiting_transfer",
+                "amount": "99.90",
+                "paid_amount": "0.00",
+                "payment_method": {
+                  "id": "pix",
+                  "type": "bank_transfer",
+                  "qr_code": "000201-QR-CODE",
+                  "qr_code_base64": "iVBORw0KGgo=",
+                  "ticket_url": "https://mercadopago.test/ticket"
+                }
+              }
+            ]
+          }
+        }
+        """;
+
     private static string CardOrderResponseJson() =>
         """
         {
@@ -543,20 +702,23 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     private MercadoPagoCheckoutAdapter CreateAdapterWithHandler(
         RecordingHttpHandler handler,
         string accessToken = "TEST-ACCESS-TOKEN",
-        string? notificationUrl = null)
+        string? notificationUrl = null,
+        int pixExpirationMinutes = 0)
     {
         var options = Options.Create(new MercadoPagoOptions
         {
             AccessToken = accessToken,
             AllowSimulation = false,
-            NotificationUrl = notificationUrl
+            NotificationUrl = notificationUrl,
+            PixExpirationMinutes = pixExpirationMinutes
         });
 
         return new MercadoPagoCheckoutAdapter(
             new HttpClient(handler),
             options,
             Mock.Of<IEncryptionService>(),
-            _db);
+            _db,
+            Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
     }
 
     private static MercadoPagoCheckoutCreateRequest CreateCheckoutRequest()
@@ -577,19 +739,21 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         };
     }
 
-    private MercadoPagoCheckoutAdapter CreateAdapter(bool allowSimulation)
+    private MercadoPagoCheckoutAdapter CreateAdapter(bool allowSimulation, int pixExpirationMinutes = 0)
     {
         var options = Options.Create(new MercadoPagoOptions
         {
             AccessToken = string.Empty,
-            AllowSimulation = allowSimulation
+            AllowSimulation = allowSimulation,
+            PixExpirationMinutes = pixExpirationMinutes
         });
 
         return new MercadoPagoCheckoutAdapter(
             new HttpClient(),
             options,
             Mock.Of<IEncryptionService>(),
-            _db);
+            _db,
+            Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
     }
 
     /// <summary>Captura a requisição enviada ao Mercado Pago sem tocar a rede.</summary>

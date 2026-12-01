@@ -33,4 +33,13 @@ public sealed class MercadoPagoOptions
     /// it only in Development and tests.
     /// </summary>
     public bool AllowSimulation { get; init; }
+
+    /// <summary>
+    /// Minutos de validade do PIX enviados em <c>transactions.payments[].expiration_time</c>.
+    /// 0 (padrão) não envia o campo e mantém o padrão do gateway (24 h), que também é o fallback
+    /// local de vencimento. Valores fora de 30–43200 minutos (30 min–30 dias) são limitados à faixa
+    /// aceita pelo gateway, com aviso no log. Homologação usa 30 para o PIX vencer rápido e liberar
+    /// a nova tentativa (por exemplo, o teste do cartão).
+    /// </summary>
+    public int PixExpirationMinutes { get; init; }
 }

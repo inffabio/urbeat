@@ -65,6 +65,7 @@ services:
       MercadoPago__PublicKey: "${MercadoPago__PublicKey:-}"
       MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
       MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-true}"
+      MercadoPago__PixExpirationMinutes: "${MercadoPago__PixExpirationMinutes:-0}"
     ports:
       - "5000:5000"
     depends_on:
