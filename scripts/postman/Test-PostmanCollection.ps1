@@ -229,7 +229,7 @@ foreach ($folder in $folders) {
     }
 }
 if ($subfolderCount -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderCount" }
-if ($requests.Count -ne 217) { Fail "requisicoes esperadas=217 encontradas=$($requests.Count)" }
+if ($requests.Count -ne 218) { Fail "requisicoes esperadas=218 encontradas=$($requests.Count)" }
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }

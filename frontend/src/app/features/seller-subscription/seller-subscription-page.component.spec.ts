@@ -63,6 +63,7 @@ describe('SellerSubscriptionPageComponent', () => {
     getPaymentBrickConfiguration: jest.Mock;
     createChargePayment: jest.Mock;
     getCharge: jest.Mock;
+    verifyCharge: jest.Mock;
   };
   let brickServiceMock: { createPaymentBrick: jest.Mock; load: jest.Mock };
   let unmountMock: jest.Mock;
@@ -87,6 +88,13 @@ describe('SellerSubscriptionPageComponent', () => {
       })),
       createChargePayment: jest.fn(),
       getCharge: jest.fn().mockReturnValue(of(charge())),
+      verifyCharge: jest.fn().mockReturnValue(of({
+        charge: charge(),
+        gatewayChecked: true,
+        paymentConfirmed: false,
+        unverifiable: false,
+        notice: null,
+      })),
     };
     brickServiceMock = {
       load: jest.fn(),
@@ -220,6 +228,143 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(pixTab.getAttribute('tabindex')).toBe('0');
   });
 
+  it('asks the server to consult the gateway instead of only rereading the database', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.verifyCharge.mockReturnValue(of({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      gatewayChecked: true,
+      paymentConfirmed: false,
+      unverifiable: false,
+      notice: 'O Mercado Pago ainda está processando este pagamento.',
+    }));
+
+    const fixture = create();
+    (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.verifyCharge).toHaveBeenCalledWith('charge:1');
+    expect(subscriptionServiceMock.getCharge).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('ainda está processando');
+  });
+
+  it('announces the confirmation and reloads the state when the gateway approves', () => {
+    const pendingCharge = {
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    };
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of(pendingCharge));
+    subscriptionServiceMock.verifyCharge.mockReturnValue(of({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Paid,
+        statusLabel: 'Pago',
+        isPayable: false,
+        paidAtUtc: '2026-12-01T12:00:00Z',
+      }),
+      gatewayChecked: true,
+      paymentConfirmed: true,
+      unverifiable: false,
+      notice: 'Pagamento confirmado. Sua assinatura está em dia.',
+    }));
+
+    const fixture = create();
+    subscriptionServiceMock.getMySubscription.mockClear();
+    (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Pagamento confirmado.');
+    expect(subscriptionServiceMock.getMySubscription).toHaveBeenCalled();
+  });
+
+  it('marks the check button busy and blocks a second request while verifying', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    const verify$ = new Subject<{
+      charge: CurrentSubscriptionCharge;
+      gatewayChecked: boolean;
+      paymentConfirmed: boolean;
+      unverifiable: boolean;
+      notice: string | null;
+    }>();
+    subscriptionServiceMock.verifyCharge.mockReturnValue(verify$);
+
+    const fixture = create();
+    const button = buttonByText(fixture, 'Verificar agora') as HTMLButtonElement;
+    button.click();
+    fixture.detectChanges();
+
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toContain('Verificando');
+
+    button.click();
+    expect(subscriptionServiceMock.verifyCharge).toHaveBeenCalledTimes(1);
+
+    verify$.next({
+      charge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      gatewayChecked: false,
+      paymentConfirmed: false,
+      unverifiable: true,
+      notice: 'O Mercado Pago ainda não reconhece este pagamento.',
+    });
+    verify$.complete();
+    fixture.detectChanges();
+
+    expect(button.disabled).toBe(false);
+    expect(fixture.nativeElement.textContent).toContain('ainda não reconhece');
+  });
+
   it('warns instead of failing silently when the manual payment check fails', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
@@ -238,7 +383,7 @@ describe('SellerSubscriptionPageComponent', () => {
       storeBlocked: false,
       regularizationMessage: '',
     }));
-    subscriptionServiceMock.getCharge.mockReturnValue(
+    subscriptionServiceMock.verifyCharge.mockReturnValue(
       throwError(() => new HttpErrorResponse({ status: 503 })),
     );
 

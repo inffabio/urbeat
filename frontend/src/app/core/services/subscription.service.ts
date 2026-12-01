@@ -11,6 +11,7 @@ import {
   SellerSubscriptionMyResponse,
   SellerSubscriptionPlan,
   SubscriptionPaymentBrickConfiguration,
+  VerifySubscriptionChargeResponse,
 } from '../../shared/models/subscription.model';
 import {
   SKIP_GLOBAL_ERROR_TOAST,
@@ -67,6 +68,18 @@ export class SubscriptionService {
     return this.api.post<CreateSubscriptionChargePaymentResponse>(
       `/api/subscriptions/charges/${chargeId}/payments`,
       request,
+    );
+  }
+
+  /**
+   * "Já paguei, verificar agora": pede ao servidor que consulte o Mercado Pago e aplique o
+   * estado devolvido. Sem corpo — o id da cobrança é a única entrada. Sem isso o botão só
+   * releria o banco e nunca confirmaria nada.
+   */
+  verifyCharge(chargeId: string): Observable<VerifySubscriptionChargeResponse> {
+    return this.api.post<VerifySubscriptionChargeResponse>(
+      `/api/subscriptions/charges/${chargeId}/verify`,
+      {},
     );
   }
 

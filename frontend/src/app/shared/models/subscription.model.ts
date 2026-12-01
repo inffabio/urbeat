@@ -235,6 +235,20 @@ export interface CreateSubscriptionChargePaymentResponse {
   isSimulated: boolean;
 }
 
+/**
+ * Resposta de `POST /api/subscriptions/charges/{chargeId}/verify` ("Já paguei, verificar
+ * agora"). O estado da cobrança é o persistido; `gatewayChecked` distingue "o Mercado Pago
+ * respondeu e nada mudou" de "não foi possível consultar", e a `notice` é informativa —
+ * nunca erro de formulário.
+ */
+export interface VerifySubscriptionChargeResponse {
+  charge: CurrentSubscriptionCharge;
+  gatewayChecked: boolean;
+  paymentConfirmed: boolean;
+  unverifiable: boolean;
+  notice?: string | null;
+}
+
 export interface AdminPlan {
   id: string;
   name: string;

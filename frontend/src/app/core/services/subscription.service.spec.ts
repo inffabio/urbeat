@@ -221,4 +221,32 @@ describe('SubscriptionService', () => {
       isPayable: false,
     });
   });
+
+  it('asks the server to verify the charge against the gateway', () => {
+    service.verifyCharge('charge-1').subscribe((res) => {
+      expect(res.paymentConfirmed).toBeTrue();
+      expect(res.charge.status).toBe(3);
+    });
+
+    const req = httpMock.expectOne('/api/subscriptions/charges/charge-1/verify');
+    expect(req.request.method).toBe('POST');
+    req.flush({
+      charge: {
+        chargeId: 'charge-1',
+        planName: 'Plano Pro',
+        amount: 49.9,
+        billingPeriod: 1,
+        status: 3,
+        statusLabel: 'Pago',
+        dueDateUtc: '2026-08-01T00:00:00Z',
+        dueDateLabel: '01/08/2026',
+        isPayable: false,
+        paidAtUtc: '2026-07-30T12:00:00Z',
+      },
+      gatewayChecked: true,
+      paymentConfirmed: true,
+      unverifiable: false,
+      notice: 'Pagamento confirmado. Sua assinatura está em dia.',
+    });
+  });
 });

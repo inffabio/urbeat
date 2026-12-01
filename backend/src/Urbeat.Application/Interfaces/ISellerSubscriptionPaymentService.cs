@@ -31,4 +31,15 @@ public interface ISellerSubscriptionPaymentService
         Guid sellerUserId,
         Guid chargeId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Consulta ativamente o Mercado Pago pelo pagamento da cobrança e aplica o estado devolvido,
+    /// para o botão "Já paguei, verificar agora" não depender do webhook. Reler o banco não
+    /// confirma nada: sem job de reconhecimento, a notificação assíncrona é o único outro caminho.
+    /// </summary>
+    Task<VerifySubscriptionChargeResultDto> VerifyChargeAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default);
 }

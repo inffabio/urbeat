@@ -3601,6 +3601,45 @@
               "response": []
             },
             {
+              "id": "f3e2e7ab-1021-4420-b767-55c951880099",
+              "name": "POST /api/subscriptions/charges/{chargeId}/verify",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/charges/{{chargeId}}/verify",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "charges",
+                    "{{chargeId}}",
+                    "verify"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.VerifyCharge\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: consulta ativamente o Mercado Pago pelo pagamento da cobrança (Orders API GET /v1/orders/{id}; a API legada de payments só é usada para ids numéricos) e aplica o estado devolvido antes de responder. Sem corpo — chargeId é a única entrada; só a própria cobrança pode mudar de estado.\nCaptura: nenhuma\nResposta: VerifySubscriptionChargeResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, paymentConfirmed, unverifiable e notice). notice é mensagem pt-BR informativa para status da tela, nunca erro de formulário, e pode ser null quando a cobrança já está paga/cancelada. Cobrança inexistente ou de outra loja responde 404; falha de transporte ou resposta ilegível do gateway responde 502 com { error }."
+              },
+              "response": []
+            },
+            {
               "id": "7cd85f73-d1bb-4191-85d2-5f0cccdd4359",
               "name": "GET /api/public/plans",
               "request": {

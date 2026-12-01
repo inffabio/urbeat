@@ -239,4 +239,43 @@ public sealed class SubscriptionsController : ControllerBase
 
         return charge is null ? NotFound() : Ok(charge);
     }
+
+    /// <summary>
+    /// "Já paguei, verificar agora": consulta o Mercado Pago pelo pagamento da cobrança e aplica o
+    /// estado devolvido. Sem corpo — o id da cobrança é a única entrada. Uma cobrança de outra loja
+    /// responde 404 para não revelar ids de terceiros.
+    /// </summary>
+    [HttpPost("charges/{chargeId:guid}/verify")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<VerifySubscriptionChargeResponseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> VerifyCharge(Guid chargeId, CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _sellerSubscriptionPaymentService.VerifyChargeAsync(
+            sellerUserId.Value,
+            chargeId,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        if (result.NotFound)
+        {
+            return NotFound();
+        }
+
+        if (result.GatewayUnavailable)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = result.GatewayError });
+        }
+
+        return Ok(result.Response);
+    }
 }

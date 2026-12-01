@@ -180,9 +180,18 @@
                     Código válido até {{ formatDateTime(bill.paymentExpiresAtUtc) }}
                   </p>
                 }
-                <button type="button" class="seller-secondary-button pix-check" (click)="checkChargeNow()">
-                  Já paguei, verificar agora
+                <button
+                  type="button"
+                  class="seller-secondary-button pix-check"
+                  (click)="checkChargeNow()"
+                  [disabled]="verifySubmitting()"
+                  [attr.aria-busy]="verifySubmitting()"
+                >
+                  {{ verifySubmitting() ? 'Verificando…' : 'Já paguei, verificar agora' }}
                 </button>
+                @if (checkNotice(); as notice) {
+                  <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+                }
                 @if (checkError(); as message) {
                   <p class="field-error" role="alert">{{ message }}</p>
                 }
@@ -193,9 +202,18 @@
               <i class="bi bi-hourglass-split" aria-hidden="true"></i>
               <span>Pagamento em análise pelo Mercado Pago. Esta tela é atualizada automaticamente.</span>
             </div>
-            <button type="button" class="seller-secondary-button pix-check" (click)="checkChargeNow()">
-              Verificar agora
+            <button
+              type="button"
+              class="seller-secondary-button pix-check"
+              (click)="checkChargeNow()"
+              [disabled]="verifySubmitting()"
+              [attr.aria-busy]="verifySubmitting()"
+            >
+              {{ verifySubmitting() ? 'Verificando…' : 'Verificar agora' }}
             </button>
+            @if (checkNotice(); as notice) {
+              <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+            }
             @if (checkError(); as message) {
               <p class="field-error" role="alert">{{ message }}</p>
             }

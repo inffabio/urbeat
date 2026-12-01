@@ -20,12 +20,14 @@ namespace Urbeat.UnitTests.Infrastructure.Services;
 /// Criação do pagamento da mensalidade. O que importa aqui é o contrato com o gateway: o valor
 /// cobrado é sempre o da cobrança persistida (nunca o que o navegador manda), o PIX leva o CPF
 /// normalizado e o cartão leva só o token do Payment Brick — a expiração do PIX passou a ser
-/// resolvida no adapter, que é quem fala com a Orders API.
+/// resolvida no adapter, a partir de <c>MercadoPago:PixExpirationMinutes</c>, que é quem fala com a
+/// Orders API.
 /// </summary>
 public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 {
     private readonly ApplicationDbContext _db;
     private readonly Mock<IMercadoPagoCheckoutAdapter> _adapter = new();
+    private readonly Mock<ISubscriptionPaymentReconciler> _reconciler = new();
     private readonly SellerSubscriptionPaymentService _sut;
     private MercadoPagoOrderPaymentRequest? _capturedRequest;
 
@@ -36,8 +38,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             .Options;
         _db = new ApplicationDbContext(options);
 
-        var reconciler = new Mock<ISubscriptionPaymentReconciler>();
-        reconciler
+        _reconciler
             .Setup(x => x.ApplyAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<SubscriptionGatewayPayment>(),
@@ -48,7 +49,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _sut = new SellerSubscriptionPaymentService(
             _db,
             _adapter.Object,
-            reconciler.Object,
+            _reconciler.Object,
             Options.Create(new MercadoPagoOptions
             {
                 PublicKey = "TEST-PUBLIC-KEY",
@@ -397,6 +398,249 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _capturedRequest!.IdempotencyKey.Should().Be($"sub-charge:{chargeId}:0");
     }
 
+    /// <summary>
+    /// "Já paguei, verificar agora": sem job de reconciliação, é a consulta ativa ao gateway que
+    /// confirma o pagamento quando o webhook não chega. A ordem aprovada precisa virar cobrança paga.
+    /// </summary>
+    [Fact]
+    public async Task Verify_ShouldApplyTheApprovedOrder_AndReportThePaymentAsConfirmed()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTVERIFY01");
+
+        _adapter
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTVERIFY01",
+                Status = "approved",
+                StatusDetail = "accredited",
+                Amount = 99.90m,
+                CurrencyId = "BRL",
+                ExternalReference = chargeId.ToString(),
+                PaymentMethodId = "pix",
+                PaymentTypeId = "bank_transfer",
+                DateApprovedUtc = DateTime.UtcNow
+            });
+        ApplyGatewayStatusToTheCharge();
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.NotFound.Should().BeFalse();
+        result.GatewayUnavailable.Should().BeFalse();
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeTrue();
+        response.PaymentConfirmed.Should().BeTrue("a ordem aprovada foi aplicada pelo reconciler");
+        response.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        response.Notice.Should().Contain("confirmado");
+
+        _reconciler.Verify(
+            x => x.ApplyAsync(
+                chargeId,
+                It.Is<SubscriptionGatewayPayment>(payment => payment.PaymentId == "ORDTSTVERIFY01" && payment.IsPaid),
+                null,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Verify_ShouldReportThatTheGatewayIsStillProcessing()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTVERIFY02");
+
+        _adapter
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY02", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTVERIFY02",
+                Status = "pending",
+                StatusDetail = "pending_waiting_transfer",
+                Amount = 99.90m,
+                CurrencyId = "BRL",
+                PaymentMethodId = "pix",
+                PaymentTypeId = "bank_transfer"
+            });
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeTrue();
+        response.PaymentConfirmed.Should().BeFalse();
+        response.Unverifiable.Should().BeFalse();
+        response.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
+        response.Notice.Should().Contain("processando", "pendente é desfecho normal, não erro");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldNotQueryTheGateway_WhenTheChargeIsAlreadyPaid()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Paid,
+            gatewayPaymentId: "ORDTSTVERIFY03");
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeFalse();
+        response.PaymentConfirmed.Should().BeTrue();
+        _adapter.Verify(
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never,
+            "cobrança concluída não tem o que consultar");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldExplainThatNoPaymentWasCreated_WhenTheChargeHasNoGatewayId()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeFalse();
+        response.PaymentConfirmed.Should().BeFalse();
+        response.Notice.Should().Contain("não existe um pagamento");
+        _adapter.Verify(
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Id numérico é da API legada de payments, que a aplicação da Orders API recusa com 401/403.
+    /// Repetir não muda nada: a verificação responde 200 informando que não conseguiu consultar,
+    /// em vez de prometer que o pagamento não existe.
+    /// </summary>
+    [Fact]
+    public async Task Verify_ShouldTreatLegacyCredentialRefusalAsUnverifiable()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "1234567890");
+
+        _adapter
+            .Setup(x => x.GetPaymentDetailsAsync("1234567890", null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago payment details failed: Unauthorized",
+                inner: null,
+                System.Net.HttpStatusCode.Unauthorized));
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeFalse("a recusa é terminal, não transitória");
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeFalse();
+        response.Unverifiable.Should().BeTrue();
+        response.PaymentConfirmed.Should().BeFalse();
+        response.Notice.Should().Contain("automaticamente");
+
+        _adapter.Verify(
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never,
+            "id numérico só existe no endpoint legado");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldTreatAnOrderUnknownToTheGatewayAsUnverifiable()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTUNKNOWN");
+
+        _adapter
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTUNKNOWN", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order lookup failed: NotFound",
+                inner: null,
+                System.Net.HttpStatusCode.NotFound));
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeFalse();
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeFalse();
+        response.Unverifiable.Should().BeTrue();
+        response.Notice.Should().Contain("ainda não reconhece");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldReturnGatewayUnavailable_WhenTheLookupFailsTransiently()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTFLAKY");
+
+        _adapter
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTFLAKY", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order lookup failed: ServiceUnavailable",
+                inner: null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeTrue();
+        result.Response.Should().BeNull();
+        result.GatewayError.Should().NotBeNullOrWhiteSpace();
+        _reconciler.Verify(
+            x => x.ApplyAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<SubscriptionGatewayPayment>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never,
+            "falha de transporte não pode inventar estado");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldReturnNotFound_ForAnotherSeller()
+    {
+        var (_, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTVERIFY04");
+
+        var result = await _sut.VerifyChargeAsync(Guid.CreateVersion7(), chargeId, ipAddress: null);
+
+        result.NotFound.Should().BeTrue("cobrança de outra loja não pode revelar nada");
+        _adapter.Verify(
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    /// <summary>
+    /// Simula o reconciler aplicando o verdadeiro estado à cobrança: aprovar -> pago, pendente ->
+    /// pendente. Sem isso a releitura após a verificação devolveria o estado do seed.
+    /// </summary>
+    private void ApplyGatewayStatusToTheCharge()
+    {
+        _reconciler
+            .Setup(x => x.ApplyAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<SubscriptionGatewayPayment>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true)
+            .Callback<Guid, SubscriptionGatewayPayment, string?, CancellationToken>((id, payment, _, _) =>
+            {
+                var charge = _db.SellerSubscriptionCharges.Find(id);
+                if (charge is null)
+                {
+                    return;
+                }
+
+                if (payment.IsPaid)
+                {
+                    charge.Status = SellerSubscriptionChargeStatus.Paid;
+                    charge.PaidAtUtc = payment.PaidAtUtc ?? DateTime.UtcNow;
+                }
+            });
+    }
+
     private static CreateSubscriptionChargePaymentRequestDto PixRequest() => new()
     {
         PaymentMethod = SubscriptionPaymentMethod.Pix,
@@ -440,7 +684,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         CurrencyId = "BRL"
     };
 
-    private async Task<(Guid SellerId, Guid ChargeId)> SeedPayableChargeAsync()
+    private async Task<(Guid SellerId, Guid ChargeId)> SeedPayableChargeAsync(
+        SellerSubscriptionChargeStatus status = SellerSubscriptionChargeStatus.AwaitingGateway,
+        string? gatewayPaymentId = null)
     {
         var sellerId = Guid.CreateVersion7();
         _db.Users.Add(new IdentityUser<Guid>
@@ -461,7 +707,8 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             PlanNameSnapshot = "Plano Pro",
             Amount = 99.90m,
             BillingPeriod = SubscriptionBillingPeriod.Monthly,
-            Status = SellerSubscriptionChargeStatus.AwaitingGateway,
+            Status = status,
+            GatewayPaymentId = gatewayPaymentId,
             DueDateUtc = now.AddDays(3),
             BillingPeriodStartUtc = now,
             BillingPeriodEndUtc = now.AddMonths(1),

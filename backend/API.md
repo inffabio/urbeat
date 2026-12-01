@@ -1345,6 +1345,13 @@ log.
 | `BaseUrl` | `MercadoPago__BaseUrl` | `https://api.mercadopago.com` |
 | `NotificationUrl` | `MercadoPago__NotificationUrl` | derivada de `URBEAT_API_URL` no deploy (`…/api/webhooks/mercadopago`) |
 | `AllowSimulation` | `MercadoPago__AllowSimulation` | fixado em `false` pelo deploy; só existe no Compose local |
+| `PixExpirationMinutes` | `MercadoPago__PixExpirationMinutes` | `0` = não envia (padrão de 24 h do gateway); homologação usa `30`, o mínimo do gateway |
+
+`PixExpirationMinutes` vai em `transactions.payments[].expiration_time` como duração ISO 8601
+(`PT30M`, `PT1H30M`, `PT24H`) e o **mesmo** valor vira o fallback local de `ExpiresAtUtc` quando o
+gateway não devolve `date_of_expiration`. A faixa aceita pela Orders API é de 30 minutos a 30 dias:
+valores fora dela são limitados à borda mais próxima com aviso no log, jamais recusados — uma
+variável mal digitada não pode impedir a API de subir.
 
 Sem `AccessToken` o adapter **não simula**: com `AllowSimulation=false` a cobrança falha de forma
 explícita em vez de devolver um pagamento falso. O webhook nunca devolve valores de configuração.
@@ -2673,6 +2680,50 @@ continua pagável (`charge.isPayable = true`) para o lojista tentar de novo.
 Estado da cobrança, usado pelo polling da tela enquanto o PIX aguarda pagamento. Policy
 `SellerOnly`. **Response 200:** `CurrentSubscriptionChargeDto` (mesmo objeto `charge` acima);
 `404` para cobrança inexistente ou de outra loja.
+
+Este `GET` **só lê o banco**: ele reflete o que o webhook/job já aplicou. Para pedir uma consulta
+ativa ao Mercado Pago use o `POST …/verify` abaixo.
+
+### POST `/api/subscriptions/charges/{chargeId}/verify`
+"Já paguei, verificar agora". Consulta o Mercado Pago pelo pagamento que está em andamento na
+cobrança (`GET /v1/orders/{id}` quando o id é da Orders API; a API legada de payments só é usada
+para ids puramente numéricos) e aplica o estado devolvido antes de responder. Existe porque sem
+job de reconciliação o webhook é o único outro caminho de confirmação — se ele falhar ou atrasar,
+este botão é o que confirma o pagamento. Policy `SellerOnly`. **Sem corpo.**
+
+**Response 200:** `VerifySubscriptionChargeResponse`:
+
+```json
+{
+  "charge": { "chargeId": "guid", "status": 2, "statusLabel": "Aguardando pagamento", "isPayable": false },
+  "gatewayChecked": true,
+  "paymentConfirmed": false,
+  "unverifiable": false,
+  "notice": "O Mercado Pago ainda está processando este pagamento. A tela é atualizada sozinha assim que ele for aprovado."
+}
+```
+
+O objeto `charge` é o `CurrentSubscriptionChargeDto` completo (o mesmo do `GET`).
+
+| Campo | Significado |
+| --- | --- |
+| `charge` | Estado **persistido** da cobrança, idêntico ao do `GET`. |
+| `gatewayChecked` | `true` quando o Mercado Pago foi consultado e respondeu o estado do pagamento. |
+| `paymentConfirmed` | `true` quando a cobrança está paga. A tela deve parar o polling. |
+| `unverifiable` | `true` quando o pagamento existe mas não pode ser lido (id legado recusado pelas credenciais Orders-only, ou order ainda desconhecida pelo gateway). Não é erro: a confirmação chega pelo webhook. |
+| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `error` com status HTTP de falha. Pode ser `null` (cobrança já paga ou cancelada antes da consulta). |
+
+Desfechos e códigos HTTP:
+
+| Caso | Status | Corpo |
+| --- | --- | --- |
+| Consulta feita; estado aplicado (pago, ainda pendente, recusado ou sem pagamento em andamento) | 200 | `VerifySubscriptionChargeResponse` com `gatewayChecked: true` e `notice` explicando o desfecho |
+| Cobrança já `Paid` ou `Cancelled` antes da consulta | 200 | `gatewayChecked: false`, `notice: null` (nada a consultar) |
+| Cobrança sem `GatewayPaymentId` | 200 | `gatewayChecked: false`, `notice` explicando que ainda não existe pagamento criado |
+| Order desconhecida pelo gateway (404) | 200 | `unverifiable: true` + `notice` pedindo para aguardar |
+| Id legado recusado pelo gateway (401/403 nas credenciais Orders-only) | 200 | `unverifiable: true` + `notice` explicando que só o webhook confirma |
+| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
+| Falha transitória de transporte/comunicação com o gateway ou resposta ilegível | 502 | `{ "error": "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes." }` |
 
 ### GET `/api/subscriptions/my/charges`
 Histórico de cobranças, deduplicado por `gatewayChargeId` (a cobrança paga aparece uma única vez).

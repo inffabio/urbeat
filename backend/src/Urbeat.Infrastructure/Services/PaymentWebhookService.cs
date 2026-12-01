@@ -157,7 +157,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        if (!LooksLikeLegacyPaymentId(transactionId))
+        if (!MercadoPagoPaymentMapping.LooksLikeLegacyPaymentId(transactionId))
         {
             return await ProcessUnlinkedOrderAsync(transactionId, rawPayload, ipAddress, cancellationToken);
         }
@@ -253,7 +253,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
                 return await ApplySubscriptionPaymentAsync(
                     chargeId.Value,
                     orderId,
-                    ToSubscriptionGatewayPayment(orderDetails),
+                    MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails),
                     ipAddress,
                     cancellationToken);
             }
@@ -307,7 +307,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        if (LooksLikeLegacyPaymentId(paymentId))
+        if (MercadoPagoPaymentMapping.LooksLikeLegacyPaymentId(paymentId))
         {
             // Cobrança criada antes da migração para a Orders API: o id gravado veio de
             // `POST /v1/payments`, então só o endpoint legado sabe lê-lo.
@@ -326,7 +326,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
             return await ApplySubscriptionPaymentAsync(
                 chargeId,
                 paymentId,
-                ToSubscriptionGatewayPayment(legacyDetails),
+                MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(legacyDetails),
                 ipAddress,
                 cancellationToken);
         }
@@ -336,7 +336,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         return await ApplySubscriptionPaymentAsync(
             chargeId,
             paymentId,
-            ToSubscriptionGatewayPayment(orderDetails),
+            MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails),
             ipAddress,
             cancellationToken);
     }
@@ -363,7 +363,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         return await ApplySubscriptionPaymentAsync(
             chargeId.Value,
             gatewayDetails.TransactionId,
-            ToSubscriptionGatewayPayment(gatewayDetails),
+            MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(gatewayDetails),
             ipAddress,
             cancellationToken);
     }
@@ -389,13 +389,6 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
 
         return exists ? chargeId : null;
     }
-
-    /// <summary>
-    /// A API legada de payments identifica pagamentos por id numérico; a Orders API usa ids
-    /// alfanuméricos (prefixo <c>ORD</c> no sandbox). O formato decide o endpoint de leitura.
-    /// </summary>
-    private static bool LooksLikeLegacyPaymentId(string transactionId)
-        => transactionId.Length > 0 && transactionId.All(char.IsAsciiDigit);
 
     /// <summary>
     /// Lê um pagamento pela API legada de payments. A aplicação do Mercado Pago do urbeat está
@@ -553,46 +546,6 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
                 throw;
             }
         }
-    }
-
-    private static SubscriptionGatewayPayment ToSubscriptionGatewayPayment(MercadoPagoPaymentDetails details)
-    {
-        return new SubscriptionGatewayPayment(
-            details.TransactionId,
-            details.Status,
-            details.StatusDetail,
-            details.Amount,
-            details.CurrencyId,
-            details.PaymentMethodId,
-            details.PaymentTypeId,
-            details.ExternalReference,
-            details.QrCode,
-            details.QrCodeBase64,
-            details.TicketUrl,
-            details.ExpiresAtUtc,
-            details.DateApprovedUtc,
-            details.IsSimulated,
-            details.RawPayload);
-    }
-
-    private static SubscriptionGatewayPayment ToSubscriptionGatewayPayment(MercadoPagoOrderDetails details)
-    {
-        return new SubscriptionGatewayPayment(
-            details.OrderId,
-            details.Status,
-            details.StatusDetail,
-            details.Amount,
-            details.CurrencyId,
-            details.PaymentMethodId,
-            details.PaymentTypeId,
-            details.ExternalReference,
-            details.QrCode,
-            details.QrCodeBase64,
-            details.TicketUrl,
-            details.ExpiresAtUtc,
-            details.DateApprovedUtc,
-            details.IsSimulated,
-            details.RawPayload);
     }
 
     private async Task<ProcessWebhookResultDto> ProcessWebhookCoreAsync(

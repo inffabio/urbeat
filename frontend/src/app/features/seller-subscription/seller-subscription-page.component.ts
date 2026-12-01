@@ -120,6 +120,13 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    * "Verificar agora" aparecem também fora das abas, onde `cardError` não é renderizado.
    */
   readonly checkError = signal<string | null>(null);
+  /** Consulta em andamento no botão "Já paguei, verificar agora". */
+  readonly verifySubmitting = signal(false);
+  /**
+   * Desfecho informativo da verificação (ainda processando, gateway indisponível etc.).
+   * Não é erro de formulário: aparece como `role="status"`, não como `field-error`.
+   */
+  readonly checkNotice = signal<string | null>(null);
 
   private pollSubscription: Subscription | null = null;
   private cardController: MercadoPagoBrickController | null = null;
@@ -352,6 +359,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.contractSuccess.set(null);
     this.paymentSuccess.set(null);
     this.checkError.set(null);
+    this.checkNotice.set(null);
     this.pixError.set(null);
     this.cardError.set(null);
     this.brickError.set(null);
@@ -437,6 +445,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.cardError.set(null);
     this.brickError.set(null);
     this.copyFeedback.set(null);
+    this.checkNotice.set(null);
     if (tab === 'card') {
       this.scheduleBrickMount();
     } else {
@@ -543,23 +552,45 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     }
   }
 
+  /**
+   * "Já paguei, verificar agora". Reler o banco não confirma nada: o webhook é o outro
+   * caminho e pode não chegar, então o servidor consulta o Mercado Pago e aplica o estado
+   * devolvido. A resposta é sempre o estado persistido mais uma mensagem informativa — nunca
+   * um erro de formulário só porque o gateway ainda não aprovou.
+   */
   checkChargeNow(): void {
     const charge = this.charge();
-    if (!charge) return;
+    if (!charge || this.verifySubmitting()) return;
+
+    this.verifySubmitting.set(true);
     this.checkError.set(null);
-    this.subscriptions.getCharge(charge.chargeId).subscribe({
-      next: (updated) => {
-        this.syncPaymentState(updated);
-        if (updated.status === SellerSubscriptionChargeStatus.Paid) {
-          this.paymentSuccess.set('Pagamento confirmado. Sua assinatura está em dia.');
+    this.checkNotice.set(null);
+
+    this.subscriptions.verifyCharge(charge.chargeId).subscribe({
+      next: (result) => {
+        this.verifySubmitting.set(false);
+        // Mesma transição do polling: estado persistido, polling só enquanto pendente e
+        // não pagável, Brick apenas enquanto há como pagar.
+        this.syncPaymentState(result.charge);
+
+        if (result.paymentConfirmed) {
+          this.paymentSuccess.set(
+            result.notice?.trim() || 'Pagamento confirmado. Sua assinatura está em dia.',
+          );
           this.load();
+          return;
         }
+
+        this.checkNotice.set(
+          result.notice?.trim() ||
+            'Ainda não identificamos o pagamento. A tela é atualizada sozinha assim que o Mercado Pago confirmar.',
+        );
       },
-      error: () => {
-        // A checagem é manual e não pode falhar em silêncio: sem o aviso o lojista
-        // conclui que o pagamento não foi recebido.
+      error: (error: unknown) => {
+        this.verifySubmitting.set(false);
         this.paymentSuccess.set(null);
-        this.checkError.set('Não foi possível verificar o pagamento agora. Tente novamente em instantes.');
+        this.checkNotice.set(null);
+        this.checkError.set(this.verifyErrorMessage(error));
       },
     });
   }
@@ -916,6 +947,8 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   private applyPaymentResult(response: CreateSubscriptionChargePaymentResponse): void {
     this.liveCharge.set(response.charge);
+    // Um pagamento novo invalida o desfecho da verificação anterior.
+    this.checkNotice.set(null);
 
     if (response.charge.status === SellerSubscriptionChargeStatus.Paid) {
       this.paymentSuccess.set(
@@ -942,6 +975,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       this.lastChargeId = chargeId;
       this.paymentTab.set('pix');
       this.checkError.set(null);
+      this.checkNotice.set(null);
       this.pixError.set(null);
       this.cardError.set(null);
       this.brickError.set(null);
@@ -1046,6 +1080,33 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       }
     }
     return 'Não foi possível processar o pagamento agora. Tente novamente.';
+  }
+
+  /**
+   * A verificação manual só falha quando o servidor não respondeu: "ainda não pago" e
+   * "não foi possível consultar o gateway" chegam como 200 com aviso, e o lojista não pode
+   * ser levado a crer que perdeu o pagamento.
+   */
+  private verifyErrorMessage(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      const body: unknown = error.error;
+      if (body && typeof body === 'object' && 'error' in body) {
+        const message = (body as { error?: unknown }).error;
+        if (typeof message === 'string' && message.trim()) return message.trim();
+      }
+      switch (error.status) {
+        case 401:
+        case 403:
+          return 'Sua sessão expirou. Entre novamente para verificar o pagamento.';
+        case 404:
+          return 'Esta cobrança não está mais disponível. Atualize a página.';
+        case 502:
+          return 'Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes.';
+        default:
+          return 'Não foi possível verificar o pagamento agora. Tente novamente em instantes.';
+      }
+    }
+    return 'Não foi possível verificar o pagamento agora. Tente novamente em instantes.';
   }
 
   private contractErrorMessage(error: unknown): string {

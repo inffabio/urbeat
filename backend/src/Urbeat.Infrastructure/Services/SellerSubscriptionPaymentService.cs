@@ -20,6 +20,12 @@ namespace Urbeat.Infrastructure.Services;
 public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymentService
 {
     private const int MaxInstallments = 12;
+
+    /// <summary>
+    /// Tentativas de aplicar a verificação manual antes de devolver o estado persistido. O
+    /// webhook derruba a entrega para o gateway reenviar; aqui existe um lojista esperando resposta.
+    /// </summary>
+    private const int MaxVerifyApplyAttempts = 2;
     private const string PixPaymentMethodId = "pix";
     private const string PixPaymentTypeId = "bank_transfer";
     private const string CreditCardPaymentTypeId = "credit_card";
@@ -173,9 +179,10 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         try
         {
             // `IssuerId` não é encaminhado: a Orders API não o aceita dentro de `payment_method`.
-            // A expiração do PIX também não é enviada na criação — o gateway devolve
-            // `date_of_expiration` na transação e o adapter assume 24h quando ela não vier, o que
-            // mantém a regra de `IsPayable` para uma cobrança `Pending` funcionando.
+            // A expiração do PIX também não vem do navegador: o adapter aplica
+            // `MercadoPago:PixExpirationMinutes` em `transactions.payments[].expiration_time` e usa
+            // o mesmo valor no fallback de `ExpiresAtUtc`; sem a configuração o gateway mantém o
+            // padrão de 24 h.
             gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(
                 BuildGatewayRequest(idempotencyKey),
                 cancellationToken);
@@ -391,6 +398,202 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         return charge is null ? null : SubscriptionChargeMapping.ToDto(charge, DateTime.UtcNow);
     }
 
+    /// <summary>
+    /// Consulta o gateway e aplica o estado devolvido à cobrança. Não usa advisory lock: o lock de
+    /// <see cref="CreatePaymentAsync"/> existe para impedir duas criações de pagamento (dinheiro
+    /// cobrado duas vezes); aqui só se lê o gateway e se aplica o que ele já decidiu, e a gravação
+    /// é protegida pelo <c>ConcurrencyStamp</c> e pelo <c>EventKey</c> como no webhook.
+    /// </summary>
+    public async Task<VerifySubscriptionChargeResultDto> VerifyChargeAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        var charge = await FindOwnedChargeAsync(sellerUserId, chargeId, tracking: false, cancellationToken);
+
+        if (charge is null)
+        {
+            return new VerifySubscriptionChargeResultDto { NotFound = true };
+        }
+
+        // Nada a consultar: a cobrança já terminou, ou o gateway ainda não criou pagamento.
+        if (charge.Status is SellerSubscriptionChargeStatus.Paid or SellerSubscriptionChargeStatus.Cancelled)
+        {
+            return BuildVerifyResult(charge, gatewayChecked: false, notice: null);
+        }
+
+        if (string.IsNullOrWhiteSpace(charge.GatewayPaymentId))
+        {
+            return BuildVerifyResult(
+                charge,
+                gatewayChecked: false,
+                notice: "Ainda não existe um pagamento criado para esta cobrança.");
+        }
+
+        var gatewayPaymentId = charge.GatewayPaymentId;
+        var isLegacyPaymentId = MercadoPagoPaymentMapping.LooksLikeLegacyPaymentId(gatewayPaymentId);
+
+        MercadoPagoPaymentDetails? legacyDetails = null;
+        MercadoPagoOrderDetails? orderDetails = null;
+
+        try
+        {
+            if (isLegacyPaymentId)
+            {
+                // Cobrança anterior à Orders API: o id gravado veio de `POST /v1/payments` e só o
+                // endpoint legado sabe lê-lo. Mesma regra do webhook, aqui sob demanda.
+                legacyDetails = await _mercadoPagoAdapter.GetPaymentDetailsAsync(
+                    gatewayPaymentId,
+                    storeId: null,
+                    cancellationToken);
+            }
+            else
+            {
+                orderDetails = await _mercadoPagoAdapter.GetOrderDetailsAsync(gatewayPaymentId, cancellationToken);
+            }
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
+        {
+            // Id válido para o gateway mas desconhecido para estas credenciais (por exemplo, uma
+            // order criada em outro ambiente). Não é falha do lojista nem do servidor.
+            return BuildVerifyResult(
+                charge,
+                gatewayChecked: false,
+                notice: "O Mercado Pago ainda não reconhece este pagamento. Aguarde alguns instantes e verifique novamente.",
+                unverifiable: true);
+        }
+        catch (HttpRequestException exception) when (isLegacyPaymentId && IsCredentialRefusal(exception))
+        {
+            // A aplicação está registrada para a Orders API e recusa o endpoint legado: este id
+            // nunca ficará legível com as credenciais atuais e a repetição não muda nada.
+            _logger.LogWarning(
+                exception,
+                "Mercado Pago refused the legacy payment lookup of subscription charge {ChargeId} ({StatusCode}); only the webhook can confirm it.",
+                chargeId,
+                exception.StatusCode);
+
+            return BuildVerifyResult(
+                charge,
+                gatewayChecked: false,
+                notice: "Este pagamento antigo não pode ser consultado agora. A confirmação chega automaticamente assim que o Mercado Pago aprovar.",
+                unverifiable: true);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException)
+        {
+            // Verificação nunca falha por dado do navegador: é indisponibilidade transitória do
+            // gateway ou resposta ilegível, e o lojista pode tentar de novo.
+            _logger.LogWarning(
+                exception,
+                "Mercado Pago could not be queried for subscription charge {ChargeId} payment {PaymentId}.",
+                chargeId,
+                gatewayPaymentId);
+
+            return new VerifySubscriptionChargeResultDto
+            {
+                GatewayUnavailable = true,
+                GatewayError = "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes."
+            };
+        }
+
+        var payment = legacyDetails is not null
+            ? MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(legacyDetails)
+            : MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails!);
+
+        await ApplyAndSaveAsync(chargeId, payment, ipAddress, cancellationToken);
+
+        // Relê o estado persistido: quem venceu a corrida (webhook ou polling) pode ter aplicado
+        // outra transição, e a resposta precisa ser a do banco, não a deste objeto em memória.
+        var reconciled = await FindOwnedChargeAsync(sellerUserId, chargeId, tracking: false, cancellationToken)
+            ?? charge;
+
+        return BuildVerifyResult(reconciled, gatewayChecked: true, notice: BuildVerifyNotice(reconciled));
+    }
+
+    private static VerifySubscriptionChargeResultDto BuildVerifyResult(
+        SellerSubscriptionCharge charge,
+        bool gatewayChecked,
+        string? notice,
+        bool unverifiable = false)
+        => new()
+        {
+            Response = new VerifySubscriptionChargeResponseDto
+            {
+                Charge = SubscriptionChargeMapping.ToDto(charge, DateTime.UtcNow),
+                GatewayChecked = gatewayChecked,
+                PaymentConfirmed = charge.Status == SellerSubscriptionChargeStatus.Paid,
+                Unverifiable = unverifiable,
+                Notice = notice
+            }
+        };
+
+    /// <summary>
+    /// Mensagem do estado persistido depois da consulta. É informativa (nunca erro de formulário):
+    /// "ainda pendente" e "não encontrado" são desfechos normais de "verificar agora".
+    /// </summary>
+    private static string? BuildVerifyNotice(SellerSubscriptionCharge charge)
+        => charge.Status switch
+        {
+            SellerSubscriptionChargeStatus.Paid => "Pagamento confirmado. Sua assinatura está em dia.",
+            SellerSubscriptionChargeStatus.Pending => "O Mercado Pago ainda está processando este pagamento. A tela é atualizada sozinha assim que ele for aprovado.",
+            SellerSubscriptionChargeStatus.Failed => "O Mercado Pago não aprovou este pagamento. Você pode tentar pagar novamente.",
+            SellerSubscriptionChargeStatus.AwaitingGateway => "O Mercado Pago não encontrou um pagamento em andamento para esta cobrança.",
+            _ => null
+        };
+
+    /// <summary>
+    /// Aplica o pagamento consultado com uma retentativa para a corrida de concorrência. Ao
+    /// contrário do webhook, perder a última tentativa não é erro a ser reenviado: o lojista está
+    /// na tela e recebe o estado persistido, que é consistente (o vencedor aplicou a transição).
+    /// </summary>
+    private async Task ApplyAndSaveAsync(
+        Guid chargeId,
+        SubscriptionGatewayPayment payment,
+        string? ipAddress,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await _reconciler.ApplyAsync(chargeId, payment, ipAddress, cancellationToken);
+
+                // O reconciler pode registrar evento/auditoria mesmo quando não aplica a transição
+                // (replay, valor divergente), então a persistência acontece nos dois casos.
+                await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+            {
+                // Webhook, polling ou outra verificação já gravou o mesmo EventKey: o estado
+                // aplicado é o do vencedor e a releitura seguinte devolve o resultado real.
+                _dbContext.ChangeTracker.Clear();
+                return;
+            }
+            catch (DbUpdateConcurrencyException exception) when (attempt < MaxVerifyApplyAttempts)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Subscription charge {ChargeId} verification hit a concurrency conflict on attempt {Attempt} of {MaxAttempts}; retrying.",
+                    chargeId,
+                    attempt,
+                    MaxVerifyApplyAttempts);
+
+                _dbContext.ChangeTracker.Clear();
+            }
+            catch (DbUpdateConcurrencyException exception)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Subscription charge {ChargeId} verification kept losing concurrency races; returning the persisted state.",
+                    chargeId);
+
+                _dbContext.ChangeTracker.Clear();
+                return;
+            }
+        }
+    }
+
     private async Task<SellerSubscriptionCharge?> FindOwnedChargeAsync(
         Guid sellerUserId,
         Guid chargeId,
@@ -540,6 +743,10 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         => exception.StatusCode is null
            || (int)exception.StatusCode.Value >= 500
            || exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    /// <summary>401/403 na leitura de um pagamento não melhora com retentativa.</summary>
+    private static bool IsCredentialRefusal(HttpRequestException exception)
+        => exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
 
     /// <summary>
     /// Só a corrida esperada conta como "outra requisição já aplicou o pagamento": o índice único

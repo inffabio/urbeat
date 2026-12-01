@@ -1,6 +1,6 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 217 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 218 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
 features funcionais e 47 subpastas de fluxo.
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 47 subpastas e 217 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 47 subpastas e 218 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,14 +45,14 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 217 |
+| Ações REST + webhooks | 218 |
 | Anônimas (`No Auth`) | 50 |
-| `sellerToken` (`SellerOnly` + `StoreAccess`) | 99 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 100 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
 | `printAgentToken` (`PrintAgentOnly`) | 3 |
 | `adminToken` | 45 |
 | `read` | 90 |
-| `write` | 42 |
+| `write` | 43 |
 | `destructive` | 82 |
 | `webhook` | 3 |
 
@@ -228,8 +228,9 @@ Notas de captura:
 - `chargeId` é capturado por `GET /api/subscriptions/my` a partir de
   `currentCharge.chargeId` quando ainda está vazio (ou preencha à mão com um id do
   histórico) e alimenta `GET /api/subscriptions/payment-brick`,
-  `POST /api/subscriptions/charges/{chargeId}/payments` e
-  `GET /api/subscriptions/charges/{chargeId}`.
+  `POST /api/subscriptions/charges/{chargeId}/payments`,
+  `GET /api/subscriptions/charges/{chargeId}` e
+  `POST /api/subscriptions/charges/{chargeId}/verify`.
 - `mercadoPagoWebhookSignature` guarda o valor completo do header `x-signature`
   (`ts=<epoch em segundos ou milissegundos>,v1=<HMAC hex>`) e `mercadoPagoRequestId` o `x-request-id`;
   a coleção não calcula o HMAC, então preencha os dois na sessão.
@@ -375,7 +376,12 @@ pedido, que fica em `09`):
    encaminhado ao gateway.
 5. `GET /api/subscriptions/charges/{{chargeId}}` é o polling do estado da cobrança
    e `GET /api/subscriptions/my/charges` o histórico deduplicado.
-6. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
+6. `POST /api/subscriptions/charges/{{chargeId}}/verify` ("já paguei, verificar
+   agora") consulta o Mercado Pago pela order da cobrança e aplica o estado
+   devolvido antes de responder; sem corpo, só a própria cobrança pode mudar.
+   `gatewayChecked=false` com `notice` significa que o gateway não foi lido —
+   não que o pagamento não exista.
+7. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
    procura a cobrança por `GatewayPaymentId` (o id da order) e, sem vínculo, pelo
    `external_reference`; com o id da order em `data.id` ele lê
    `GET /v1/orders/{id}`, e só ids numéricos seguem para a API legada de payments.
@@ -535,7 +541,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (217 ações, 14 features, 47 subpastas)
+# Cobertura: controllers -> mapa -> coleção (218 ações, 14 features, 47 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -553,7 +559,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 217 requisições em `read-only`, `write`, `destructive`,
+as 218 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -627,7 +633,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 217 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 218 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.
