@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -402,6 +403,18 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
 
         if (!response.IsSuccessStatusCode)
         {
+            // 409 traz o `code` em `errors[0]`: `order_inconsistent_state` significa que a order
+            // ficou presa sob a chave de idempotência e o chamador precisa girar a chave para
+            // destravar a cobrança.
+            var errorCode = response.StatusCode == HttpStatusCode.Conflict
+                ? ReadFirstErrorCode(rawPayload)
+                : null;
+
+            if (errorCode is not null)
+            {
+                throw new MercadoPagoOrderConflictException(errorCode, rawPayload);
+            }
+
             // O status vai no exception para o chamador distinguir recusa (4xx) de
             // indisponibilidade (5xx) ao traduzir a falha para o cliente.
             throw new HttpRequestException(
@@ -638,6 +651,45 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
 
     private static string? FirstNonEmpty(params string?[] values)
         => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+
+    /// <summary>
+    /// Lê <c>errors[0].code</c> do corpo de erro do gateway, tolerando corpo vazio ou que não seja
+    /// JSON (nesse caso devolve <c>null</c> e a falha segue como <c>HttpRequestException</c>).
+    /// </summary>
+    private static string? ReadFirstErrorCode(string rawPayload)
+    {
+        if (string.IsNullOrWhiteSpace(rawPayload))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(rawPayload);
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("errors", out var errors)
+                || errors.ValueKind != JsonValueKind.Array
+                || errors.GetArrayLength() == 0)
+            {
+                return null;
+            }
+
+            var first = errors[0];
+            if (first.ValueKind != JsonValueKind.Object
+                || !first.TryGetProperty("code", out var code)
+                || code.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var value = code.GetString();
+            return string.IsNullOrWhiteSpace(value) ? null : value;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static string FormatAmount(decimal amount)
         => amount.ToString("0.00", CultureInfo.InvariantCulture);

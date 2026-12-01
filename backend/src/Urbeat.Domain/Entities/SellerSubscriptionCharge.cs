@@ -77,7 +77,11 @@ public sealed class SellerSubscriptionCharge : BaseEntity
     /// </summary>
     public DateTime? ReminderEmailSentAtUtc { get; set; }
 
-    /// <summary>Última tentativa de pagamento registrada pelo backend.</summary>
+    /// <summary>
+    /// Marca da tentativa de pagamento usada na chave de idempotência enviada ao gateway. Avança
+    /// quando o gateway recusa a tentativa (nada foi criado) e quando uma order fica inconsistente;
+    /// falha de transporte não avança, para que uma order eventualmente criada seja deduplicada.
+    /// </summary>
     public DateTime? LastPaymentAttemptAtUtc { get; set; }
 
     /// <summary>

@@ -63,13 +63,10 @@ export class MercadoPagoBrickService {
           ...(options.payerEmail ? { payer: { email: options.payerEmail } } : {}),
         },
         customization: {
-          paymentMethods: {
-            creditCard: 'all',
-            debitCard: 'none',
-            bankTransfer: 'none',
-            ticket: 'none',
-            atm: 'none',
-          },
+          // No Payment Brick, excluir um meio de pagamento é omitir a chave: 'none' é inválido
+          // e o SDK responde "Payment Method (debit_card): [none] is invalid". Só o cartão de
+          // crédito fica habilitado porque o backend só aceita `SubscriptionPaymentMethod.CreditCard`.
+          paymentMethods: { creditCard: 'all' },
           visual: {
             style: { theme: 'default' },
           },

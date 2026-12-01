@@ -223,6 +223,38 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldSurfaceTheErrorCode_WhenMercadoPagoReturnsOrderInconsistentState()
+    {
+        var handler = new RecordingHttpHandler(
+            """
+            {"errors":[{"code":"order_inconsistent_state","message":"Order is in an inconsistent state and cannot be processed. Use a different idempotency key and try again."}]}
+            """,
+            System.Net.HttpStatusCode.Conflict);
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        var exception = (await act.Should().ThrowAsync<MercadoPagoOrderConflictException>()).Which;
+        exception.Code.Should().Be("order_inconsistent_state");
+        exception.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldFallBackToGenericConflict_WhenThe409BodyHasNoErrorCode()
+    {
+        var handler = new RecordingHttpHandler(
+            """{"message":"conflict"}""",
+            System.Net.HttpStatusCode.Conflict);
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        var exception = (await act.Should().ThrowAsync<HttpRequestException>()).Which;
+        exception.Should().NotBeOfType<MercadoPagoOrderConflictException>();
+        exception.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+    }
+
+    [Fact]
     public async Task CreateOrderPaymentAsync_ShouldNotLeakCredentialsOnTheSharedHttpClient()
     {
         // O adapter é um cliente tipado compartilhado pelo container: escrever token/endereço no

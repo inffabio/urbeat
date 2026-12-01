@@ -88,7 +88,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         captured.ExternalReference.Should().Be(chargeId.ToString());
         captured.Token.Should().BeNull("PIX não leva token de cartão");
         captured.Installments.Should().BeNull("parcelas são campo de cartão na Orders API");
-        captured.IdempotencyKey.Should().StartWith($"sub-charge:{chargeId}:");
+        captured.IdempotencyKey.Should().Be(
+            $"sub-charge:{chargeId}:0",
+            "cobrança sem tentativa anterior usa a chave inicial determinística");
     }
 
     [Fact]
@@ -190,8 +192,216 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
         charge!.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway,
             "uma recusa não pode consumir a cobrança: o lojista precisa poder tentar de novo");
-        charge.LastPaymentAttemptAtUtc.Should().BeNull();
+        charge.LastPaymentAttemptAtUtc.Should().NotBeNull(
+            "a recusa explícita gira a chave para que a próxima tentativa não reenvie a mesma");
     }
+
+    /// <summary>
+    /// O Mercado Pago guarda a order inconsistente sob a chave e instrui trocar de chave. A
+    /// primeira tentativa precisa repetir com uma chave nova, sem deixar o lojista preso.
+    /// </summary>
+    [Fact]
+    public async Task CreatePayment_ShouldRetryWithANewKey_WhenTheOrderStaysInconsistent()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var keys = new List<string>();
+        var pix = PendingPixResult();
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((request, _) =>
+            {
+                keys.Add(request.IdempotencyKey);
+                return keys.Count == 1
+                    ? throw new MercadoPagoOrderConflictException("order_inconsistent_state", "{}")
+                    : Task.FromResult(pix);
+            });
+
+        var result = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        result.Response.Should().NotBeNull("a repetição com chave nova destrava o pagamento");
+        result.Response!.PaymentId.Should().Be(pix.OrderId);
+        keys.Should().HaveCount(2);
+        keys[0].Should().Be($"sub-charge:{chargeId}:0");
+        keys[1].Should().NotBe(keys[0], "o gateway exige uma chave de idempotência diferente");
+        keys[1].Should().StartWith($"sub-charge:{chargeId}:");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.LastPaymentAttemptAtUtc.Should().NotBeNull("a chave que criou a order fica registrada");
+        keys[1].Should().Be(
+            $"sub-charge:{chargeId}:{charge.LastPaymentAttemptAtUtc!.Value.Ticks}",
+            "a marca persistida é exatamente a tentativa que criou a order");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldReturnGatewayUnavailable_AndAdvanceTheKey_WhenTheRetryAlsoFails()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var keys = new List<string>();
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
+                (request, _) => keys.Add(request.IdempotencyKey))
+            .ThrowsAsync(new MercadoPagoOrderConflictException("order_inconsistent_state", "{}"));
+
+        var result = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        result.Response.Should().BeNull();
+        result.GatewayUnavailable.Should().BeTrue("o 409 é estado interno do gateway, não erro do lojista");
+        result.GatewayError.Should().NotBeNullOrWhiteSpace();
+
+        keys.Should().HaveCount(2);
+        keys[1].Should().NotBe(keys[0]);
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+        charge.LastPaymentAttemptAtUtc.Should().NotBeNull(
+            "o próximo POST precisa usar outra chave em vez de repetir a order travada");
+        charge.LastPaymentAttemptAtUtc!.Value.Ticks.Should().BeGreaterThan(
+            long.Parse(keys[1].Split(':')[^1]),
+            "a marca persistida fica posterior à chave também recusada, nunca igual a ela");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldReuseTheKey_WhenTheFailureIsATransportFailure()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var keys = new List<string>();
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
+                (request, _) => keys.Add(request.IdempotencyKey))
+            .ThrowsAsync(new HttpRequestException(
+                "gateway timeout",
+                inner: null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+
+        var first = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+        var second = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        first.GatewayUnavailable.Should().BeTrue();
+        second.GatewayUnavailable.Should().BeTrue();
+        keys.Should().HaveCount(2);
+        keys[1].Should().Be(keys[0],
+            "falha de transporte não prova que nada foi criado: a chave precisa permanecer para deduplicar");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.LastPaymentAttemptAtUtc.Should().BeNull("falha de transporte não avança a marca");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldRotateTheKeyBetweenExplicitRefusals()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var keys = new List<string>();
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
+                (request, _) => keys.Add(request.IdempotencyKey))
+            .ThrowsAsync(new HttpRequestException(
+                "invalid payment method",
+                inner: null,
+                System.Net.HttpStatusCode.BadRequest));
+
+        var first = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+        var second = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        first.GatewayUnavailable.Should().BeFalse("400 é recusa do gateway, não indisponibilidade");
+        second.GatewayUnavailable.Should().BeFalse();
+        keys.Should().HaveCount(2);
+        keys[1].Should().NotBe(keys[0],
+            "cada recusa explícita gira a marca para que a próxima tentativa não reenvie a chave recusada");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldNotRepeatTheRetryKey_WhenTheRetryIsExplicitlyRefused()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var keys = new List<string>();
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((request, _) =>
+            {
+                keys.Add(request.IdempotencyKey);
+                return keys.Count == 1
+                    ? throw new MercadoPagoOrderConflictException("order_inconsistent_state", "{}")
+                    : throw new HttpRequestException(
+                        "invalid payer",
+                        inner: null,
+                        System.Net.HttpStatusCode.BadRequest);
+            });
+
+        var first = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+        first.GatewayUnavailable.Should().BeFalse("a recusa do retry é 400, não indisponibilidade");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        var nextKey = $"sub-charge:{chargeId}:{charge!.LastPaymentAttemptAtUtc!.Value.Ticks}";
+        nextKey.Should().NotBe(keys[1], "a chave recusada no retry não pode ser reenviada no próximo POST");
+
+        await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+        keys.Should().HaveCount(3);
+        keys[2].Should().Be(nextKey);
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldReturnGatewayUnavailable_WhenTheRetryResponseIsUnreadable()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        var calls = 0;
+
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<CancellationToken>()))
+            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((_, _) =>
+            {
+                calls++;
+                throw calls == 1
+                    ? new MercadoPagoOrderConflictException("order_inconsistent_state", "{}")
+                    : new InvalidOperationException("Mercado Pago order response could not be parsed.");
+            });
+
+        var result = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        result.Response.Should().BeNull();
+        result.GatewayUnavailable.Should().BeTrue(
+            "resposta ilegível no retry vira indisponibilidade transitória, nunca 500");
+        calls.Should().Be(2, "a chave foi girada e a tentativa repetida uma única vez");
+    }
+
+    [Fact]
+    public async Task CreatePayment_ShouldUseOneKeyPerSuccessfulAttempt()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        SetupAdapter(PendingPixResult());
+
+        await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        _adapter.Verify(
+            x => x.CreateOrderPaymentAsync(It.IsAny<MercadoPagoOrderPaymentRequest>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        _capturedRequest!.IdempotencyKey.Should().Be($"sub-charge:{chargeId}:0");
+    }
+
+    private static CreateSubscriptionChargePaymentRequestDto PixRequest() => new()
+    {
+        PaymentMethod = SubscriptionPaymentMethod.Pix,
+        PayerCpf = "123.456.789-09"
+    };
 
     private void SetupAdapter(MercadoPagoOrderPaymentResult gatewayResult)
     {

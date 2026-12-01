@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Urbeat.Application.DTOs;
@@ -22,6 +23,12 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
     private const string PixPaymentMethodId = "pix";
     private const string PixPaymentTypeId = "bank_transfer";
     private const string CreditCardPaymentTypeId = "credit_card";
+
+    /// <summary>
+    /// Código do Mercado Pago que indica que a order ficou presa sob a chave de idempotência e a
+    /// única saída é repetir com uma chave diferente.
+    /// </summary>
+    private const string OrderInconsistentStateCode = "order_inconsistent_state";
 
     private readonly ApplicationDbContext _dbContext;
     private readonly IMercadoPagoCheckoutAdapter _mercadoPagoAdapter;
@@ -135,9 +142,32 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         }
 
         var (paymentMethodId, paymentTypeId, payerCpf) = ResolvePaymentMethod(request);
-
-        var idempotencyKey = BuildIdempotencyKey(charge);
         var description = BuildDescription(charge);
+
+        // A chave de idempotência é calculada uma única vez por tentativa e só gira quando o
+        // gateway afirma que a tentativa anterior não valeu (recusa explícita 4xx ou order
+        // inconsistente). Assim um replay do mesmo POST continua deduplicado, mas uma recusa não
+        // deixa o lojista preso à chave envenenada para sempre.
+        var attemptStamp = charge.LastPaymentAttemptAtUtc;
+        var idempotencyKey = BuildIdempotencyKey(charge.Id, attemptStamp);
+        var keyRotated = false;
+
+        MercadoPagoOrderPaymentRequest BuildGatewayRequest(string key) => new()
+        {
+            Amount = charge.Amount,
+            Description = description,
+            ExternalReference = charge.Id.ToString(),
+            PayerEmail = payerEmail,
+            PayerCpf = payerCpf,
+            PaymentMethodId = paymentMethodId,
+            PaymentTypeId = paymentTypeId,
+            Token = request.CardToken,
+            // Parcelas são campo de cartão na Orders API; o PIX não leva o campo.
+            Installments = request.PaymentMethod == SubscriptionPaymentMethod.CreditCard
+                ? request.Installments ?? 1
+                : null,
+            IdempotencyKey = key
+        };
 
         MercadoPagoOrderPaymentResult gatewayResult;
         try
@@ -146,36 +176,109 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             // A expiração do PIX também não é enviada na criação — o gateway devolve
             // `date_of_expiration` na transação e o adapter assume 24h quando ela não vier, o que
             // mantém a regra de `IsPayable` para uma cobrança `Pending` funcionando.
-            gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(new MercadoPagoOrderPaymentRequest
+            gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(
+                BuildGatewayRequest(idempotencyKey),
+                cancellationToken);
+        }
+        catch (MercadoPagoOrderConflictException conflict) when (conflict.Code == OrderInconsistentStateCode)
+        {
+            // O Mercado Pago guardou a order inconsistente sob esta chave e instrui "use a
+            // different idempotency key". Gira a chave e repete uma única vez; sem commit entre
+            // as chamadas o advisory lock continua valendo e nenhuma outra criação pode entrar.
+            _logger.LogWarning(
+                conflict,
+                "Mercado Pago reported order_inconsistent_state for subscription charge {ChargeId}; retrying with a new idempotency key.",
+                charge.Id);
+
+            attemptStamp = AdvancePaymentAttempt(charge.LastPaymentAttemptAtUtc, DateTime.UtcNow);
+            idempotencyKey = BuildIdempotencyKey(charge.Id, attemptStamp);
+            keyRotated = true;
+
+            try
             {
-                Amount = charge.Amount,
-                Description = description,
-                ExternalReference = charge.Id.ToString(),
-                PayerEmail = payerEmail,
-                PayerCpf = payerCpf,
-                PaymentMethodId = paymentMethodId,
-                PaymentTypeId = paymentTypeId,
-                Token = request.CardToken,
-                // Parcelas são campo de cartão na Orders API; o PIX não leva o campo.
-                Installments = request.PaymentMethod == SubscriptionPaymentMethod.CreditCard
-                    ? request.Installments ?? 1
-                    : null,
-                IdempotencyKey = idempotencyKey
-            }, cancellationToken);
+                gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(
+                    BuildGatewayRequest(idempotencyKey),
+                    cancellationToken);
+            }
+            catch (MercadoPagoOrderConflictException retryConflict)
+            {
+                // O 409 é estado interno do gateway, não erro do lojista: devolve como
+                // indisponibilidade transitória. A marca persistida fica posterior à chave
+                // rejeitada — o próprio 409 garante que nada foi criado —, então o próximo POST
+                // usa outra chave em vez de repetir a order travada.
+                _logger.LogWarning(
+                    retryConflict,
+                    "Mercado Pago kept the order of subscription charge {ChargeId} inconsistent after the idempotency key rotation ({Code}).",
+                    charge.Id,
+                    retryConflict.Code);
+
+                attemptStamp = AdvancePaymentAttempt(attemptStamp, DateTime.UtcNow);
+                await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
+                return GatewayUnavailableResult();
+            }
+            catch (HttpRequestException retryException)
+            {
+                var transportFailure = IsTransportFailure(retryException);
+                if (!transportFailure)
+                {
+                    // A recusa explícita garante que nenhuma order ficou viva; a marca persistida
+                    // fica posterior à chave recusada para o próximo POST não repeti-la.
+                    attemptStamp = AdvancePaymentAttempt(attemptStamp, DateTime.UtcNow);
+                    await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
+                }
+
+                _logger.LogWarning(
+                    retryException,
+                    "Mercado Pago rejected the subscription charge {ChargeId} payment retry ({StatusCode}).",
+                    charge.Id,
+                    retryException.StatusCode);
+
+                return GatewayErrorResult(transportFailure);
+            }
+            catch (InvalidOperationException retryException)
+            {
+                // Mesmo desfecho do primeiro POST (token ausente ou resposta 200 malformada):
+                // indisponibilidade transitória, nunca 500.
+                _logger.LogError(retryException, "Mercado Pago could not create the subscription charge {ChargeId} payment on the retry.", charge.Id);
+                return new CreateSubscriptionChargePaymentResultDto
+                {
+                    GatewayError = "Pagamento indisponível no momento.",
+                    GatewayUnavailable = true
+                };
+            }
+        }
+        catch (MercadoPagoOrderConflictException conflict)
+        {
+            // 409 com outro código: estado interno do gateway. Sem retry, mas gira a chave para
+            // que a próxima tentativa não dependa de uma order que o gateway já recusou.
+            _logger.LogWarning(
+                conflict,
+                "Mercado Pago returned order conflict {Code} for subscription charge {ChargeId}.",
+                conflict.Code,
+                charge.Id);
+
+            attemptStamp = AdvancePaymentAttempt(charge.LastPaymentAttemptAtUtc, DateTime.UtcNow);
+            await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
+            return GatewayUnavailableResult();
         }
         catch (HttpRequestException exception)
         {
+            var transportFailure = IsTransportFailure(exception);
+            if (!transportFailure)
+            {
+                // Recusa explícita (4xx) garante que nenhuma order ficou viva: girar a marca é
+                // seguro e impede que a chave de uma recusa bloqueie as próximas tentativas.
+                attemptStamp = AdvancePaymentAttempt(charge.LastPaymentAttemptAtUtc, DateTime.UtcNow);
+                await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
+            }
+
             _logger.LogWarning(
                 exception,
                 "Mercado Pago rejected the subscription charge {ChargeId} payment request ({StatusCode}).",
                 charge.Id,
                 exception.StatusCode);
 
-            return new CreateSubscriptionChargePaymentResultDto
-            {
-                GatewayError = "Não foi possível criar o pagamento no Mercado Pago.",
-                GatewayUnavailable = IsTransportFailure(exception)
-            };
+            return GatewayErrorResult(transportFailure);
         }
         catch (InvalidOperationException exception)
         {
@@ -207,7 +310,9 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
 
         await _reconciler.ApplyAsync(charge.Id, payment, ipAddress, cancellationToken);
 
-        charge.LastPaymentAttemptAtUtc = now;
+        // Persiste a chave que efetivamente criou a order: quando houve rotação é a marca girativa
+        // do retry; sem rotação é o instante da tentativa atual, como antes.
+        charge.LastPaymentAttemptAtUtc = keyRotated ? attemptStamp : now;
         charge.MarkAsUpdated();
 
         try
@@ -364,12 +469,69 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
     }
 
     /// <summary>
-    /// Chave determinística por tentativa: reenviar a mesma requisição reaproveita
-    /// a chave e o Mercado Pago devolve o mesmo pagamento, mas uma nova tentativa
-    /// depois de uma recusa gera outro pagamento.
+    /// Chave determinística por tentativa: reenviar a mesma requisição reaproveita a chave e o
+    /// Mercado Pago devolve a mesma order, mas uma nova tentativa depois de uma recusa gira a
+    /// marca e passa a usar outra chave. Gira só quando o gateway afirmou que a tentativa não
+    /// valeu — falha de transporte mantém a chave para que a order eventualmente criada seja
+    /// deduplicada em vez de cobrada duas vezes.
     /// </summary>
-    private static string BuildIdempotencyKey(SellerSubscriptionCharge charge)
-        => $"sub-charge:{charge.Id}:{charge.LastPaymentAttemptAtUtc?.Ticks ?? 0}";
+    private static string BuildIdempotencyKey(Guid chargeId, DateTime? stamp)
+        => $"sub-charge:{chargeId}:{stamp?.Ticks ?? 0}";
+
+    /// <summary>
+    /// Marca da próxima tentativa, sempre posterior a <paramref name="previous"/>: monotônica,
+    /// nunca repete a anterior e nunca fica abaixo do relógio (duas recusas no mesmo tick precisam
+    /// gerar chaves distintas).
+    /// </summary>
+    private static DateTime AdvancePaymentAttempt(DateTime? previous, DateTime nowUtc)
+    {
+        return previous is null || nowUtc > previous ? nowUtc : previous.Value.AddTicks(1);
+    }
+
+    /// <summary>
+    /// Grava a marca da tentativa recusada para que o próximo POST use outra chave. É
+    /// best-effort: uma falha aqui não pode transformar a recusa do gateway em erro 500, e
+    /// gravar o marcador é seguro porque uma recusa explícita não criou nenhuma order.
+    /// </summary>
+    private async Task PersistPaymentAttemptAsync(
+        SellerSubscriptionCharge charge,
+        DateTime attemptStamp,
+        IDbContextTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            charge.LastPaymentAttemptAtUtc = attemptStamp;
+            charge.MarkAsUpdated();
+            await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch (DbUpdateException exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Could not persist the payment attempt marker of subscription charge {ChargeId}; the gateway refusal is still returned.",
+                charge.Id);
+        }
+    }
+
+    private static CreateSubscriptionChargePaymentResultDto GatewayErrorResult(bool gatewayUnavailable)
+        => new()
+        {
+            GatewayError = "Não foi possível criar o pagamento no Mercado Pago.",
+            GatewayUnavailable = gatewayUnavailable
+        };
+
+    private static CreateSubscriptionChargePaymentResultDto GatewayUnavailableResult()
+        => new()
+        {
+            GatewayError = "O Mercado Pago não conseguiu processar o pagamento agora. Tente novamente em instantes.",
+            GatewayUnavailable = true
+        };
 
     private static string BuildDescription(SellerSubscriptionCharge charge)
         => $"Assinatura urbeat - {charge.PlanNameSnapshot} ({(charge.BillingPeriod == SubscriptionBillingPeriod.Annual ? "anual" : "mensal")})";

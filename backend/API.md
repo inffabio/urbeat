@@ -2660,7 +2660,14 @@ continua pagável (`charge.isPayable = true`) para o lojista tentar de novo.
 | PIX sem CPF válido, cartão sem token, parcelas fora de 1–12, conta sem e-mail | 400 | `{ "error": "…" }` |
 | Cobrança paga, cancelada, ou com pagamento vivo aguardando confirmação (PIX não expirado ou cartão em análise) | 409 | `{ "error": "<rótulo do estado atual>" }` |
 | Gateway rejeitou a requisição de criação (erro HTTP não-transporte) | 400 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` |
-| Falha de transporte/comunicação com o gateway, gateway `401/403` (credencial recusada) ou plataforma sem token configurado | 502 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` / `{ "error": "Pagamento indisponível no momento." }` |
+| Gateway devolveu conflito (`409`, por exemplo `order_inconsistent_state`) mesmo depois de girar a chave de idempotência | 502 | `{ "error": "O Mercado Pago não conseguiu processar o pagamento agora. Tente novamente em instantes." }` |
+| Falha de transporte/comunicação com o gateway, gateway `401/403` (credencial recusada), plataforma sem token configurado ou resposta do gateway ilegível | 502 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` / `{ "error": "Pagamento indisponível no momento." }` |
+
+> A chave de idempotência enviada ao gateway gira automaticamente quando ele afirma que a
+> tentativa não valeu (recusa explícita `4xx` ou `order_inconsistent_state`, que o Mercado Pago
+> instrui a repetir com outra chave — uma única nova tentativa acontece na mesma requisição). Falha
+> de transporte mantém a chave para que uma order eventualmente criada seja deduplicada em vez de
+> cobrada duas vezes.
 
 ### GET `/api/subscriptions/charges/{chargeId}`
 Estado da cobrança, usado pelo polling da tela enquanto o PIX aguarda pagamento. Policy

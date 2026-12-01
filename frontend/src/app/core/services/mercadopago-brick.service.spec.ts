@@ -52,13 +52,7 @@ describe('MercadoPagoBrickService', () => {
     expect(create).toHaveBeenCalledWith('payment', 'mp-brick', {
       initialization: { amount: 49.9, payer: { email: 'loja@urbeat.com' } },
       customization: {
-        paymentMethods: {
-          creditCard: 'all',
-          debitCard: 'none',
-          bankTransfer: 'none',
-          ticket: 'none',
-          atm: 'none',
-        },
+        paymentMethods: { creditCard: 'all' },
         visual: { style: { theme: 'default' } },
       },
       locale: 'pt-BR',
