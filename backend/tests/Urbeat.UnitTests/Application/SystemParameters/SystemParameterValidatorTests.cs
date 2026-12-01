@@ -77,6 +77,57 @@ public sealed class SystemParameterValidatorTests
     }
 
     [Theory]
+    [InlineData("0", "0")]
+    [InlineData("30", "30")]
+    [InlineData("45", "45")]
+    [InlineData("43200", "43200")]
+    public void MercadoPagoPixExpiration_ShouldAcceptTheSentinelAndTheGatewayRange(string raw, string expected)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            SystemParameterType.Int32,
+            "Payment");
+
+        var valid = SystemParameterValidator.TryNormalize(policy, SystemParameterType.Int32, raw, out var normalized, out var error);
+
+        valid.Should().BeTrue(error);
+        normalized.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("10")]
+    [InlineData("29")]
+    public void MercadoPagoPixExpiration_ShouldRejectValuesBetweenTheSentinelAndTheGatewayMinimum(string raw)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            SystemParameterType.Int32,
+            "Payment");
+
+        var valid = SystemParameterValidator.TryNormalize(policy, SystemParameterType.Int32, raw, out _, out var error);
+
+        valid.Should().BeFalse();
+        error.Should().Be(
+            "Use 0 para o padrão do gateway (24 h) ou um valor entre 30 e 43200 minutos.",
+            "a recusa precisa dizer o que fazer, não só que o valor é inválido");
+    }
+
+    [Fact]
+    public void MercadoPagoPixExpiration_ShouldRejectValuesAboveTheGatewayMaximumByRange()
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            SystemParameterType.Int32,
+            "Payment");
+
+        var valid = SystemParameterValidator.TryNormalize(policy, SystemParameterType.Int32, "43201", out _, out var error);
+
+        valid.Should().BeFalse();
+        error.Should().Contain("43200", "fora da faixa quem recusa é a validação genérica de range");
+    }
+
+    [Theory]
     [InlineData("true", "true")]
     [InlineData("TRUE", "true")]
     [InlineData("1", "true")]

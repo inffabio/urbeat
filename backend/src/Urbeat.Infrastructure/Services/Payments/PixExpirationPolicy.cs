@@ -1,5 +1,7 @@
 namespace Urbeat.Infrastructure.Services.Payments;
 
+using Urbeat.Application.SystemParameters;
+
 /// <summary>
 /// Faixa que a Orders API aceita para a expiração do PIX (30 minutos a 30 dias) e conversão para
 /// duração ISO 8601. O adapter usa o **mesmo** valor resolvido no corpo enviado e no fallback de
@@ -8,8 +10,8 @@ namespace Urbeat.Infrastructure.Services.Payments;
 /// </summary>
 internal static class PixExpirationPolicy
 {
-    internal const int GatewayMinimumMinutes = 30;
-    internal const int GatewayMaximumMinutes = 30 * 24 * 60;
+    internal const int GatewayMinimumMinutes = SystemParameterCatalog.MercadoPagoPixExpirationMinimumMinutes;
+    internal const int GatewayMaximumMinutes = SystemParameterCatalog.MercadoPagoPixExpirationMaximumMinutes;
     internal const int GatewayDefaultMinutes = 24 * 60;
 
     /// <param name="SendMinutes">Valor a enviar em <c>expiration_time</c>; nulo = não enviar.</param>

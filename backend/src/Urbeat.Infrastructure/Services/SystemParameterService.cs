@@ -13,16 +13,30 @@ namespace Urbeat.Infrastructure.Services;
 
 public sealed class SystemParameterService : ISystemParameterService, IDisposable
 {
+    /// <summary>
+    /// Dois containers de API rodam em paralelo e o cache é por processo: sem um TTL, um ajuste
+    /// salvo pelo dashboard só valeria no processo que recebeu o PUT. Sessenta segundos é curto o
+    /// bastante para o operador ver o efeito do ajuste e longo o bastante para uma linha de
+    /// configuração não virar uma consulta por requisição.
+    /// </summary>
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SystemParameterService> _logger;
+    private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _refreshLock = new(1, 1);
     private ConcurrentDictionary<string, string> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset _lastLoadedAtUtc = DateTimeOffset.MinValue;
     private bool _disposed;
 
-    public SystemParameterService(IServiceScopeFactory scopeFactory, ILogger<SystemParameterService> logger)
+    public SystemParameterService(
+        IServiceScopeFactory scopeFactory,
+        ILogger<SystemParameterService> logger,
+        TimeProvider timeProvider)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _timeProvider = timeProvider;
     }
 
     public async Task<IReadOnlyList<SystemParameterDto>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -76,10 +90,10 @@ public sealed class SystemParameterService : ISystemParameterService, IDisposabl
 
     public async Task<string> GetValueAsync(string key, CancellationToken cancellationToken = default)
     {
-        if (_cache.TryGetValue(key, out var cached))
+        if (_cache.TryGetValue(key, out var cached) && !IsCacheStale())
             return cached;
 
-        await RefreshIfEmptyAsync(cancellationToken);
+        await EnsureFreshAsync(cancellationToken);
 
         return _cache.TryGetValue(key, out cached) ? cached : string.Empty;
     }
@@ -127,6 +141,7 @@ public sealed class SystemParameterService : ISystemParameterService, IDisposabl
 
         await db.SaveChangesAsync(cancellationToken);
         _cache[key] = value;
+        _lastLoadedAtUtc = _timeProvider.GetUtcNow();
     }
 
     public async Task DeleteAsync(string key, CancellationToken cancellationToken = default)
@@ -143,6 +158,7 @@ public sealed class SystemParameterService : ISystemParameterService, IDisposabl
         db.SystemParameters.Remove(parameter);
         await db.SaveChangesAsync(cancellationToken);
         _cache.TryRemove(key, out _);
+        _lastLoadedAtUtc = _timeProvider.GetUtcNow();
     }
 
     public Task InvalidateCacheAsync(string key)
@@ -178,24 +194,42 @@ public sealed class SystemParameterService : ISystemParameterService, IDisposabl
             dict[p.Key] = p.Value;
 
         Interlocked.Exchange(ref _cache, dict);
+        _lastLoadedAtUtc = _timeProvider.GetUtcNow();
 
         _logger.LogInformation("SystemParameterService: cache reloaded with {Count} entries", dict.Count);
     }
 
-    private async Task RefreshIfEmptyAsync(CancellationToken cancellationToken)
-    {
-        if (!_cache.IsEmpty)
-            return;
+    private bool IsCacheStale() =>
+        _cache.IsEmpty || _timeProvider.GetUtcNow() - _lastLoadedAtUtc >= CacheTtl;
 
+    /// <summary>
+    /// Recarrega o cache quando ele venceu. Em caso de falha, mantém o retrato anterior e adia a
+    /// nova tentativa por um TTL: uma tabela de configuração momentaneamente indisponível não pode
+    /// derrubar pagamento, checkout nem e-mail. Sem retrato anterior (cache vazio) não há o que
+    /// preservar, então a próxima leitura tenta de novo em vez de devolver vazio por um TTL.
+    /// </summary>
+    private async Task EnsureFreshAsync(CancellationToken cancellationToken)
+    {
         await _refreshLock.WaitAsync(cancellationToken);
         try
         {
-            if (!_cache.IsEmpty)
+            // Outra requisição pode ter recarregado enquanto esta esperava pelo lock.
+            if (!IsCacheStale())
                 return;
 
-            // Reuse the lock-aware core: calling ReloadAllAsync here would try
-            // to acquire _refreshLock again and deadlock the first read.
-            await ReloadAllCoreAsync(cancellationToken);
+            try
+            {
+                // Reuse the lock-aware core: calling ReloadAllAsync here would try
+                // to acquire _refreshLock again and deadlock the first read.
+                await ReloadAllCoreAsync(cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _lastLoadedAtUtc = _timeProvider.GetUtcNow();
+                _logger.LogWarning(
+                    ex,
+                    "SystemParameterService: falha ao recarregar o cache; mantendo os valores anteriores.");
+            }
         }
         finally
         {

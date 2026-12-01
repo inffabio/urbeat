@@ -72,6 +72,18 @@ const PARAMETERS: SystemParameter[] = [
     maxValue: null,
     description: 'Descrição da assinatura',
   }),
+  parameter({
+    key: 'Payment.MercadoPagoPixExpirationMinutes',
+    value: '30',
+    type: 'Int32',
+    group: 'Payment',
+    display: 'integer',
+    unit: 'min',
+    maxLength: 11,
+    minValue: 0,
+    maxValue: 43200,
+    description: 'Validade do PIX da assinatura em minutos (0 = padrão de 24 h do gateway)',
+  }),
 ];
 
 describe('AdminSettingsPageComponent', () => {
@@ -166,6 +178,21 @@ describe('AdminSettingsPageComponent', () => {
     ) as HTMLInputElement;
     expect(stringInput.type).toBe('text');
     expect(stringInput.getAttribute('maxlength')).toBe('20');
+  });
+
+  it('surfaces the Mercado Pago PIX validity as an editable integer in the payment group', () => {
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Pagamentos');
+
+    const row = rowFor('Payment.MercadoPagoPixExpirationMinutes');
+    const input = row.querySelector('input') as HTMLInputElement;
+    expect(input.type).toBe('number');
+    expect(input.step).toBe('1');
+    expect(input.getAttribute('min')).toBe('0');
+    expect(input.getAttribute('max')).toBe('43200');
+    expect(input.disabled).toBe(false);
+    expect(row.textContent).toContain('30 min');
+    expect(row.textContent).toContain('0 = padrão de 24 h');
   });
 
   it('shows the pt-BR hint while keeping the canonical value in the input', () => {

@@ -24,7 +24,8 @@ public sealed class BusinessSystemParameterCatalogTests
             "Subscription.DefaultBillingCycleDays",
             "Subscription.BillingType",
             "Subscription.Cycle",
-            "Subscription.Description"
+            "Subscription.Description",
+            "Payment.MercadoPagoPixExpirationMinutes"
         ]);
     }
 
@@ -50,6 +51,7 @@ public sealed class BusinessSystemParameterCatalogTests
     [InlineData("Customer.MaxAddresses")]
     [InlineData("Store.DefaultDeliveryFee")]
     [InlineData("Subscription.Description")]
+    [InlineData("Payment.MercadoPagoPixExpirationMinutes")]
     public void Contains_ShouldAcceptBusinessKeys(string key)
     {
         BusinessSystemParameterCatalog.Contains(key).Should().BeTrue();

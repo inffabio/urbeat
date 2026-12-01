@@ -19,9 +19,9 @@ namespace Urbeat.UnitTests.Infrastructure.Services;
 /// <summary>
 /// Criação do pagamento da mensalidade. O que importa aqui é o contrato com o gateway: o valor
 /// cobrado é sempre o da cobrança persistida (nunca o que o navegador manda), o PIX leva o CPF
-/// normalizado e o cartão leva só o token do Payment Brick — a expiração do PIX passou a ser
-/// resolvida no adapter, a partir de <c>MercadoPago:PixExpirationMinutes</c>, que é quem fala com a
-/// Orders API.
+/// normalizado e o cartão leva só o token do Payment Brick — a expiração do PIX é resolvida no
+/// adapter, que lê <c>Payment.MercadoPagoPixExpirationMinutes</c> (dashboard) a cada cobrança e usa
+/// <c>MercadoPago:PixExpirationMinutes</c> apenas como fallback.
 /// </summary>
 public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 {

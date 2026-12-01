@@ -217,6 +217,71 @@ public sealed class AdminSystemParametersFlowTests : IClassFixture<TestWebApplic
     }
 
     [Fact]
+    public async Task BusinessUpdate_ShouldAcceptThePixExpirationSentinelAndRejectTheGapBelowTheGatewayMinimum()
+    {
+        await UpsertParameterAsync(
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            "0",
+            SystemParameterType.Int32,
+            "Payment");
+        var client = await CreateAdminClientAsync();
+
+        var gap = await client.PutAsJsonAsync(
+            $"/api/admin/system-parameters/business/{SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey}",
+            new
+            {
+                value = "10"
+            });
+        gap.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await ReadErrorAsync(gap)).Should().Contain("Use 0 para o padrão do gateway (24 h)");
+
+        var zero = await client.PutAsJsonAsync(
+            $"/api/admin/system-parameters/business/{SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey}",
+            new
+            {
+                value = "0"
+            });
+        zero.StatusCode.Should().Be(HttpStatusCode.OK, "0 é o sentinela explícito de 'não enviar'");
+
+        var valid = await client.PutAsJsonAsync(
+            $"/api/admin/system-parameters/business/{SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey}",
+            new
+            {
+                value = "45"
+            });
+        valid.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await valid.Content.ReadFromJsonAsync<SystemParameterDto>())!.Value.Should().Be("45");
+
+        var cached = await _factory.Services.GetRequiredService<ISystemParameterService>()
+            .GetValueAsync(SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey);
+        cached.Should().Be(
+            "45",
+            "o adapter lê esta chave a cada cobrança; o PUT precisa deixar o valor imediatamente visível");
+    }
+
+    [Fact]
+    public async Task BusinessList_ShouldExposeThePixExpirationAsAnEditablePaymentParameter()
+    {
+        await UpsertParameterAsync(
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            "30",
+            SystemParameterType.Int32,
+            "Payment");
+
+        var client = await CreateAdminClientAsync();
+
+        var listed = await client.GetFromJsonAsync<List<SystemParameterDto>>(
+            "/api/admin/system-parameters/business");
+
+        var pixExpiration = listed!.Single(x => x.Key == SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey);
+        pixExpiration.Display.Should().Be("integer");
+        pixExpiration.MinValue.Should().Be(0m);
+        pixExpiration.MaxValue.Should().Be(SystemParameterCatalog.MercadoPagoPixExpirationMaximumMinutes);
+        pixExpiration.Unit.Should().Be("min");
+        pixExpiration.IsReadOnly.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task BusinessUpdate_ShouldReturnNotFoundForUnknownKey()
     {
         var client = await CreateAdminClientAsync();

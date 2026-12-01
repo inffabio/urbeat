@@ -242,7 +242,9 @@ $mercadoPagoEnvLines.Add("MercadoPago__BaseUrl=https://api.mercadopago.com")
 # Cobrança real é o único caminho em produção: simulação fica sempre desligada.
 $mercadoPagoEnvLines.Add("MercadoPago__AllowSimulation=false")
 
-# Validade do PIX: só é escrita quando configurada. Fora da faixa do gateway a API limita à borda
+# Validade do PIX: só é escrita quando configurada. Este valor é apenas o INICIAL semeado em
+# Payment.MercadoPagoPixExpirationMinutes; depois do primeiro boot a fonte é o dashboard
+# (Configurações → Pagamentos), editável sem deploy. Fora da faixa do gateway a API limita à borda
 # e registra aviso — o deploy continua válido.
 if ($PixExpirationMinutes -gt 0) {
     if ($PixExpirationMinutes -lt 30 -or $PixExpirationMinutes -gt 43200) {

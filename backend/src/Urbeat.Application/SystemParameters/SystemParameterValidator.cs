@@ -124,6 +124,12 @@ public static class SystemParameterValidator
             return false;
         }
 
+        if (policy.IntValidation is { } validate && validate(parsed) is { Length: > 0 } validationError)
+        {
+            error = validationError;
+            return false;
+        }
+
         normalizedValue = parsed.ToString(CultureInfo.InvariantCulture);
         return true;
     }

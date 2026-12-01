@@ -180,7 +180,8 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         {
             // `IssuerId` não é encaminhado: a Orders API não o aceita dentro de `payment_method`.
             // A expiração do PIX também não vem do navegador: o adapter aplica
-            // `MercadoPago:PixExpirationMinutes` em `transactions.payments[].expiration_time` e usa
+            // `Payment.MercadoPagoPixExpirationMinutes` (dashboard, com fallback em
+            // `MercadoPago:PixExpirationMinutes`) em `transactions.payments[].expiration_time` e usa
             // o mesmo valor no fallback de `ExpiresAtUtc`; sem a configuração o gateway mantém o
             // padrão de 24 h.
             gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(

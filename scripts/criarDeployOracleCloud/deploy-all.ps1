@@ -31,7 +31,8 @@ param(
     [string]$ExpectedCommit,
 
     # Forwarded to the environment step only. Minutos de validade do PIX da assinatura (0 = padrão
-    # de 24 h do gateway). Homologação usa 30 para o PIX vencer rápido e liberar nova tentativa.
+    # de 24 h do gateway). Só semeia o parâmetro na primeira vez: depois disso a fonte é o dashboard
+    # (Payment.MercadoPagoPixExpirationMinutes), que prevalece sobre este valor.
     [Parameter(Mandatory=$false)]
     [int]$PixExpirationMinutes = 0
 )

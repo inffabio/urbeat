@@ -55,7 +55,8 @@ public sealed record SystemParameterPolicy(
     bool ReadOnly = false,
     bool Secret = false,
     string? Pattern = null,
-    string? PatternMessage = null);
+    string? PatternMessage = null,
+    Func<int, string?>? IntValidation = null);
 
 /// <summary>
 /// Metadata policy per system parameter key. The database stores
@@ -67,6 +68,15 @@ public static class SystemParameterCatalog
 {
     public const string SecretMask = "********";
     public const int DefaultValueMaxLength = 2000;
+
+    /// <summary>
+    /// Validade do PIX da assinatura em minutos; 0 significa "não enviar". A faixa é a que a
+    /// Orders API do Mercado Pago aceita em <c>expiration_time</c> (30 min a 30 dias) — o mesmo
+    /// limite usado por <c>PixExpirationPolicy</c> no adapter.
+    /// </summary>
+    public const string MercadoPagoPixExpirationMinutesKey = "Payment.MercadoPagoPixExpirationMinutes";
+    public const int MercadoPagoPixExpirationMinimumMinutes = 30;
+    public const int MercadoPagoPixExpirationMaximumMinutes = 30 * 24 * 60;
     public const int DescriptionMaxLength = 500;
     public const int GroupMaxLength = 100;
     public const int KeyMaxLength = 200;
@@ -239,6 +249,15 @@ public static class SystemParameterCatalog
             Pattern: "^[A-Z]{3}$",
             PatternMessage: "Use um código ISO de moeda com 3 letras maiúsculas (ex.: BRL)."));
         AddText("Payment.MercadoPagoAutoReturn", 30);
+        Add(MercadoPagoPixExpirationMinutesKey, new(
+            SystemParameterDisplayKind.Integer,
+            11,
+            0,
+            MercadoPagoPixExpirationMaximumMinutes,
+            "min",
+            IntValidation: value => value is > 0 and < MercadoPagoPixExpirationMinimumMinutes
+                ? $"Use 0 para o padrão do gateway (24 h) ou um valor entre {MercadoPagoPixExpirationMinimumMinutes} e {MercadoPagoPixExpirationMaximumMinutes} minutos."
+                : null));
         AddEmail("Payment.FallbackCustomerEmail");
 
         // ── Cookie ──────────────────────────────────────────────────

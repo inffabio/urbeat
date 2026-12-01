@@ -249,6 +249,103 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     }
 
     [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldPreferTheDashboardParameterOverTheEnvironmentValue()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30, systemParameters: CreateSystemParameters("45"));
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.GetProperty("expiration_time").GetString().Should().Be(
+            "PT45M",
+            "o valor do dashboard é editável sem deploy e prevalece sobre a variável de ambiente");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldOmitExpirationTime_WhenTheDashboardParameterIsZero()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 30, systemParameters: CreateSystemParameters("0"));
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.TryGetProperty("expiration_time", out _).Should().BeFalse(
+            "0 significa 'não enviar': o gateway mantém o padrão de 24 h");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldClampTheDashboardParameterBelow30()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 0, systemParameters: CreateSystemParameters("10"));
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.GetProperty("expiration_time").GetString().Should().Be(
+            "PT30M",
+            "a faixa do gateway vale também para o valor vindo do banco");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldReflectAChangedDashboardParameterOnTheNextCall()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var valueFromDashboard = "60";
+        var systemParameters = new Mock<ISystemParameterService>();
+        systemParameters
+            .Setup(x => x.GetValueAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => valueFromDashboard);
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 0, systemParameters: systemParameters.Object);
+
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using (var first = JsonDocument.Parse(handler.RequestBody!))
+        {
+            first.RootElement.GetProperty("transactions").GetProperty("payments")[0]
+                .GetProperty("expiration_time").GetString().Should().Be("PT1H");
+        }
+
+        valueFromDashboard = "30";
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var second = JsonDocument.Parse(handler.RequestBody!);
+        second.RootElement.GetProperty("transactions").GetProperty("payments")[0]
+            .GetProperty("expiration_time").GetString().Should().Be(
+            "PT30M",
+            "o adapter lê o parâmetro a cada chamada; não congela o valor no construtor");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldFallBackToTheEnvironmentValue_WhenTheParameterReadFails()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var systemParameters = new Mock<ISystemParameterService>();
+        systemParameters
+            .Setup(x => x.GetValueAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("banco indisponível"));
+        var sut = CreateAdapterWithHandler(handler, pixExpirationMinutes: 45, systemParameters: systemParameters.Object);
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest());
+
+        using var body = JsonDocument.Parse(handler.RequestBody!);
+        var transaction = body.RootElement.GetProperty("transactions").GetProperty("payments")[0];
+
+        transaction.GetProperty("expiration_time").GetString().Should().Be(
+            "PT45M",
+            "uma falha ao ler a configuração não pode derrubar o pagamento");
+    }
+
+    [Fact]
     public async Task CreateOrderPaymentAsync_ShouldNotSendExpirationTimeForCard()
     {
         var handler = new RecordingHttpHandler(CardOrderResponseJson());
@@ -387,6 +484,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             Options.Create(new MercadoPagoOptions { AccessToken = "TEST-ACCESS-TOKEN" }),
             Mock.Of<IEncryptionService>(),
             _db,
+            CreateSystemParameters(),
             Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
 
         await sut.CreateOrderPaymentAsync(CreatePixRequest());
@@ -703,7 +801,8 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         RecordingHttpHandler handler,
         string accessToken = "TEST-ACCESS-TOKEN",
         string? notificationUrl = null,
-        int pixExpirationMinutes = 0)
+        int pixExpirationMinutes = 0,
+        ISystemParameterService? systemParameters = null)
     {
         var options = Options.Create(new MercadoPagoOptions
         {
@@ -718,6 +817,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             options,
             Mock.Of<IEncryptionService>(),
             _db,
+            systemParameters ?? CreateSystemParameters(),
             Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
     }
 
@@ -739,7 +839,10 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         };
     }
 
-    private MercadoPagoCheckoutAdapter CreateAdapter(bool allowSimulation, int pixExpirationMinutes = 0)
+    private MercadoPagoCheckoutAdapter CreateAdapter(
+        bool allowSimulation,
+        int pixExpirationMinutes = 0,
+        ISystemParameterService? systemParameters = null)
     {
         var options = Options.Create(new MercadoPagoOptions
         {
@@ -753,7 +856,20 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             options,
             Mock.Of<IEncryptionService>(),
             _db,
+            systemParameters ?? CreateSystemParameters(),
             Mock.Of<ILogger<MercadoPagoCheckoutAdapter>>());
+    }
+
+    /// <summary>
+    /// <c>ISystemParameterService</c> é assíncrono; um <c>Mock.Of</c> puro devolveria
+    /// <c>null</c> para <c>Task&lt;string&gt;</c> e quebraria todo o adapter nos testes.
+    /// </summary>
+    private static ISystemParameterService CreateSystemParameters(string value = "")
+    {
+        var mock = new Mock<ISystemParameterService>();
+        mock.Setup(x => x.GetValueAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(value);
+        return mock.Object;
     }
 
     /// <summary>Captura a requisição enviada ao Mercado Pago sem tocar a rede.</summary>

@@ -1,15 +1,29 @@
-﻿using Urbeat.Domain.Entities;
+﻿using System.Globalization;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Urbeat.Application.SystemParameters;
+using Urbeat.Domain.Entities;
+using Urbeat.Infrastructure.Services.Payments;
 using Microsoft.EntityFrameworkCore;
 
 namespace Urbeat.Infrastructure.Persistence;
 
 public sealed class SystemParameterSeeder
 {
-    private readonly ApplicationDbContext _dbContext;
+    private const string PixExpirationConfigurationKey = "MercadoPago:PixExpirationMinutes";
 
-    public SystemParameterSeeder(ApplicationDbContext dbContext)
+    private readonly ApplicationDbContext _dbContext;
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<SystemParameterSeeder> _logger;
+
+    public SystemParameterSeeder(
+        ApplicationDbContext dbContext,
+        IConfiguration configuration,
+        ILogger<SystemParameterSeeder> logger)
     {
         _dbContext = dbContext;
+        _configuration = configuration;
+        _logger = logger;
     }
 
     public async Task SeedAsync(CancellationToken cancellationToken = default)
@@ -26,11 +40,15 @@ public sealed class SystemParameterSeeder
                 await _dbContext.SaveChangesAsync(cancellationToken);
             }
 
+            await EnsureMercadoPagoPixExpirationAsync(cancellationToken);
             return;
         }
 
         if (await _dbContext.SystemParameters.AnyAsync(cancellationToken))
+        {
+            await EnsureMercadoPagoPixExpirationAsync(cancellationToken);
             return;
+        }
 
         var parameters = new List<SystemParameter>
         {
@@ -115,6 +133,7 @@ public sealed class SystemParameterSeeder
             // ── Payment ───────────────────────────────────────────────
             new() { Key = "Payment.Currency", Value = "BRL", Type = SystemParameterType.String, Group = "Payment", Description = "Moeda padrão" },
             new() { Key = "Payment.MercadoPagoAutoReturn", Value = "approved", Type = SystemParameterType.String, Group = "Payment", Description = "Auto-return do MP" },
+            new() { Key = SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey, Value = ResolveSeedPixExpirationValue(), Type = SystemParameterType.Int32, Group = "Payment", Description = "Validade do PIX da assinatura em minutos (0 = padrão de 24 h do gateway)" },
             new() { Key = "Payment.FallbackCustomerEmail", Value = "cliente@urbeat.local", Type = SystemParameterType.String, Group = "Payment", Description = "E-mail fallback do cliente" },
 
             // ── Cookie ────────────────────────────────────────────────
@@ -134,5 +153,67 @@ public sealed class SystemParameterSeeder
 
         await _dbContext.SystemParameters.AddRangeAsync(parameters, cancellationToken);
         await _dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Bancos já existentes param no early return do seeder, então a validade do PIX ganha um
+    /// caminho próprio: cria a linha uma única vez a partir da configuração vigente do
+    /// ambiente e nunca sobrescreve um valor já ajustado pelo dashboard.
+    /// </summary>
+    private async Task EnsureMercadoPagoPixExpirationAsync(CancellationToken cancellationToken)
+    {
+        var exists = await _dbContext.SystemParameters
+            .AnyAsync(x => x.Key == SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey, cancellationToken);
+
+        if (exists)
+            return;
+
+        _dbContext.SystemParameters.Add(new SystemParameter
+        {
+            Key = SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            Value = ResolveSeedPixExpirationValue(),
+            Type = SystemParameterType.Int32,
+            Group = "Payment",
+            Description = "Validade do PIX da assinatura em minutos (0 = padrão de 24 h do gateway)",
+        });
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation(
+            "SystemParameterSeeder: parâmetro {Key} criado a partir de {ConfigurationKey}.",
+            SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
+            PixExpirationConfigurationKey);
+    }
+
+    /// <summary>
+    /// Valor inicial da validade do PIX: configuração do ambiente já normalizada. O valor vem do
+    /// ambiente como texto e é lido sem lançar: o seeder roda no startup e um env malformado não
+    /// pode abortar o boot — cai em 0 (padrão do gateway) com aviso, e o dashboard continua sendo
+    /// a fonte da verdade.
+    /// </summary>
+    private string ResolveSeedPixExpirationValue()
+    {
+        var raw = _configuration[PixExpirationConfigurationKey];
+        var configured = 0;
+
+        if (!string.IsNullOrWhiteSpace(raw) && !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out configured))
+        {
+            _logger.LogWarning(
+                "{ConfigurationKey}={Raw} não é um inteiro; semeando 0 (padrão do gateway). Ajuste pelo dashboard.",
+                PixExpirationConfigurationKey,
+                raw);
+            configured = 0;
+        }
+
+        var resolution = PixExpirationPolicy.Resolve(configured);
+
+        if (resolution.WasClamped)
+        {
+            _logger.LogWarning(
+                "MercadoPago:PixExpirationMinutes={Configured} está fora da faixa aceita pelo gateway; semeando {Clamped} min.",
+                configured,
+                resolution.FallbackMinutes);
+        }
+
+        return (resolution.SendMinutes ?? 0).ToString(CultureInfo.InvariantCulture);
     }
 }

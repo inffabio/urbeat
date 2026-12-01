@@ -1345,13 +1345,23 @@ log.
 | `BaseUrl` | `MercadoPago__BaseUrl` | `https://api.mercadopago.com` |
 | `NotificationUrl` | `MercadoPago__NotificationUrl` | derivada de `URBEAT_API_URL` no deploy (`…/api/webhooks/mercadopago`) |
 | `AllowSimulation` | `MercadoPago__AllowSimulation` | fixado em `false` pelo deploy; só existe no Compose local |
-| `PixExpirationMinutes` | `MercadoPago__PixExpirationMinutes` | `0` = não envia (padrão de 24 h do gateway); homologação usa `30`, o mínimo do gateway |
+| `PixExpirationMinutes` | `MercadoPago__PixExpirationMinutes` | Apenas o **valor inicial** semeado em `Payment.MercadoPagoPixExpirationMinutes`; depois disso o dashboard prevalece |
 
-`PixExpirationMinutes` vai em `transactions.payments[].expiration_time` como duração ISO 8601
+A validade do PIX da assinatura é o parâmetro de negócio
+`Payment.MercadoPagoPixExpirationMinutes` (dashboard → Configurações → Pagamentos), editável sem
+deploy: `0` = não envia (o gateway mantém o padrão de 24 h); entre `30` e `43200` (30 dias). O
+adapter lê o parâmetro **a cada cobrança** e usa `MercadoPago:PixExpirationMinutes` apenas como
+fallback quando a leitura falha. O seeder cria a linha em bancos existentes a partir da variável de
+ambiente, sem nunca sobrescrever um valor já ajustado no dashboard. O cache de parâmetros é por
+processo e revalidado a cada 60 s, então um PUT no dashboard vale nos dois containers de API em até
+um minuto.
+
+O valor resolvido vai em `transactions.payments[].expiration_time` como duração ISO 8601
 (`PT30M`, `PT1H30M`, `PT24H`) e o **mesmo** valor vira o fallback local de `ExpiresAtUtc` quando o
 gateway não devolve `date_of_expiration`. A faixa aceita pela Orders API é de 30 minutos a 30 dias:
 valores fora dela são limitados à borda mais próxima com aviso no log, jamais recusados — uma
-variável mal digitada não pode impedir a API de subir.
+configuração mal digitada não pode impedir o pagamento. A validação do PUT recusa 1–29 com a
+mensagem "Use 0 para o padrão do gateway (24 h) ou um valor entre 30 e 43200 minutos."
 
 Sem `AccessToken` o adapter **não simula**: com `AllowSimulation=false` a cobrança falha de forma
 explícita em vez de devolver um pagamento falso. O webhook nunca devolve valores de configuração.
@@ -1660,11 +1670,17 @@ O catálogo é fechado no servidor (`BusinessSystemParameterCatalog`) e contém 
 `Order.CodeLength`, `Order.CodeChars`, `Order.CodeMaxAttempts`, `Notification.MaxReturned`,
 `Store.DefaultDeliveryFee`, `Store.DefaultMinimumOrderValue`, `Subscription.DueSoonDays`,
 `Subscription.DefaultBillingCycleDays`, `Subscription.BillingType`, `Subscription.Cycle`,
-`Subscription.Description`.
+`Subscription.Description`, `Payment.MercadoPagoPixExpirationMinutes`.
 
 Parâmetros técnicos, de infraestrutura, segurança ou integração (`Security`/`Jwt`, SMTP/e-mail,
 `Url`, `Http`, `Upload`, `Payment`/gateways, `Hangfire`, `Cors`, `Cookie`) **não** são retornados
 por esta rota. Eles permanecem no banco e disponíveis ao `SystemParameterService` interno.
+
+`Payment.MercadoPagoPixExpirationMinutes` é a **exceção deliberada** à regra de Payment: é uma
+regra operacional do negócio (quanto tempo o lojista tem para pagar o PIX da assinatura) e precisa
+ser ajustável sem deploy. `display: integer`, `unit: min`, faixa `0..43200`. Aceita `0` (não
+enviar) ou `30..43200`; `1..29` é recusado com mensagem específica porque o gateway rejeitaria o
+pagamento inteiro abaixo de 30 minutos.
 
 **Response 200:**
 ```json
@@ -1711,7 +1727,8 @@ por esta rota.
 - `maxLength`, `minValue`, `maxValue`, URL/e-mail e padrões são validados no servidor.
 - Parâmetros `requiresConfirmation` exigem `confirmRestrictedChange: true`; sem isso retornam **400** com a extensão `requiresConfirmation`.
 - Parâmetros `isReadOnly`/segredos retornam **400**.
-- Após salvar, o cache singleton de `SystemParameterService` é recarregado e a alteração é registrada em `AuditLogs` (`SystemParameterUpdated`, sem copiar o valor).
+- `Payment.MercadoPagoPixExpirationMinutes` aceita `0` ou `30..43200`; `1..29` retorna **400** com "Use 0 para o padrão do gateway (24 h) ou um valor entre 30 e 43200 minutos.".
+- Após salvar, o cache de `SystemParameterService` é atualizado no processo que atendeu o PUT e revalidado nos demais em até 60 s; a alteração é registrada em `AuditLogs` (`SystemParameterUpdated`, sem copiar o valor).
 
 ### Rotas internas de parâmetros do sistema (fora da tela de negócio)
 
