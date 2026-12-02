@@ -2786,7 +2786,7 @@ Desfechos e códigos HTTP:
 | Cobrança `AwaitingGateway`, `Failed` ou `Cancelled` antes da chamada (nada em andamento) | 200 | `gatewayChecked: false`, estado preservado, `notice` explicando |
 | Cobrança `Pending` sem `GatewayPaymentId` | 409 | `{ "error": "Não há um PIX em andamento para cancelar." }` |
 | Cobrança `Pending` de **cartão em análise** (não é PIX) | 409 | `{ "error": "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago." }` |
-| `Pending` com id numérico da API legada de payments | 409 | `{ "error": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
+| `Pending` com id numérico da API legada de payments **e método/tipo PIX** | 409 | `{ "error": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
 | O gateway recusou o cancelamento: `409` com código diferente de `cannot_cancel_order`/`order_already_canceled` (ex.: `order_locked`) ou conflito sem código (o adapter sintetiza `order_conflict`) | 409 | `{ "error": "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes." }` |
 | Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
 | Falha transitória de transporte/comunicação com o gateway, `401/403` (credencial recusada) ou plataforma sem token | 502 | `{ "error": "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes." }` |
