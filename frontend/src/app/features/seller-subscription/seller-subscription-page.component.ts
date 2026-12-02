@@ -16,6 +16,7 @@ import { SubscriptionService } from '../../core/services/subscription.service';
 import type {
   MercadoPagoBrickController,
   MercadoPagoCardFormData,
+  MercadoPagoPaymentBrickSubmitData,
 } from '../../core/services/mercadopago-sdk.types';
 import {
   formatSaoPauloDate,
@@ -936,7 +937,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
             this.brickLoading.set(false);
             this.brickReady.set(true);
           },
-          onSubmit: (cardFormData) => this.submitCardPayment(charge.chargeId, cardFormData),
+          onSubmit: (submission) => this.handleCardBrickSubmit(charge.chargeId, submission),
           onError: (brickError) => {
             this.brickLoading.set(false);
             this.brickError.set(
@@ -968,6 +969,34 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       this.brickLoading.set(false);
       this.brickError.set('O formulário de cartão não carregou. Verifique sua conexão ou pague com PIX.');
     }
+  }
+
+  /**
+   * O `onSubmit` do Payment Brick entrega um envelope `{ selectedPaymentMethod, formData }`,
+   * não o payload do cartão direto. Ler o envelope aqui evita que o token seja descartado e
+   * a tela acuse "não foi possível tokenizar" mesmo com o cartão já tokenizado pelo Mercado Pago.
+   *
+   * Rejeitar a promessa mantém o Brick montado, então o lojista corrige os dados no lugar.
+   */
+  private handleCardBrickSubmit(
+    chargeId: string,
+    submission: MercadoPagoPaymentBrickSubmitData,
+  ): Promise<void> {
+    const formData = submission?.formData;
+    if (!formData || typeof formData !== 'object') {
+      this.cardError.set('Não foi possível ler os dados do cartão. Preencha novamente e tente outra vez.');
+      return Promise.reject(new Error('card-form-missing'));
+    }
+
+    // A tela envia `paymentMethod: CreditCard` incondicionalmente ao backend; um token de
+    // outro meio chegaria como cobrança de cartão de crédito e seria recusado no gateway.
+    const method = submission?.selectedPaymentMethod;
+    if (typeof method === 'string' && method.trim() && method.trim() !== 'credit_card') {
+      this.cardError.set('Este formulário aceita apenas cartão de crédito. Use o PIX para pagar de outra forma.');
+      return Promise.reject(new Error('card-method-unsupported'));
+    }
+
+    return this.submitCardPayment(chargeId, formData);
   }
 
   private async submitCardPayment(

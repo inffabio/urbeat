@@ -2,6 +2,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
 import { MercadoPagoBrickService } from '../../core/services/mercadopago-brick.service';
+import type { MercadoPagoPaymentBrickSubmitData } from '../../core/services/mercadopago-sdk.types';
 import { SubscriptionService } from '../../core/services/subscription.service';
 import { formatSaoPauloDate, formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import {
@@ -427,7 +428,9 @@ describe('SellerSubscriptionPageComponent', () => {
           type: 'https://httpstatuses.com/502',
           title: 'Bad Gateway',
           status: 502,
-          detail: 'Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes.',
+          // O `detail` é distinto do fallback do status 502 de propósito: com o fallback
+          // sozinho a asserção passaria mesmo sem o mapper ler o corpo problem+json.
+          detail: 'O Mercado Pago recusou a consulta deste pagamento.',
         },
       })),
     );
@@ -436,7 +439,7 @@ describe('SellerSubscriptionPageComponent', () => {
     (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain('Não foi possível consultar o pagamento no Mercado Pago agora');
+    expect(fixture.nativeElement.textContent).toContain('O Mercado Pago recusou a consulta deste pagamento.');
   });
 
   it('generates the PIX QR code with the seller CPF', () => {
@@ -559,7 +562,7 @@ describe('SellerSubscriptionPageComponent', () => {
       containerId: string;
       amount: number;
       payerEmail?: string;
-      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
     };
     expect(options.publicKey).toBe('public-key');
     expect(options.containerId).toBe('mp-subscription-payment-brick');
@@ -567,12 +570,15 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(options.payerEmail).toBe('loja@urbeat.com');
 
     await options.callbacks.onSubmit({
-      token: 'card-token',
-      payment_method_id: 'master',
-      payment_type_id: 'credit_card',
-      installments: 3,
-      issuer_id: 'issuer-1',
-      payer: { identification: { type: 'CPF', number: '12345678901' } },
+      selectedPaymentMethod: 'credit_card',
+      formData: {
+        token: 'card-token',
+        payment_method_id: 'master',
+        payment_type_id: 'credit_card',
+        installments: 3,
+        issuer_id: 'issuer-1',
+        payer: { identification: { type: 'CPF', number: '12345678901' } },
+      },
     });
     fixture.detectChanges();
 
@@ -654,13 +660,16 @@ describe('SellerSubscriptionPageComponent', () => {
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onReady: () => void; onSubmit: (data: unknown) => Promise<void> };
+      callbacks: { onReady: () => void; onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
     };
     options.callbacks.onReady();
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).not.toContain('Processando pagamento');
 
-    const submitted = options.callbacks.onSubmit({ token: 'card-token' });
+    const submitted = options.callbacks.onSubmit({
+      selectedPaymentMethod: 'credit_card',
+      formData: { token: 'card-token' },
+    });
     fixture.detectChanges();
 
     const status = fixture.nativeElement.querySelector('.brick-status') as HTMLElement | null;
@@ -707,10 +716,13 @@ describe('SellerSubscriptionPageComponent', () => {
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
     };
 
-    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
+    await expect(options.callbacks.onSubmit({
+      selectedPaymentMethod: 'credit_card',
+      formData: { token: 'card-token' },
+    })).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(unmountMock).not.toHaveBeenCalled();
@@ -750,18 +762,129 @@ describe('SellerSubscriptionPageComponent', () => {
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: unknown) => Promise<void> };
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
     };
 
     // Rejeitar mantém o Brick utilizável: promessa resolvida faria o SDK tratar a recusa
     // como submissão concluída e limpar o formulário.
-    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
+    await expect(options.callbacks.onSubmit({
+      selectedPaymentMethod: 'credit_card',
+      formData: { token: 'card-token' },
+    })).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(unmountMock).not.toHaveBeenCalled();
     expect(fixture.nativeElement.textContent).toContain(
       'Pagamento recusado. O cartão não foi aprovado. Revise os dados ou pague com PIX.',
     );
+  });
+
+  it('does not call the backend and explains when the Brick submits without a token', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+    };
+
+    await expect(options.callbacks.onSubmit({
+      selectedPaymentMethod: 'credit_card',
+      formData: {},
+    })).rejects.toBeDefined();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
+    expect(unmountMock).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain(
+      'Não foi possível tokenizar o cartão. Revise os dados e tente novamente.',
+    );
+  });
+
+  it('does not call the backend when the Brick submits without formData', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+    };
+
+    // O SDK omite `formData` quando o meio não é cartão; sem o envelope o componente não
+    // pode confundir "formulário vazio" com "cartão recusado".
+    await expect(options.callbacks.onSubmit({ selectedPaymentMethod: 'credit_card' })).rejects.toBeDefined();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
+    expect(unmountMock).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Não foi possível ler os dados do cartão.');
+  });
+
+  it('does not post a non credit-card selection', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush(fixture);
+
+    const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+    };
+
+    // O backend recebe `paymentMethod: CreditCard` fixo; um token de débito viraria uma
+    // cobrança de cartão de crédito e seria recusada no gateway.
+    await expect(options.callbacks.onSubmit({
+      selectedPaymentMethod: 'debit_card',
+      formData: { token: 'card-token' },
+    })).rejects.toBeDefined();
+    fixture.detectChanges();
+
+    expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
+    expect(unmountMock).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('Este formulário aceita apenas cartão de crédito.');
   });
 
   it('shows the server decline reason when the PIX generation returns a failed charge', () => {

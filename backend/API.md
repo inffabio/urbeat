@@ -2475,6 +2475,8 @@ usam `StoreAccess` e resolvem a loja pelo contexto efetivo do vendedor (aceitand
 > (`ProblemDetailsMiddleware`), com a mensagem do servidor em `detail` — as tabelas abaixo mostram
 > só `detail` por brevidade. O envelope completo traz `type`, `title`, `status`, `instance`,
 > `traceId` e, quando aplicável, a extensão `code`. O frontend deve ler `detail` (e não `error`).
+> Quando a origem não tem mensagem própria (ex.: 404 de cobrança inexistente), o `detail` é omitido
+> e restam `title`/`status`/`traceId`.
 
 ### GET `/api/public/plans`
 Oferta pública anônima consumida pela landing page. Retorna apenas planos ativos, sem timestamps,
@@ -2744,7 +2746,7 @@ Desfechos e códigos HTTP:
 | Cobrança sem `GatewayPaymentId` | 200 | `gatewayChecked: false`, `notice` explicando que ainda não existe pagamento criado |
 | Order desconhecida pelo gateway (404) | 200 | `unverifiable: true` + `notice` pedindo para aguardar |
 | Id legado recusado pelo gateway (401/403 nas credenciais Orders-only) | 200 | `unverifiable: true` + `notice` explicando que só o webhook confirma |
-| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
+| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | `application/problem+json` com `title`/`status`/`traceId` e sem `detail` |
 | Falha transitória de transporte/comunicação com o gateway ou resposta ilegível | 502 | `{ "detail": "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes." }` |
 
 ### POST `/api/subscriptions/charges/{chargeId}/pix/cancel`
@@ -2793,7 +2795,7 @@ Desfechos e códigos HTTP:
 | Cobrança `Pending` de **cartão em análise** (não é PIX) | 409 | `{ "detail": "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago." }` |
 | `Pending` com id numérico da API legada de payments **e método/tipo PIX** | 409 | `{ "detail": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
 | O gateway recusou o cancelamento: `409` com código diferente de `cannot_cancel_order`/`order_already_canceled` (ex.: `order_locked`) ou conflito sem código (o adapter sintetiza `order_conflict`) | 409 | `{ "detail": "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes." }` |
-| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
+| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | `application/problem+json` com `title`/`status`/`traceId` e sem `detail` |
 | Falha transitória de transporte/comunicação com o gateway, `401/403` (credencial recusada) ou plataforma sem token | 502 | `{ "detail": "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes." }` |
 
 > O `409 cannot_cancel_order` e o `order_already_canceled` **não** são erro: o adapter relê a

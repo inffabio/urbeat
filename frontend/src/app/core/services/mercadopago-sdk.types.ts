@@ -30,10 +30,23 @@ export interface MercadoPagoBrickError {
   readonly cause?: string;
 }
 
+/**
+ * Envelope entregue ao `onSubmit` do **Payment** Brick. É o Brick de pagamento
+ * (`bricks().create('payment', …)`) que a tela monta — o formato plano de
+ * `MercadoPagoCardFormData` pertence ao Brick legado `cardPayment` e foi a causa
+ * de o token nunca chegar ao backend.
+ */
+export interface MercadoPagoPaymentBrickSubmitData {
+  /** Meio escolhido pelo lojista; a tela habilita apenas cartão de crédito. */
+  readonly selectedPaymentMethod?: string;
+  /** Payload do cartão; ausente quando o meio não é cartão ou a tokenização falhou. */
+  readonly formData?: MercadoPagoCardFormData;
+}
+
 export interface MercadoPagoBrickCallbacks {
   readonly onReady?: () => void;
   /** Return a rejected promise to keep the Brick mounted after a failed payment. */
-  readonly onSubmit?: (cardFormData: MercadoPagoCardFormData) => Promise<void> | void;
+  readonly onSubmit?: (submission: MercadoPagoPaymentBrickSubmitData) => Promise<void> | void;
   readonly onError?: (error: MercadoPagoBrickError) => void;
   readonly onBinChange?: (bin: string) => void;
 }
