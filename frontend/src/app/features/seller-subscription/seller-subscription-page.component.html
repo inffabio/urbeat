@@ -195,6 +195,54 @@
                 @if (checkError(); as message) {
                   <p class="field-error" role="alert">{{ message }}</p>
                 }
+                @if (!cancelPixConfirmVisible()) {
+                  <button
+                    type="button"
+                    class="seller-secondary-button pix-check"
+                    (click)="requestCancelPix()"
+                    [disabled]="cancelPixSubmitting()"
+                  >
+                    Cancelar PIX e pagar com cartão
+                  </button>
+                } @else {
+                  <div
+                    class="contract-confirmation"
+                    role="group"
+                    aria-labelledby="cancel-pix-title"
+                    aria-live="polite"
+                  >
+                    <strong id="cancel-pix-title">Cancelar o PIX em aberto?</strong>
+                    <p>
+                      O QR Code deixa de valer imediatamente e a cobrança volta a aceitar um novo
+                      pagamento. Em seguida você vai direto para a aba de cartão.
+                    </p>
+                    <div class="contract-actions">
+                      <button
+                        type="button"
+                        class="seller-secondary-button"
+                        [disabled]="cancelPixSubmitting()"
+                        (click)="dismissCancelPix()"
+                      >
+                        Manter PIX
+                      </button>
+                      <button
+                        type="button"
+                        class="seller-primary-button"
+                        [disabled]="cancelPixSubmitting()"
+                        [attr.aria-busy]="cancelPixSubmitting()"
+                        (click)="confirmCancelPix()"
+                      >
+                        {{ cancelPixSubmitting() ? 'Cancelando...' : 'Cancelar PIX e pagar com cartão' }}
+                      </button>
+                    </div>
+                  </div>
+                }
+                @if (cancelPixNotice(); as notice) {
+                  <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+                }
+                @if (cancelPixError(); as message) {
+                  <p class="field-error" role="alert">{{ message }}</p>
+                }
               </div>
             </div>
           } @else {
@@ -215,6 +263,12 @@
               <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
             }
             @if (checkError(); as message) {
+              <p class="field-error" role="alert">{{ message }}</p>
+            }
+            @if (cancelPixNotice(); as notice) {
+              <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+            }
+            @if (cancelPixError(); as message) {
               <p class="field-error" role="alert">{{ message }}</p>
             }
           }
@@ -249,6 +303,9 @@
               <i class="bi bi-credit-card" aria-hidden="true"></i> Cartão de crédito
             </button>
           </div>
+          @if (cancelPixNotice(); as notice) {
+            <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+          }
 
           <!-- Os dois painéis existem sempre para que o aria-controls de cada aba resolva
                no DOM; o [hidden] é que escolhe o visível. -->

@@ -24,6 +24,9 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     private const string PixPaymentMethodId = "pix";
     private const string PixPaymentTypeId = "bank_transfer";
     private const string CurrencyBrl = "BRL";
+    private const string OrderAlreadyCanceledCode = "order_already_canceled";
+    private const string CannotCancelOrderCode = "cannot_cancel_order";
+    private const string OrderConflictCode = "order_conflict";
 
     private readonly HttpClient _httpClient;
     private readonly MercadoPagoOptions _options;
@@ -608,6 +611,75 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
                 pixExpiration.FallbackMinutes),
             RawPayload = rawPayload
         };
+    }
+
+    /// <summary>
+    /// Cancela a order e devolve o retrato do <c>GET</c> seguinte. O corpo do <c>2xx</c> do
+    /// cancelamento é descartado de propósito: só o <c>GET</c> entrega os campos normalizados
+    /// (inclusive a expiração), que é o que o reconciler aplica.
+    /// </summary>
+    /// <remarks>
+    /// O Mercado Pago só cancela order em <c>action_required</c>. Um <c>409</c> com
+    /// <c>cannot_cancel_order</c> (já pago) ou <c>order_already_canceled</c> (idempotente) não é
+    /// falha: segue para o <c>GET</c>, que revela o estado real. Os demais <c>409</c> viram
+    /// <see cref="MercadoPagoOrderConflictException"/> e <c>code</c> ausente recebe o valor
+    /// sintético <c>order_conflict</c> — tratar um conflito sem código como sucesso trocaria a
+    /// tela para cartão com o PIX possivelmente vivo no gateway.
+    /// </remarks>
+    public async Task<MercadoPagoOrderDetails> CancelOrderAsync(
+        string orderId,
+        CancellationToken cancellationToken = default)
+    {
+        var accessToken = await ResolveAccessTokenAsync(storeId: null);
+
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            EnsureSimulationAllowed();
+
+            // Ramo próprio: o simulado de `GetOrderDetailsAsync` devolve `approved` de propósito
+            // (é ele que confirma pagamento nos testes), e reaproveitá-lo faria o cancelamento
+            // pagar a cobrança em vez de liberá-la.
+            return new MercadoPagoOrderDetails
+            {
+                OrderId = orderId,
+                Status = StatusCancelled,
+                StatusDetail = "cancelled_by_user",
+                CurrencyId = CurrencyBrl,
+                PaymentMethodId = PixPaymentMethodId,
+                PaymentTypeId = PixPaymentTypeId,
+                IsSimulated = true,
+                RawPayload = JsonSerializer.Serialize(new { id = orderId, status = StatusCancelled, mode = "fake" })
+            };
+        }
+
+        using var httpRequest = BuildRequest(
+            HttpMethod.Post,
+            $"/v1/orders/{Uri.EscapeDataString(orderId)}/cancel",
+            accessToken,
+            idempotencyKey: null,
+            content: null);
+
+        using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);
+        var rawPayload = await response.Content.ReadAsStringAsync(cancellationToken);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            if (response.StatusCode != HttpStatusCode.Conflict)
+            {
+                throw new HttpRequestException(
+                    $"Mercado Pago order cancellation failed: {response.StatusCode} - {rawPayload}",
+                    inner: null,
+                    response.StatusCode);
+            }
+
+            var code = ReadFirstErrorCode(rawPayload);
+            if (code is not (OrderAlreadyCanceledCode or CannotCancelOrderCode))
+            {
+                throw new MercadoPagoOrderConflictException(code ?? OrderConflictCode, rawPayload);
+            }
+        }
+
+        return await GetOrderDetailsAsync(orderId, cancellationToken);
     }
 
     /// <summary>

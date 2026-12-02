@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpContext, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import {
+  CancelSubscriptionChargePixResponse,
   ContractSellerSubscriptionRequest,
   ContractSellerSubscriptionResponse,
   CreateSubscriptionChargePaymentRequest,
@@ -79,6 +80,19 @@ export class SubscriptionService {
   verifyCharge(chargeId: string): Observable<VerifySubscriptionChargeResponse> {
     return this.api.post<VerifySubscriptionChargeResponse>(
       `/api/subscriptions/charges/${chargeId}/verify`,
+      {},
+    );
+  }
+
+  /**
+   * "Cancelar PIX e pagar com cartão": pede ao servidor que cancele no Mercado Pago o PIX em
+   * aberto e devolva a cobrança liberada para um novo pagamento. Sem corpo — o id da cobrança é
+   * a única entrada. A resposta é sempre o estado persistido: o desfecho vai em
+   * `cancelled`/`paymentConfirmed`.
+   */
+  cancelChargePix(chargeId: string): Observable<CancelSubscriptionChargePixResponse> {
+    return this.api.post<CancelSubscriptionChargePixResponse>(
+      `/api/subscriptions/charges/${chargeId}/pix/cancel`,
       {},
     );
   }

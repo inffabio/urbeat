@@ -530,6 +530,146 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         exception.StatusCode.Should().Be(System.Net.HttpStatusCode.NotFound);
     }
 
+    /// <summary>
+    /// Cancelamento do PIX: <c>POST /v1/orders/{id}/cancel</c> só é aceito com a order em
+    /// <c>action_required</c>, e o corpo do 2xx não traz os campos normalizados — o estado que o
+    /// reconciliador aplica é o do <c>GET</c> seguinte.
+    /// </summary>
+    [Fact]
+    public async Task CancelOrderAsync_ShouldThrow_WhenAccessTokenMissingAndSimulationDisabled()
+    {
+        var sut = CreateAdapter(allowSimulation: false);
+
+        var act = () => sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldReturnSimulatedCancellation_WhenSimulationEnabled()
+    {
+        var sut = CreateAdapter(allowSimulation: true);
+
+        var details = await sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        details.OrderId.Should().Be("ORDTSTCANCEL");
+        details.Status.Should().Be("cancelled", "o simulado precisa cancelar, não aprovar como o GET simulado faz");
+        details.PaymentMethodId.Should().Be("pix");
+        details.PaymentTypeId.Should().Be("bank_transfer");
+        details.IsSimulated.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldPostWithoutIdempotencyKey_AndReturnTheFollowingGet()
+    {
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse("""{"id":"ORDTSTCANCEL","status":"cancelled"}"""),
+            new RecordedResponse(CancelledPixOrderJson()));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        handler.Requests.Should().HaveCount(2);
+        handler.Requests[0].Method.Should().Be(HttpMethod.Post);
+        handler.Requests[0].Path.Should().Be("/v1/orders/ORDTSTCANCEL/cancel");
+        handler.Requests[0].AuthorizationParameter.Should().Be("TEST-ACCESS-TOKEN");
+        handler.Requests[0].IdempotencyKey.Should().BeNull(
+            "cancelar não cria recurso novo; a chave é conceito da criação");
+
+        handler.Requests[1].Method.Should().Be(HttpMethod.Get);
+        handler.Requests[1].Path.Should().Be("/v1/orders/ORDTSTCANCEL");
+
+        details.Status.Should().Be("cancelled", "o retrato aplicável é o do GET, não o corpo do cancelamento");
+        details.StatusDetail.Should().Be("cancelled_by_user");
+        details.PaymentMethodId.Should().Be("pix");
+        details.PaymentTypeId.Should().Be("bank_transfer");
+    }
+
+    [Theory]
+    [InlineData("order_already_canceled")]
+    [InlineData("cannot_cancel_order")]
+    public async Task CancelOrderAsync_ShouldFallThroughToTheGet_WhenTheGatewayRefusesTerminally(string code)
+    {
+        // `order_already_canceled` é idempotência e `cannot_cancel_order` geralmente significa que
+        // o PIX já foi pago: nos dois casos o GET diz a verdade e um 409 esconderia da tela que a
+        // cobrança pode estar paga.
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse(
+                $$"""{"errors":[{"code":"{{code}}","message":"refused"}]}""",
+                System.Net.HttpStatusCode.Conflict),
+            new RecordedResponse(CancelledPixOrderJson()));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        details.Status.Should().Be("cancelled");
+        handler.Requests.Should().HaveCount(2, "a recusa terminal ainda é respondida pelo GET");
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldRevealThePayment_WhenTheOrderWasAlreadyPaid()
+    {
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse(
+                """{"errors":[{"code":"cannot_cancel_order","message":"paid"}]}""",
+                System.Net.HttpStatusCode.Conflict),
+            new RecordedResponse(ApprovedOrderJson(amount: "100.00", paidAmount: "100.00")));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var details = await sut.CancelOrderAsync("ORDA1B2C3D4");
+
+        details.Status.Should().Be("approved",
+            "a order já paga precisa chegar ao reconciliador para a cobrança virar paga em vez de ser liberada");
+        details.Amount.Should().Be(100.00m);
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldThrowConflictWithTheCode_ForAnyOther409()
+    {
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse(
+                """{"errors":[{"code":"order_locked","message":"locked"}]}""",
+                System.Net.HttpStatusCode.Conflict));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        var exception = (await act.Should().ThrowAsync<MercadoPagoOrderConflictException>()).Which;
+        exception.Code.Should().Be("order_locked");
+        exception.StatusCode.Should().Be(System.Net.HttpStatusCode.Conflict);
+        handler.Requests.Should().HaveCount(1,
+            "conflito real não vira sucesso: a tela não pode liberar o cartão com o PIX possivelmente vivo");
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldUseTheSyntheticCode_WhenThe409BodyHasNoCode()
+    {
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse("""{"message":"conflict"}""", System.Net.HttpStatusCode.Conflict));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        var exception = (await act.Should().ThrowAsync<MercadoPagoOrderConflictException>()).Which;
+        exception.Code.Should().Be("order_conflict",
+            "tratar um conflito sem código como sucesso trocaria a tela com o PIX possivelmente vivo");
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldSurfaceTheStatusCode_WhenTheGatewayFailsTransiently()
+    {
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse("""{"message":"unavailable"}""", System.Net.HttpStatusCode.ServiceUnavailable));
+        var sut = CreateAdapterWithHandler(handler);
+
+        var act = () => sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        var exception = (await act.Should().ThrowAsync<HttpRequestException>()).Which;
+        exception.StatusCode.Should().Be(System.Net.HttpStatusCode.ServiceUnavailable);
+        exception.Should().NotBeOfType<MercadoPagoOrderConflictException>();
+        handler.Requests.Should().HaveCount(1);
+    }
+
     [Fact]
     public async Task CreateOrderPaymentAsync_ShouldPreferThePaidAmount_WhenTheOrderIsApproved()
     {
@@ -788,6 +928,34 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         }
         """;
 
+    private static string CancelledPixOrderJson() =>
+        """
+        {
+          "id": "ORDTSTCANCEL",
+          "status": "cancelled",
+          "status_detail": "cancelled_by_user",
+          "total_amount": "99.90",
+          "currency": "BRL",
+          "external_reference": "sub-charge:charge-1",
+          "transactions": {
+            "payments": [
+              {
+                "id": "PAYCANCEL01",
+                "status": "cancelled",
+                "status_detail": "cancelled_by_user",
+                "amount": "99.90",
+                "currency_id": "BRL",
+                "payment_method": {
+                  "id": "pix",
+                  "type": "bank_transfer"
+                },
+                "date_of_expiration": "2026-12-01T12:00:00.000-03:00"
+              }
+            ]
+          }
+        }
+        """;
+
     private static string PreferenceResponseJson() =>
         """
         {
@@ -798,7 +966,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         """;
 
     private MercadoPagoCheckoutAdapter CreateAdapterWithHandler(
-        RecordingHttpHandler handler,
+        HttpMessageHandler handler,
         string accessToken = "TEST-ACCESS-TOKEN",
         string? notificationUrl = null,
         int pixExpirationMinutes = 0,
@@ -915,6 +1083,56 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
             {
                 Content = new StringContent(_responseBody, System.Text.Encoding.UTF8, "application/json")
             };
+        }
+    }
+
+    private sealed record RecordedResponse(
+        string Body,
+        System.Net.HttpStatusCode StatusCode = System.Net.HttpStatusCode.OK);
+
+    private sealed record RecordedRequest(
+        HttpMethod Method,
+        string? Path,
+        string? AuthorizationParameter,
+        string? IdempotencyKey);
+
+    /// <summary>
+    /// Cancelar o PIX gasta duas requisições (o <c>POST /cancel</c> e o <c>GET</c> que traz o estado
+    /// aplicável), então o handler precisa de uma fila: <see cref="RecordingHttpHandler"/> devolve
+    /// sempre a mesma resposta e não distingue o cancelamento da consulta.
+    /// </summary>
+    private sealed class SequenceHttpHandler : HttpMessageHandler
+    {
+        private readonly Queue<RecordedResponse> _responses;
+
+        public SequenceHttpHandler(params RecordedResponse[] responses)
+        {
+            _responses = new Queue<RecordedResponse>(responses);
+        }
+
+        public List<RecordedRequest> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Requests.Add(new RecordedRequest(
+                request.Method,
+                request.RequestUri?.AbsolutePath,
+                request.Headers.Authorization?.Parameter,
+                request.Headers.TryGetValues("X-Idempotency-Key", out var values) ? values.Single() : null));
+
+            if (_responses.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Unexpected request {request.Method} {request.RequestUri}: no queued response.");
+            }
+
+            var response = _responses.Dequeue();
+            return Task.FromResult(new HttpResponseMessage(response.StatusCode)
+            {
+                Content = new StringContent(response.Body, System.Text.Encoding.UTF8, "application/json")
+            });
         }
     }
 }

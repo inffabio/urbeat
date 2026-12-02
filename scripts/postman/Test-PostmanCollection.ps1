@@ -44,6 +44,7 @@ $expectedGuardNames = @(
     'DELETE /api/stores/{storeId}/cuisine-types/{cuisineTypeId}',
     'POST /api/subscriptions/contract',
     'POST /api/subscriptions/charges/{chargeId}/payments',
+    'POST /api/subscriptions/charges/{chargeId}/pix/cancel',
     'POST /api/stores/{storeId}/publish',
     'POST /api/printer-config/wifi-print',
     'DELETE /api/stores/{storeId}/additionals/{additionalId}',
@@ -229,7 +230,7 @@ foreach ($folder in $folders) {
     }
 }
 if ($subfolderCount -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderCount" }
-if ($requests.Count -ne 218) { Fail "requisicoes esperadas=218 encontradas=$($requests.Count)" }
+if ($requests.Count -ne 219) { Fail "requisicoes esperadas=219 encontradas=$($requests.Count)" }
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }
@@ -494,7 +495,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 85) { Fail "guard destructive esperado=85 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 86) { Fail "guard destructive esperado=86 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 

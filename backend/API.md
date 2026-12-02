@@ -2706,9 +2706,9 @@ ativa ao Mercado Pago use o `POST …/verify` abaixo.
 cobrança (`GET /v1/orders/{id}` quando o id é da Orders API; a API legada de payments só é usada
 para ids puramente numéricos) e aplica o estado devolvido antes de responder. Existe porque sem
 job de reconciliação o webhook é o único outro caminho de confirmação — se ele falhar ou atrasar,
-este botão é o que confirma o pagamento. Policy `SellerOnly`. **Sem corpo.**
+este botão é o que confirma o pagamento. Policy `SellerOnly`. **Sem corpo** (um JSON `{}` é ignorado).
 
-**Response 200:** `VerifySubscriptionChargeResponse`:
+**Response 200:** `VerifySubscriptionChargeResponseDto`:
 
 ```json
 {
@@ -2734,13 +2734,67 @@ Desfechos e códigos HTTP:
 
 | Caso | Status | Corpo |
 | --- | --- | --- |
-| Consulta feita; estado aplicado (pago, ainda pendente, recusado ou sem pagamento em andamento) | 200 | `VerifySubscriptionChargeResponse` com `gatewayChecked: true` e `notice` explicando o desfecho |
+| Consulta feita; estado aplicado (pago, ainda pendente, recusado ou sem pagamento em andamento) | 200 | `VerifySubscriptionChargeResponseDto` com `gatewayChecked: true` e `notice` explicando o desfecho |
 | Cobrança já `Paid` ou `Cancelled` antes da consulta | 200 | `gatewayChecked: false`, `notice: null` (nada a consultar) |
 | Cobrança sem `GatewayPaymentId` | 200 | `gatewayChecked: false`, `notice` explicando que ainda não existe pagamento criado |
 | Order desconhecida pelo gateway (404) | 200 | `unverifiable: true` + `notice` pedindo para aguardar |
 | Id legado recusado pelo gateway (401/403 nas credenciais Orders-only) | 200 | `unverifiable: true` + `notice` explicando que só o webhook confirma |
 | Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
 | Falha transitória de transporte/comunicação com o gateway ou resposta ilegível | 502 | `{ "error": "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes." }` |
+
+### POST `/api/subscriptions/charges/{chargeId}/pix/cancel`
+"Cancelar PIX e pagar com cartão". Cancela no Mercado Pago o PIX em aberto da cobrança
+(`POST /v1/orders/{id}/cancel` seguido de `GET /v1/orders/{id}`) para liberar a aba de cartão sem
+esperar a expiração do QR Code. Só a **Orders API** tem cancelamento: o PIX nasce em
+`charge.status = 2` (`Pending`) com id `ORD…`; ids puramente numéricos vieram da API legada de
+payments e respondem `409`. Policy `SellerOnly`. **Sem corpo** (um JSON `{}` é ignorado).
+
+O servidor usa o mesmo lock de `POST …/payments`, então um cartão nunca nasce enquanto o PIX ainda
+está vivo. Repetir o POST é seguro: em qualquer estado que não seja `Pending`, a resposta sai do
+banco sem consultar o gateway.
+
+**Response 200:** `CancelSubscriptionChargePixResponseDto`:
+
+```json
+{
+  "charge": { "chargeId": "guid", "status": 1, "statusLabel": "Aguardando pagamento", "isPayable": true, "gatewayPaymentId": null, "qrCode": null, "qrCodeBase64": null, "ticketUrl": null, "paymentExpiresAtUtc": null },
+  "gatewayChecked": true,
+  "cancelled": true,
+  "paymentConfirmed": false,
+  "notice": "PIX cancelado. Você já pode pagar com cartão."
+}
+```
+
+O objeto `charge` é o `CurrentSubscriptionChargeDto` completo (o mesmo do `GET`).
+
+| Campo | Significado |
+| --- | --- |
+| `charge` | Estado **persistido** da cobrança depois do cancelamento, idêntico ao do `GET`. Voltou a `status = 1` (`AwaitingGateway`) com `isPayable = true` e sem dados de PIX. |
+| `gatewayChecked` | `true` quando o Mercado Pago foi chamado e respondeu. Nunca `true` em conflito nem em falha de gateway. |
+| `cancelled` | `true` quando o PIX foi cancelado **nesta** requisição e a cobrança voltou para `AwaitingGateway`. |
+| `paymentConfirmed` | `true` quando o PIX já havia sido pago. A cobrança **nunca** é descartada: o pagamento confirmado é preservado e a tela deve parar o polling. |
+| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `error` com status HTTP de falha. Pode ser `null` (cobrança `Cancelled`). |
+
+Desfechos e códigos HTTP:
+
+| Caso | Status | Corpo |
+| --- | --- | --- |
+| PIX em aberto cancelado; cobrança volta a `AwaitingGateway` e fica pagável | 200 | `cancelled: true`, `notice` "PIX cancelado. Você já pode pagar com cartão." |
+| O PIX já havia sido pago (revelado pelo gateway) | 200 | `gatewayChecked: true`, `paymentConfirmed: true`, `status = 3` (`Paid`), `notice` "O PIX já havia sido pago…" |
+| Cobrança já `Paid` antes da chamada (repetição idempotente, gateway não consultado) | 200 | `gatewayChecked: false`, `cancelled: false`, `paymentConfirmed: true`, `status = 3` (`Paid`), `notice` "Pagamento confirmado. Sua assinatura está em dia." |
+| Cancelamento aceito mas o estado ainda não voltou a `AwaitingGateway` (webhook/job concorrente) | 200 | `cancelled: false`, `notice` "O Mercado Pago ainda está processando o cancelamento…" |
+| Cobrança `AwaitingGateway`, `Failed` ou `Cancelled` antes da chamada (nada em andamento) | 200 | `gatewayChecked: false`, estado preservado, `notice` explicando |
+| Cobrança `Pending` sem `GatewayPaymentId` | 409 | `{ "error": "Não há um PIX em andamento para cancelar." }` |
+| Cobrança `Pending` de **cartão em análise** (não é PIX) | 409 | `{ "error": "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago." }` |
+| `Pending` com id numérico da API legada de payments | 409 | `{ "error": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
+| O gateway recusou o cancelamento: `409` com código diferente de `cannot_cancel_order`/`order_already_canceled` (ex.: `order_locked`) ou conflito sem código (o adapter sintetiza `order_conflict`) | 409 | `{ "error": "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes." }` |
+| Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
+| Falha transitória de transporte/comunicação com o gateway, `401/403` (credencial recusada) ou plataforma sem token | 502 | `{ "error": "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes." }` |
+
+> O `409 cannot_cancel_order` e o `order_already_canceled` **não** são erro: o adapter relê a
+> order, aplica o estado devolvido e responde `200` (pago → `paymentConfirmed`; cancelado →
+> `cancelled`). Em conflito ou falha de transporte o PIX continua vivo e a tela **não** deve liberar
+> o cartão.
 
 ### GET `/api/subscriptions/my/charges`
 Histórico de cobranças, deduplicado por `gatewayChargeId` (a cobrança paga aparece uma única vez).

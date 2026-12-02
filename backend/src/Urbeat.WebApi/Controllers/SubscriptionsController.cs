@@ -278,4 +278,50 @@ public sealed class SubscriptionsController : ControllerBase
 
         return Ok(result.Response);
     }
+
+    /// <summary>
+    /// Cancela o PIX em aberto no Mercado Pago para liberar o pagamento com cartão sem esperar a
+    /// expiração. Sem corpo — o id da cobrança é a única entrada. Repetir o POST é seguro: um PIX
+    /// já cancelado devolve o estado persistido sem consultar o gateway. Uma cobrança de outra loja
+    /// responde 404 para não revelar ids de terceiros.
+    /// </summary>
+    [HttpPost("charges/{chargeId:guid}/pix/cancel")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<CancelSubscriptionChargePixResponseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<IActionResult> CancelChargePix(Guid chargeId, CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _sellerSubscriptionPaymentService.CancelPixAsync(
+            sellerUserId.Value,
+            chargeId,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        if (result.NotFound)
+        {
+            return NotFound();
+        }
+
+        if (result.Conflict)
+        {
+            return Conflict(new { error = result.ConflictReason });
+        }
+
+        if (result.GatewayUnavailable)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = result.GatewayError });
+        }
+
+        return Ok(result.Response);
+    }
 }

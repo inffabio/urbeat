@@ -613,6 +613,347 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
     }
 
     /// <summary>
+    /// "Cancelar PIX e pagar com cartão": o lojista não deve esperar a expiração de um PIX que não
+    /// vai pagar. O cancelamento passa o estado posterior ao reconciler e só libera o cartão quando
+    /// a cobrança volta a aceitar pagamento.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_ShouldCancelTheOpenPixAndReleaseTheCharge()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL01",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer",
+            paymentExpiresAtUtc: DateTime.UtcNow.AddMinutes(30));
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL01", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CancelledOrder("ORDTSTCANCEL01"));
+        ApplyGatewayCancellationToTheCharge();
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.NotFound.Should().BeFalse();
+        result.Conflict.Should().BeFalse();
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeTrue();
+        response.Cancelled.Should().BeTrue();
+        response.PaymentConfirmed.Should().BeFalse();
+        response.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+        response.Charge.IsPayable.Should().BeTrue("liberar o cartão é o objetivo do cancelamento");
+        response.Charge.PaymentExpiresAtUtc.Should().BeNull("não sobrou PIX em aberto para expirar");
+        response.Notice.Should().Contain("cartão");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.LastPaymentAttemptAtUtc.Should().NotBeNull(
+            "a chave do PIX cancelado não pode ser reenviada na próxima tentativa com cartão");
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldRevealThePayment_WhenThePixWasAlreadyPaid()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL02",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer",
+            paymentExpiresAtUtc: DateTime.UtcNow.AddMinutes(30));
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL02", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTCANCEL02",
+                Status = "approved",
+                StatusDetail = "accredited",
+                Amount = 99.90m,
+                CurrencyId = "BRL",
+                PaymentMethodId = "pix",
+                PaymentTypeId = "bank_transfer",
+                DateApprovedUtc = DateTime.UtcNow
+            });
+        ApplyGatewayCancellationToTheCharge();
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        var response = result.Response!;
+        response.PaymentConfirmed.Should().BeTrue("dinheiro recebido nunca é descartado");
+        response.Cancelled.Should().BeFalse();
+        response.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        response.Notice.Should().Contain("pago");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.LastPaymentAttemptAtUtc.Should().BeNull("pago não reabre tentativa de pagamento");
+    }
+
+    [Theory]
+    [InlineData(SellerSubscriptionChargeStatus.Paid)]
+    [InlineData(SellerSubscriptionChargeStatus.Cancelled)]
+    [InlineData(SellerSubscriptionChargeStatus.AwaitingGateway)]
+    [InlineData(SellerSubscriptionChargeStatus.Failed)]
+    public async Task Cancel_ShouldAnswerFromTheDatabase_WhenThereIsNoPixInFlight(
+        SellerSubscriptionChargeStatus status)
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: status,
+            gatewayPaymentId: null,
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Conflict.Should().BeFalse("sem PIX em aberto a repetição é idempotente, não erro");
+        result.NotFound.Should().BeFalse();
+
+        var response = result.Response!;
+        response.GatewayChecked.Should().BeFalse();
+        response.Charge.Status.Should().Be(status);
+        response.Notice.Should().NotBeNullOrWhiteSpace();
+
+        _adapter.Verify(
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never,
+            "não há order para cancelar");
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnConflict_WhenThePendingPaymentHasNoGatewayId()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: null,
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Conflict.Should().BeTrue();
+        result.ConflictReason.Should().NotBeNullOrWhiteSpace();
+        result.Response.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnConflict_ForACardPaymentUnderReview()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDA1CARDREVIEW",
+            gatewayPaymentMethodId: "visa",
+            gatewayPaymentTypeId: "credit_card");
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Conflict.Should().BeTrue(
+            "cancelar um cartão em análise esconderia um pagamento que ainda pode ser aprovado");
+        _adapter.Verify(
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnConflict_ForAnIdFromTheLegacyPaymentsApi()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "1234567890",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Conflict.Should().BeTrue("id numérico só existe no endpoint legado, que é recusado");
+        _adapter.Verify(
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnConflict_WhenTheGatewayRefusesToCancel()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL03",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL03", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new MercadoPagoOrderConflictException("order_locked", "{}"));
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Conflict.Should().BeTrue(
+            "trocar para cartão com o PIX possivelmente vivo no gateway geraria duas cobranças");
+        result.GatewayUnavailable.Should().BeFalse("conflito é recusa, não indisponibilidade");
+        _reconciler.Verify(
+            x => x.ApplyAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<SubscriptionGatewayPayment>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnGatewayUnavailable_WhenTheGatewayFailsTransiently()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL04",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL04", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago order cancellation failed: ServiceUnavailable",
+                inner: null,
+                System.Net.HttpStatusCode.ServiceUnavailable));
+
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeTrue();
+        result.Response.Should().BeNull();
+        result.GatewayError.Should().NotBeNullOrWhiteSpace();
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.Status.Should().Be(SellerSubscriptionChargeStatus.Pending,
+            "falha de transporte não prova nada: a cobrança continua como estava");
+    }
+
+    /// <summary>
+    /// O <c>GET</c> seguinte ao cancelamento pode omitir a forma de pagamento. Sem o fallback da
+    /// cobrança, o reconciler não reconheceria o cancelamento como PIX e a cobrança ficaria presa
+    /// em <c>Pending</c> até a expiração — exatamente o que o botão existe para evitar.
+    /// </summary>
+    [Fact]
+    public async Task Cancel_ShouldFallBackToTheChargePaymentMethod_WhenTheGatewayOmitsIt()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL05",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL05", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTCANCEL05",
+                Status = "cancelled",
+                StatusDetail = "cancelled_by_user"
+            });
+        ApplyGatewayCancellationToTheCharge();
+
+        await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        _reconciler.Verify(
+            x => x.ApplyAsync(
+                chargeId,
+                It.Is<SubscriptionGatewayPayment>(payment =>
+                    payment.PaymentMethodId == "pix" && payment.PaymentTypeId == "bank_transfer"),
+                null,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldNotRotateTheKey_WhenTheChargeStaysPending()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL06",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        _adapter
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL06", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CancelledOrder("ORDTSTCANCEL06"));
+
+        // O reconciler devolve `false` e não mexe na cobrança: o gateway ainda está processando.
+        var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Response!.Cancelled.Should().BeFalse("nada foi liberado ainda");
+        result.Response.Notice.Should().Contain("processando");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
+        charge.LastPaymentAttemptAtUtc.Should().BeNull(
+            "enquanto o PIX existir, a chave que o criou não pode ser girada");
+    }
+
+    [Fact]
+    public async Task Cancel_ShouldReturnNotFound_ForAnotherSeller()
+    {
+        var (_, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTCANCEL07",
+            gatewayPaymentMethodId: "pix",
+            gatewayPaymentTypeId: "bank_transfer");
+
+        var result = await _sut.CancelPixAsync(Guid.CreateVersion7(), chargeId, ipAddress: null);
+
+        result.NotFound.Should().BeTrue("cobrança de outra loja não pode revelar nada");
+        _adapter.Verify(
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    private static MercadoPagoOrderDetails CancelledOrder(string orderId) => new()
+    {
+        OrderId = orderId,
+        Status = "cancelled",
+        StatusDetail = "cancelled_by_user",
+        Amount = 99.90m,
+        CurrencyId = "BRL"
+    };
+
+    /// <summary>
+    /// Espelha o reconciler real para o cancelamento: PIX cancelado volta a cobrança a
+    /// <c>AwaitingGateway</c> com os dados do PIX limpos; aprovado vira pago.
+    /// </summary>
+    private void ApplyGatewayCancellationToTheCharge()
+    {
+        _reconciler
+            .Setup(x => x.ApplyAsync(
+                It.IsAny<Guid>(),
+                It.IsAny<SubscriptionGatewayPayment>(),
+                It.IsAny<string?>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true)
+            .Callback<Guid, SubscriptionGatewayPayment, string?, CancellationToken>((id, payment, _, _) =>
+            {
+                var charge = _db.SellerSubscriptionCharges.Find(id);
+                if (charge is null)
+                {
+                    return;
+                }
+
+                if (payment.IsPaid)
+                {
+                    charge.Status = SellerSubscriptionChargeStatus.Paid;
+                    charge.PaidAtUtc = payment.PaidAtUtc ?? DateTime.UtcNow;
+                    return;
+                }
+
+                if (payment.IsFailed)
+                {
+                    charge.Status = SellerSubscriptionChargeStatus.AwaitingGateway;
+                    charge.GatewayPaymentId = null;
+                    charge.QrCode = null;
+                    charge.QrCodeBase64 = null;
+                    charge.TicketUrl = null;
+                    charge.PaymentExpiresAtUtc = null;
+                }
+            });
+    }
+
+    /// <summary>
     /// Simula o reconciler aplicando o verdadeiro estado à cobrança: aprovar -> pago, pendente ->
     /// pendente. Sem isso a releitura após a verificação devolveria o estado do seed.
     /// </summary>
@@ -686,7 +1027,10 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 
     private async Task<(Guid SellerId, Guid ChargeId)> SeedPayableChargeAsync(
         SellerSubscriptionChargeStatus status = SellerSubscriptionChargeStatus.AwaitingGateway,
-        string? gatewayPaymentId = null)
+        string? gatewayPaymentId = null,
+        string? gatewayPaymentMethodId = null,
+        string? gatewayPaymentTypeId = null,
+        DateTime? paymentExpiresAtUtc = null)
     {
         var sellerId = Guid.CreateVersion7();
         _db.Users.Add(new IdentityUser<Guid>
@@ -709,6 +1053,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             BillingPeriod = SubscriptionBillingPeriod.Monthly,
             Status = status,
             GatewayPaymentId = gatewayPaymentId,
+            GatewayPaymentMethodId = gatewayPaymentMethodId,
+            GatewayPaymentTypeId = gatewayPaymentTypeId,
+            PaymentExpiresAtUtc = paymentExpiresAtUtc,
             DueDateUtc = now.AddDays(3),
             BillingPeriodStartUtc = now,
             BillingPeriodEndUtc = now.AddMonths(1),

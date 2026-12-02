@@ -89,7 +89,7 @@ internal static class SubscriptionChargeMapping
         };
     }
 
-    private static bool IsPix(SellerSubscriptionCharge charge) =>
+    public static bool IsPix(SellerSubscriptionCharge charge) =>
         string.Equals(charge.GatewayPaymentMethodId, "pix", StringComparison.OrdinalIgnoreCase)
         || string.Equals(charge.GatewayPaymentTypeId, "bank_transfer", StringComparison.OrdinalIgnoreCase);
 }

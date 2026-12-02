@@ -67,7 +67,7 @@ function Get-ExpectedPathVariable([string]$param, [string]$path) {
 }
 
 $expectedFeatureCounts = @{
-    '01' = 22; '02' = 9; '03' = 10; '04' = 26; '05' = 11; '06' = 17; '07' = 19;
+    '01' = 22; '02' = 9; '03' = 10; '04' = 26; '05' = 12; '06' = 17; '07' = 19;
     '08' = 25; '09' = 6; '10' = 3; '11' = 17; '12' = 47; '13' = 4; '14' = 2
 }
 
@@ -96,6 +96,7 @@ $destructiveNames = @(
     'DELETE /api/stores/{storeId}/cuisine-types/{cuisineTypeId}',
     'POST /api/subscriptions/contract',
     'POST /api/subscriptions/charges/{chargeId}/payments',
+    'POST /api/subscriptions/charges/{chargeId}/pix/cancel',
     'POST /api/stores/{storeId}/publish',
     'POST /api/printer-config/wifi-print',
     'DELETE /api/stores/{storeId}/additionals/{additionalId}',
@@ -336,7 +337,7 @@ $actionNames = @($actions | ForEach-Object { $_.Name })
 $duplicateActions = @($actions | Group-Object Name | Where-Object Count -gt 1)
 
 if ($controllersCount -ne 42) { Fail "controllers esperados=42 encontrados=$controllersCount" }
-if ($actions.Count -ne 218) { Fail "actions esperadas=218 encontradas=$($actions.Count)" }
+if ($actions.Count -ne 219) { Fail "actions esperadas=219 encontradas=$($actions.Count)" }
 if ($duplicateActions.Count -gt 0) {
     foreach ($g in $duplicateActions) { Fail "duplicate controller action: $($g.Name)" }
 }
@@ -364,7 +365,7 @@ if (-not (Test-Path -LiteralPath $FeatureMapPath)) {
     if ($subfolderTotal -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderTotal" }
 
     $endpoints = @($map.endpoints.PSObject.Properties)
-    if ($endpoints.Count -ne 218) { Fail "endpoints no mapa esperados=218 encontrados=$($endpoints.Count)" }
+    if ($endpoints.Count -ne 219) { Fail "endpoints no mapa esperados=219 encontrados=$($endpoints.Count)" }
 
     $mapNames = @($endpoints | ForEach-Object { $_.Name })
     foreach ($name in $actionNames) { if (-not ($mapNames -contains $name)) { Fail "missing endpoint: $name" } }
@@ -688,7 +689,7 @@ if ($PSBoundParameters.ContainsKey('Feature') -and -not [string]::IsNullOrWhiteS
 }
 
 if ($script:failures.Count -eq 0) {
-    Write-Host ("OK controllers={0} actions={1} features=14 subfolders=47 endpoints=218" -f $controllersCount, $actions.Count)
+    Write-Host ("OK controllers={0} actions={1} features=14 subfolders=47 endpoints=219" -f $controllersCount, $actions.Count)
     Write-Host ("OK auth anonymous={0} SellerOnly={1} CustomerOnly={2} AdminOnly={3} StoreAccess={4} Role:Seller={5} PrintAgentOnly={6} authenticated={7}" -f `
         [int]$authCounts['anonymous'], [int]$authCounts['SellerOnly'], [int]$authCounts['CustomerOnly'], [int]$authCounts['AdminOnly'], `
         [int]$authCounts['StoreAccess'], [int]$authCounts['Role:Seller'], [int]$authCounts['PrintAgentOnly'], [int]$authCounts['authenticated'])

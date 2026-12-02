@@ -3640,6 +3640,46 @@
               "response": []
             },
             {
+              "id": "8e1e6840-bbe9-4f22-9112-1b627d5a6149",
+              "name": "POST /api/subscriptions/charges/{chargeId}/pix/cancel",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/charges/{{chargeId}}/pix/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "charges",
+                    "{{chargeId}}",
+                    "pix",
+                    "cancel"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CancelChargePix\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: chama o Mercado Pago para cancelar o PIX em andamento da cobrança (Orders API POST /v1/orders/{id}/cancel seguido de GET /v1/orders/{id}) e, quando o gateway cancela, devolve a cobrança a AwaitingGateway para liberar o pagamento com cartão. Sem corpo — chargeId é a única entrada. Usa o mesmo lock de POST /api/subscriptions/charges/{chargeId}/payments, então repetir a chamada é seguro: fora de Pending a resposta sai do banco sem consultar o gateway.\nCaptura: nenhuma\nResposta: CancelSubscriptionChargePixResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, cancelled, paymentConfirmed e notice). gatewayChecked=true só quando o Mercado Pago foi chamado e respondeu; cancelled=true quando o PIX foi cancelado nesta requisição e a cobrança voltou a AwaitingGateway; paymentConfirmed=true quando o PIX já havia sido pago (a cobrança nunca é descartada). notice é mensagem pt-BR para role=status, nunca erro de formulário, e pode ser null. O 200 também cobre PIX já pago e cancelamento aceito com o estado ainda não refletido (cancelled=false). Cobrança inexistente ou de outra loja responde 404; cobrança Pending sem gatewayPaymentId, cartão em análise, id numérico da API legada ou recusa do gateway responde 409 com { error }; falha de transporte ou credencial recusada pelo gateway responde 502 com { error }.\nManual: sim"
+              },
+              "response": []
+            },
+            {
               "id": "7cd85f73-d1bb-4191-85d2-5f0cccdd4359",
               "name": "GET /api/public/plans",
               "request": {
@@ -10653,6 +10693,7 @@
           "    'DELETE /api/stores/{storeId}/cuisine-types/{cuisineTypeId}',",
           "    'POST /api/subscriptions/contract',",
           "    'POST /api/subscriptions/charges/{chargeId}/payments',",
+          "    'POST /api/subscriptions/charges/{chargeId}/pix/cancel',",
           "    'POST /api/stores/{storeId}/publish',",
           "    'POST /api/printer-config/wifi-print',",
           "    'DELETE /api/stores/{storeId}/additionals/{additionalId}',",

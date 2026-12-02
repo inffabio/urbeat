@@ -341,6 +341,157 @@ public sealed class SellerSubscriptionPaymentFlowTests : IClassFixture<TestWebAp
         payment.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
 
+    /// <summary>
+    /// "Cancelar PIX e pagar com cartão": o lojista não precisa esperar a expiração do PIX para
+    /// trocar de forma de pagamento. O cancelamento devolve a cobrança a <c>AwaitingGateway</c>
+    /// (pagável) e o cartão seguinte paga o mesmo ciclo.
+    /// </summary>
+    [Fact]
+    public async Task CancelPix_ShouldReleaseTheCharge_AndLetTheCardPayTheSameCycle()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        var pixResponse = await seller.Client.PostAsJsonAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/payments",
+            new CreateSubscriptionChargePaymentRequestDto
+            {
+                PaymentMethod = SubscriptionPaymentMethod.Pix,
+                PayerCpf = "12345678909"
+            });
+        pixResponse.StatusCode.Should().Be(HttpStatusCode.OK, await pixResponse.Content.ReadAsStringAsync());
+        var pix = await pixResponse.Content.ReadFromJsonAsync<CreateSubscriptionChargePaymentResponseDto>();
+        pix!.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
+        pix.Charge.IsPayable.Should().BeFalse("com PIX em aberto não se cria outro pagamento");
+
+        var cancelResponse = await seller.Client.PostAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/pix/cancel",
+            content: null);
+        cancelResponse.StatusCode.Should().Be(HttpStatusCode.OK, await cancelResponse.Content.ReadAsStringAsync());
+        var cancelled = await cancelResponse.Content.ReadFromJsonAsync<CancelSubscriptionChargePixResponseDto>();
+
+        cancelled.Should().NotBeNull();
+        cancelled!.GatewayChecked.Should().BeTrue();
+        cancelled.Cancelled.Should().BeTrue();
+        cancelled.PaymentConfirmed.Should().BeFalse();
+        cancelled.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+        cancelled.Charge.IsPayable.Should().BeTrue("o objetivo é liberar o cartão na hora");
+        cancelled.Charge.GatewayPaymentId.Should().BeNull("o PIX cancelado não está mais em aberto");
+        cancelled.Charge.QrCode.Should().BeNull();
+        cancelled.Charge.QrCodeBase64.Should().BeNull();
+        cancelled.Charge.PaymentExpiresAtUtc.Should().BeNull();
+        cancelled.Notice.Should().NotBeNullOrWhiteSpace();
+
+        var polling = await seller.Client.GetFromJsonAsync<CurrentSubscriptionChargeDto>(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}");
+        polling!.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+        polling.IsPayable.Should().BeTrue();
+
+        var cardResponse = await seller.Client.PostAsJsonAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/payments",
+            new CreateSubscriptionChargePaymentRequestDto
+            {
+                PaymentMethod = SubscriptionPaymentMethod.CreditCard,
+                CardToken = "brick-simulated-card-token",
+                PaymentMethodId = "visa",
+                PaymentTypeId = "credit_card",
+                Installments = 1
+            });
+        cardResponse.StatusCode.Should().Be(HttpStatusCode.OK, await cardResponse.Content.ReadAsStringAsync());
+        var card = await cardResponse.Content.ReadFromJsonAsync<CreateSubscriptionChargePaymentResponseDto>();
+        card!.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        card.PaymentId.Should().NotBe(pix.PaymentId, "o cartão cria um pagamento novo, não reaproveita o PIX");
+    }
+
+    [Fact]
+    public async Task CancelPix_ShouldBeIdempotent_WhenThereIsNoPixInFlight()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            var response = await seller.Client.PostAsync(
+                $"/api/subscriptions/charges/{seller.Charge.ChargeId}/pix/cancel",
+                content: null);
+            response.StatusCode.Should().Be(
+                HttpStatusCode.OK,
+                "repetir o cancelamento é seguro e não pode virar erro na tela (tentativa {0})",
+                attempt);
+
+            var result = await response.Content.ReadFromJsonAsync<CancelSubscriptionChargePixResponseDto>();
+            result!.GatewayChecked.Should().BeFalse("sem PIX em aberto o gateway nem é consultado");
+            result.Cancelled.Should().BeFalse();
+            result.PaymentConfirmed.Should().BeFalse();
+            result.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.AwaitingGateway);
+            result.Charge.IsPayable.Should().BeTrue();
+        }
+    }
+
+    [Fact]
+    public async Task CancelPix_ShouldKeepThePayment_WhenTheChargeIsAlreadyPaid()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var charge = await db.SellerSubscriptionCharges.SingleAsync(x => x.Id == seller.Charge.ChargeId);
+            charge.Status = SellerSubscriptionChargeStatus.Paid;
+            charge.PaidAtUtc = DateTime.UtcNow;
+            charge.MarkAsUpdated();
+            await db.SaveChangesAsync();
+        }
+
+        var response = await seller.Client.PostAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/pix/cancel",
+            content: null);
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        var result = await response.Content.ReadFromJsonAsync<CancelSubscriptionChargePixResponseDto>();
+
+        result!.PaymentConfirmed.Should().BeTrue("pagamento confirmado nunca é desfeito");
+        result.Cancelled.Should().BeFalse();
+        result.Charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+    }
+
+    [Fact]
+    public async Task CancelPix_ShouldConflict_ForACardPaymentUnderReview()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var charge = await db.SellerSubscriptionCharges.SingleAsync(x => x.Id == seller.Charge.ChargeId);
+            charge.Status = SellerSubscriptionChargeStatus.Pending;
+            charge.PaymentExpiresAtUtc = null;
+            charge.GatewayPaymentId = $"mp-review-{Guid.NewGuid():N}";
+            charge.GatewayPaymentMethodId = "visa";
+            charge.GatewayPaymentTypeId = "credit_card";
+            charge.MarkAsUpdated();
+            await db.SaveChangesAsync();
+        }
+
+        var response = await seller.Client.PostAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/pix/cancel",
+            content: null);
+
+        response.StatusCode.Should().Be(
+            HttpStatusCode.Conflict,
+            "cancelar um cartão em análise esconderia um pagamento que ainda pode ser aprovado");
+    }
+
+    [Fact]
+    public async Task CancelPix_ShouldHideChargeOfAnotherSeller()
+    {
+        var owner = await CreateSellerWithPayableChargeAsync();
+        var intruder = await CreateSellerWithPayableChargeAsync();
+
+        var response = await intruder.Client.PostAsync(
+            $"/api/subscriptions/charges/{owner.Charge.ChargeId}/pix/cancel",
+            content: null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
     private sealed record SellerFixture(
         HttpClient Client,
         string Email,

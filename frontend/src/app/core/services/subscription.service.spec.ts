@@ -249,4 +249,32 @@ describe('SubscriptionService', () => {
       notice: 'Pagamento confirmado. Sua assinatura está em dia.',
     });
   });
+
+  it('asks the server to cancel the open PIX so the charge can be paid again', () => {
+    service.cancelChargePix('charge-1').subscribe((res) => {
+      expect(res.cancelled).toBeTrue();
+      expect(res.charge.isPayable).toBeTrue();
+    });
+
+    const req = httpMock.expectOne('/api/subscriptions/charges/charge-1/pix/cancel');
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({});
+    req.flush({
+      charge: {
+        chargeId: 'charge-1',
+        planName: 'Plano Pro',
+        amount: 49.9,
+        billingPeriod: 1,
+        status: 1,
+        statusLabel: 'Aguardando pagamento',
+        dueDateUtc: '2026-08-01T00:00:00Z',
+        dueDateLabel: '01/08/2026',
+        isPayable: true,
+      },
+      gatewayChecked: true,
+      cancelled: true,
+      paymentConfirmed: false,
+      notice: 'PIX cancelado. Escolha o cartão de crédito para concluir o pagamento.',
+    });
+  });
 });

@@ -42,4 +42,16 @@ public interface ISellerSubscriptionPaymentService
         Guid chargeId,
         string? ipAddress,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cancela no Mercado Pago o PIX ainda em aberto para liberar o pagamento com cartão sem
+    /// esperar a expiração. Só age sobre cobrança <c>Pending</c> criada pela Orders API; nos demais
+    /// estados é idempotente ou responde conflito. Cobrança já paga continua paga — dinheiro
+    /// recebido nunca é descartado.
+    /// </summary>
+    Task<CancelSubscriptionChargePixResultDto> CancelPixAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default);
 }

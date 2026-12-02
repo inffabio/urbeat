@@ -127,6 +127,17 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    * Não é erro de formulário: aparece como `role="status"`, não como `field-error`.
    */
   readonly checkNotice = signal<string | null>(null);
+  /** Confirmação inline antes de cancelar o PIX em aberto. */
+  readonly cancelPixConfirmVisible = signal(false);
+  /** Cancelamento em andamento no gateway. */
+  readonly cancelPixSubmitting = signal(false);
+  /** Falha real do cancelamento (409 do gateway, 502, sessão expirada). */
+  readonly cancelPixError = signal<string | null>(null);
+  /**
+   * Desfecho informativo do cancelamento (PIX liberado, já pago, ainda processando). Como a
+   * verificação, é `role="status"` e nunca um erro de formulário.
+   */
+  readonly cancelPixNotice = signal<string | null>(null);
 
   private pollSubscription: Subscription | null = null;
   private cardController: MercadoPagoBrickController | null = null;
@@ -363,6 +374,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.pixError.set(null);
     this.cardError.set(null);
     this.brickError.set(null);
+    this.resetCancelPixState();
     this.load();
     this.loadPlans();
   }
@@ -446,6 +458,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.brickError.set(null);
     this.copyFeedback.set(null);
     this.checkNotice.set(null);
+    this.resetCancelPixState();
     if (tab === 'card') {
       this.scheduleBrickMount();
     } else {
@@ -508,6 +521,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.pixSubmitting.set(true);
     this.pixError.set(null);
     this.paymentSuccess.set(null);
+    this.resetCancelPixState();
 
     this.subscriptions
       .createChargePayment(charge.chargeId, {
@@ -591,6 +605,70 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
         this.paymentSuccess.set(null);
         this.checkNotice.set(null);
         this.checkError.set(this.verifyErrorMessage(error));
+      },
+    });
+  }
+
+  /**
+   * "Cancelar PIX e pagar com cartão": cancela no Mercado Pago o PIX em aberto para liberar a
+   * aba de cartão sem esperar a expiração. O pedido passa por uma confirmação inline porque o
+   * QR deixa de valer e o lojista precisa saber disso antes.
+   */
+  requestCancelPix(): void {
+    if (this.cancelPixSubmitting()) return;
+    this.cancelPixError.set(null);
+    this.cancelPixNotice.set(null);
+    // O desfecho do cancelamento substitui qualquer aviso anterior de "verificar agora":
+    // sem isso os dois sinais convivem, porque o cancelamento preserva o mesmo chargeId.
+    this.checkNotice.set(null);
+    this.checkError.set(null);
+    this.cancelPixConfirmVisible.set(true);
+  }
+
+  dismissCancelPix(): void {
+    if (this.cancelPixSubmitting()) return;
+    this.cancelPixConfirmVisible.set(false);
+  }
+
+  confirmCancelPix(): void {
+    const charge = this.charge();
+    if (!charge || this.cancelPixSubmitting()) return;
+
+    this.cancelPixSubmitting.set(true);
+    this.cancelPixError.set(null);
+    this.cancelPixNotice.set(null);
+
+    this.subscriptions.cancelChargePix(charge.chargeId).subscribe({
+      next: (result) => {
+        this.cancelPixSubmitting.set(false);
+        this.cancelPixConfirmVisible.set(false);
+        // Mesma transição do polling: estado persistido, polling só enquanto pendente e
+        // não pagável, Brick apenas enquanto há como pagar.
+        this.syncPaymentState(result.charge);
+
+        if (result.paymentConfirmed) {
+          this.paymentSuccess.set(
+            result.notice?.trim() || 'Pagamento confirmado. Sua assinatura está em dia.',
+          );
+          this.load();
+          return;
+        }
+
+        this.cancelPixNotice.set(
+          result.notice?.trim() ||
+            'Não foi possível cancelar o PIX agora. Tente novamente em instantes.',
+        );
+
+        if (result.charge.isPayable) {
+          // O servidor já liberou a cobrança: o lojista cai direto na aba de cartão.
+          this.destroyBrick();
+          this.paymentTab.set('card');
+          this.scheduleBrickMount();
+        }
+      },
+      error: (error: unknown) => {
+        this.cancelPixSubmitting.set(false);
+        this.cancelPixError.set(this.cancelPixErrorMessage(error));
       },
     });
   }
@@ -947,8 +1025,9 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   private applyPaymentResult(response: CreateSubscriptionChargePaymentResponse): void {
     this.liveCharge.set(response.charge);
-    // Um pagamento novo invalida o desfecho da verificação anterior.
+    // Um pagamento novo invalida o desfecho da verificação anterior e o do cancelamento.
     this.checkNotice.set(null);
+    this.resetCancelPixState();
 
     if (response.charge.status === SellerSubscriptionChargeStatus.Paid) {
       this.paymentSuccess.set(
@@ -980,6 +1059,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       this.cardError.set(null);
       this.brickError.set(null);
       this.copyFeedback.set(null);
+      this.resetCancelPixState();
       this.destroyBrick();
     }
 
@@ -1009,6 +1089,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
           if (charge.status === SellerSubscriptionChargeStatus.Paid) {
             this.stopPolling();
             this.paymentSuccess.set('Pagamento confirmado. Sua assinatura está em dia.');
+            this.resetCancelPixState();
             this.load();
             return;
           }
@@ -1043,6 +1124,13 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     if (this.brickTimer === null) return;
     clearTimeout(this.brickTimer);
     this.brickTimer = null;
+  }
+
+  /** Zera a jornada de cancelamento do PIX: um novo pagamento/troca de aba a invalida. */
+  private resetCancelPixState(): void {
+    this.cancelPixConfirmVisible.set(false);
+    this.cancelPixNotice.set(null);
+    this.cancelPixError.set(null);
   }
 
   /**
@@ -1107,6 +1195,35 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       }
     }
     return 'Não foi possível verificar o pagamento agora. Tente novamente em instantes.';
+  }
+
+  /**
+   * O cancelamento só falha quando o servidor recusou: "já pago" e "ainda processando" chegam
+   * como 200 com aviso. `409` traz o motivo final do servidor no corpo — sem ele o lojista não
+   * sabe que o PIX continua vivo.
+   */
+  private cancelPixErrorMessage(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      const body: unknown = error.error;
+      if (body && typeof body === 'object' && 'error' in body) {
+        const message = (body as { error?: unknown }).error;
+        if (typeof message === 'string' && message.trim()) return message.trim();
+      }
+      switch (error.status) {
+        case 401:
+        case 403:
+          return 'Sua sessão expirou. Entre novamente para cancelar o PIX.';
+        case 404:
+          return 'Esta cobrança não está mais disponível. Atualize a página.';
+        case 409:
+          return 'Não foi possível cancelar o PIX agora. Tente novamente em instantes.';
+        case 502:
+          return 'O Mercado Pago não respondeu. Tente novamente em instantes.';
+        default:
+          return 'Não foi possível cancelar o PIX agora. Tente novamente em instantes.';
+      }
+    }
+    return 'Não foi possível cancelar o PIX agora. Tente novamente em instantes.';
   }
 
   private contractErrorMessage(error: unknown): string {

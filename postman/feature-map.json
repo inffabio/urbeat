@@ -414,6 +414,10 @@
       "feature": "05",
       "subfolder": "Assinatura"
     },
+    "POST /api/subscriptions/charges/{chargeId}/pix/cancel": {
+      "feature": "05",
+      "subfolder": "Assinatura"
+    },
     "GET /api/printer-config/presets": {
       "feature": "06",
       "subfolder": "Configuração de impressão"

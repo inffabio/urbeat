@@ -64,6 +64,7 @@ describe('SellerSubscriptionPageComponent', () => {
     createChargePayment: jest.Mock;
     getCharge: jest.Mock;
     verifyCharge: jest.Mock;
+    cancelChargePix: jest.Mock;
   };
   let brickServiceMock: { createPaymentBrick: jest.Mock; load: jest.Mock };
   let unmountMock: jest.Mock;
@@ -93,6 +94,13 @@ describe('SellerSubscriptionPageComponent', () => {
         gatewayChecked: true,
         paymentConfirmed: false,
         unverifiable: false,
+        notice: null,
+      })),
+      cancelChargePix: jest.fn().mockReturnValue(of({
+        charge: charge(),
+        gatewayChecked: true,
+        cancelled: true,
+        paymentConfirmed: false,
         notice: null,
       })),
     };
@@ -825,6 +833,212 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(text).toContain('Já paguei');
     expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
     expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+  });
+
+  describe('Cancelar PIX e pagar com cartão', () => {
+    function pendingPixCharge(): CurrentSubscriptionCharge {
+      return charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+        gatewayPaymentId: 'mp-1',
+        qrCode: '0002012658',
+        qrCodeBase64: 'iVBORw0KGgo=',
+      });
+    }
+
+    function subscriptionWithPendingPix(): ReturnType<typeof Object> {
+      return {
+        hasSubscription: true,
+        storeId: 'store-1',
+        planId: 'plan-base',
+        planName: 'Começar',
+        planAmount: 19.9,
+        billingPeriod: SubscriptionBillingPeriod.Monthly,
+        billingStatus: SellerSubscriptionBillingStatus.Active,
+        hasGatewaySubscription: false,
+        currentCharge: pendingPixCharge(),
+        storeBlocked: false,
+        regularizationMessage: '',
+      };
+    }
+
+    it('asks for an inline confirmation before cancelling anything', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(subscriptionServiceMock.cancelChargePix).not.toHaveBeenCalled();
+      expect(fixture.nativeElement.textContent).toContain('Cancelar o PIX em aberto?');
+      expect(fixture.nativeElement.textContent).toContain('Manter PIX');
+    });
+
+    it('dismisses the confirmation and keeps the QR code alive', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (buttonByText(fixture, 'Manter PIX') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(subscriptionServiceMock.cancelChargePix).not.toHaveBeenCalled();
+      expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
+      expect(fixture.nativeElement.textContent).not.toContain('Cancelar o PIX em aberto?');
+    });
+
+    it('clears any stale "verificar agora" outcome when the cancel confirmation opens', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+
+      const fixture = create();
+      const component = fixture.componentInstance;
+      // O "verificar agora" só aparece no painel em análise e o cancelamento só no painel do
+      // QR, mas o desfecho é do mesmo `chargeId`: abrir a confirmação não pode deixar o aviso
+      // anterior vivo para reaparecer quando o painel voltar.
+      component.checkNotice.set('Ainda não identificamos o pagamento.');
+      component.checkError.set('Falha ao verificar.');
+
+      component.requestCancelPix();
+
+      expect(component.checkNotice()).toBeNull();
+      expect(component.checkError()).toBeNull();
+      expect(component.cancelPixConfirmVisible()).toBe(true);
+    });
+
+    it('cancels the PIX and drops the seller straight on the card tab', async () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(of({
+        charge: charge(),
+        gatewayChecked: true,
+        cancelled: true,
+        paymentConfirmed: false,
+        notice: 'PIX cancelado. Escolha o cartão de crédito para concluir o pagamento.',
+      }));
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      await flush(fixture);
+
+      expect(subscriptionServiceMock.cancelChargePix).toHaveBeenCalledWith('charge:1');
+      expect(fixture.nativeElement.textContent).toContain('PIX cancelado');
+      expect(fixture.nativeElement.querySelector('#payment-tab-card')?.getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('announces a payment that was already confirmed instead of discarding it', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(of({
+        charge: charge({
+          status: SellerSubscriptionChargeStatus.Paid,
+          statusLabel: 'Pago',
+          isPayable: false,
+          paidAtUtc: '2026-12-01T12:00:00Z',
+        }),
+        gatewayChecked: true,
+        cancelled: false,
+        paymentConfirmed: true,
+        notice: 'Pagamento confirmado. Sua assinatura está em dia.',
+      }));
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      subscriptionServiceMock.getMySubscription.mockClear();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('Pagamento confirmado.');
+      expect(subscriptionServiceMock.getMySubscription).toHaveBeenCalled();
+    });
+
+    it('shows the server notice and stays on the PIX when the cancel does not go through', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(of({
+        charge: pendingPixCharge(),
+        gatewayChecked: true,
+        cancelled: false,
+        paymentConfirmed: false,
+        notice: 'O Mercado Pago ainda está processando o cancelamento.',
+      }));
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('ainda está processando o cancelamento');
+      expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+    });
+
+    it('surfaces the gateway refusal as a real error', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(
+        throwError(() => new HttpErrorResponse({
+          status: 409,
+          error: { error: 'O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes.' },
+        })),
+      );
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const alert = fixture.nativeElement.querySelector('.field-error[role="alert"]') as HTMLElement | null;
+      expect(alert?.textContent).toContain('não permitiu cancelar este PIX');
+      expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
+    });
+
+    it('marks the confirmation busy and blocks a second cancel request', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      const cancel$ = new Subject<{
+        charge: CurrentSubscriptionCharge;
+        gatewayChecked: boolean;
+        cancelled: boolean;
+        paymentConfirmed: boolean;
+        notice: string | null;
+      }>();
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(cancel$);
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      const confirmButton = Array.from(buttons).find(
+        (button) => button.textContent?.includes('pagar com cartão'),
+      ) as HTMLButtonElement;
+      confirmButton.click();
+      fixture.detectChanges();
+
+      expect(confirmButton.disabled).toBe(true);
+      expect(confirmButton.getAttribute('aria-busy')).toBe('true');
+      expect(confirmButton.textContent).toContain('Cancelando');
+
+      confirmButton.click();
+      expect(subscriptionServiceMock.cancelChargePix).toHaveBeenCalledTimes(1);
+
+      cancel$.next({
+        charge: charge(),
+        gatewayChecked: true,
+        cancelled: true,
+        paymentConfirmed: false,
+        notice: 'PIX cancelado.',
+      });
+      cancel$.complete();
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('PIX cancelado.');
+    });
   });
 
   it('marks a paid charge as settled without offering a new payment', () => {

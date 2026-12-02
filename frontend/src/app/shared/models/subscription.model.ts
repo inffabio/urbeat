@@ -249,6 +249,20 @@ export interface VerifySubscriptionChargeResponse {
   notice?: string | null;
 }
 
+/**
+ * Resposta de `POST /api/subscriptions/charges/{chargeId}/pix/cancel` ("Cancelar PIX e pagar
+ * com cartão"). `cancelled` indica que o PIX foi cancelado nesta requisição e a cobrança voltou
+ * a aceitar pagamento; `paymentConfirmed` indica que ele já havia sido pago — a cobrança paga
+ * nunca é descartada. O desfecho informativo vem em `notice` como no `verify`.
+ */
+export interface CancelSubscriptionChargePixResponse {
+  charge: CurrentSubscriptionCharge;
+  gatewayChecked: boolean;
+  cancelled: boolean;
+  paymentConfirmed: boolean;
+  notice?: string | null;
+}
+
 export interface AdminPlan {
   id: string;
   name: string;

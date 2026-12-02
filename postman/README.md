@@ -1,6 +1,6 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 218 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 219 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
 features funcionais e 47 subpastas de fluxo.
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 47 subpastas e 218 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 47 subpastas e 219 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,15 +45,15 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 218 |
+| Ações REST + webhooks | 219 |
 | Anônimas (`No Auth`) | 50 |
-| `sellerToken` (`SellerOnly` + `StoreAccess`) | 100 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 101 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
 | `printAgentToken` (`PrintAgentOnly`) | 3 |
 | `adminToken` | 45 |
 | `read` | 90 |
 | `write` | 43 |
-| `destructive` | 82 |
+| `destructive` | 83 |
 | `webhook` | 3 |
 
 ## 4. Ambiente (somente OCI)
@@ -86,7 +86,7 @@ host da API que for usar — `https://api.urbeat.com.br` na OCI, ou o host local
 seção anterior. O valor fica criptografado no Vault local e nunca é versionado.
 
 Sem a variável no Vault, o Postman envia a URL literal e a requisição falha; as
-outras 216 requisições continuam funcionando somente com `baseUrl`.
+outras 218 requisições continuam funcionando somente com `baseUrl`.
 
 A URL OCI da API é `https://api.urbeat.com.br`, host publicado pelo nginx da
 infraestrutura (`scripts/criarDeployOracleCloud/05-configure-nginx.ps1` cria o vhost
@@ -229,8 +229,9 @@ Notas de captura:
   `currentCharge.chargeId` quando ainda está vazio (ou preencha à mão com um id do
   histórico) e alimenta `GET /api/subscriptions/payment-brick`,
   `POST /api/subscriptions/charges/{chargeId}/payments`,
-  `GET /api/subscriptions/charges/{chargeId}` e
-  `POST /api/subscriptions/charges/{chargeId}/verify`.
+  `GET /api/subscriptions/charges/{chargeId}`,
+  `POST /api/subscriptions/charges/{chargeId}/verify` e
+  `POST /api/subscriptions/charges/{chargeId}/pix/cancel`.
 - `mercadoPagoWebhookSignature` guarda o valor completo do header `x-signature`
   (`ts=<epoch em segundos ou milissegundos>,v1=<HMAC hex>`) e `mercadoPagoRequestId` o `x-request-id`;
   a coleção não calcula o HMAC, então preencha os dois na sessão.
@@ -381,12 +382,20 @@ pedido, que fica em `09`):
    devolvido antes de responder; sem corpo, só a própria cobrança pode mudar.
    `gatewayChecked=false` com `notice` significa que o gateway não foi lido —
    não que o pagamento não exista.
-7. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
+7. `POST /api/subscriptions/charges/{{chargeId}}/pix/cancel` ("cancelar PIX e
+   pagar com cartão") cancela no Mercado Pago o PIX em aberto da cobrança pela
+   Orders API e devolve a cobrança a `AwaitingGateway`, liberando a aba de cartão
+   sem esperar a expiração do QR Code. É `destructive` (chama o gateway) e usa o
+   mesmo lock de `POST …/payments`; repetir a chamada é seguro. `409` cobre cartão
+   em análise, id numérico da API legada e recusa do gateway; `502` cobre falha de
+   transporte ou credencial recusada. A cobrança nunca é descartada: se o PIX já
+   estava pago, a resposta traz `paymentConfirmed=true`.
+8. A confirmação chega por `POST /api/webhooks/mercadopago` (feature `13`), que
    procura a cobrança por `GatewayPaymentId` (o id da order) e, sem vínculo, pelo
    `external_reference`; com o id da order em `data.id` ele lê
    `GET /v1/orders/{id}`, e só ids numéricos seguem para a API legada de payments.
 
-Passos 1 e 4 são `destructive` e cobram de verdade fora de
+Passos 1, 4 e 7 são `destructive` e cobram de verdade fora de
 `MercadoPago:AllowSimulation=true`; nunca execute na OCI.
 
 `PUT /api/admin/plans/{planId}` (feature `12`, também `destructive`) não é só
@@ -541,7 +550,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (218 ações, 14 features, 47 subpastas)
+# Cobertura: controllers -> mapa -> coleção (219 ações, 14 features, 47 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -559,7 +568,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 218 requisições em `read-only`, `write`, `destructive`,
+as 219 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -633,7 +642,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 218 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 219 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.

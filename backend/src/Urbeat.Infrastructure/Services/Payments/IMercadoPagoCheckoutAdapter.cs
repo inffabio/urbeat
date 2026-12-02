@@ -28,4 +28,14 @@ public interface IMercadoPagoCheckoutAdapter
     Task<MercadoPagoOrderDetails> GetOrderDetailsAsync(
         string orderId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Cancela uma order em <c>POST /v1/orders/{id}/cancel</c> e devolve o estado autoritativo do
+    /// <c>GET</c> seguinte. O Mercado Pago só cancela while a order está em <c>action_required</c>;
+    /// recusas terminais (<c>cannot_cancel_order</c>, <c>order_already_canceled</c>) também caem no
+    /// <c>GET</c>, que revela se o PIX já tinha sido pago.
+    /// </summary>
+    Task<MercadoPagoOrderDetails> CancelOrderAsync(
+        string orderId,
+        CancellationToken cancellationToken = default);
 }

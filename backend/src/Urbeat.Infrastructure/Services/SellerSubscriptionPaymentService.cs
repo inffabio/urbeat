@@ -511,6 +511,184 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         return BuildVerifyResult(reconciled, gatewayChecked: true, notice: BuildVerifyNotice(reconciled));
     }
 
+    /// <summary>
+    /// Cancela no Mercado Pago o PIX em aberto para liberar o pagamento com cartão sem esperar a
+    /// expiração. Usa o mesmo lock de <see cref="CreatePaymentAsync"/>: o cancelamento compete com
+    /// a criação de um novo pagamento pela mesma cobrança e, sem serialização, um cartão poderia
+    /// nascer enquanto o PIX ainda está vivo. Nada é criado no gateway aqui, então perder a corrida
+    /// não duplica cobrança — o vencedor aplica a transição e a resposta relê o banco.
+    /// </summary>
+    public async Task<CancelSubscriptionChargePixResultDto> CancelPixAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        await using var transaction = _dbContext.Database.IsRelational()
+            ? await _dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (transaction is not null)
+        {
+            await AcquireLockAsync($"subscription-charge:{chargeId}", cancellationToken);
+        }
+
+        var charge = await FindOwnedChargeAsync(sellerUserId, chargeId, tracking: true, cancellationToken);
+
+        if (charge is null)
+        {
+            return new CancelSubscriptionChargePixResultDto { NotFound = true };
+        }
+
+        // Estados terminais ou sem pagamento vivo: o desfecho já está decidido e o gateway não é
+        // consultado. Repetir o POST devolve a mesma resposta, o que torna o botão seguro.
+        switch (charge.Status)
+        {
+            case SellerSubscriptionChargeStatus.Paid:
+                return BuildCancelResult(
+                    charge,
+                    gatewayChecked: false,
+                    notice: "Pagamento confirmado. Sua assinatura está em dia.");
+            case SellerSubscriptionChargeStatus.Cancelled:
+                return BuildCancelResult(
+                    charge,
+                    gatewayChecked: false,
+                    notice: "Esta cobrança está cancelada.");
+            case SellerSubscriptionChargeStatus.AwaitingGateway:
+                return BuildCancelResult(
+                    charge,
+                    gatewayChecked: false,
+                    notice: "Não existe um PIX em aberto para cancelar.");
+            case SellerSubscriptionChargeStatus.Failed:
+                return BuildCancelResult(
+                    charge,
+                    gatewayChecked: false,
+                    notice: "O pagamento anterior não está mais em andamento; você já pode pagar com cartão.");
+        }
+
+        // A partir daqui a cobrança está em Pending: só o pagamento vigente pode ser cancelado.
+        if (string.IsNullOrWhiteSpace(charge.GatewayPaymentId))
+        {
+            return ConflictCancelResult("Não há um PIX em andamento para cancelar.");
+        }
+
+        if (!SubscriptionChargeMapping.IsPix(charge))
+        {
+            // Cartão em análise não tem cancelamento: o Mercado Pago ainda pode aprová-lo, e
+            // liberar outra forma de pagamento duplicaria a cobrança.
+            return ConflictCancelResult(
+                "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago.");
+        }
+
+        if (MercadoPagoPaymentMapping.LooksLikeLegacyPaymentId(charge.GatewayPaymentId))
+        {
+            // Id numérico veio de `POST /v1/payments`, que não tem cancelamento na Orders API;
+            // este PIX só termina pela expiração registrada.
+            return ConflictCancelResult(
+                "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração.");
+        }
+
+        var gatewayPaymentId = charge.GatewayPaymentId;
+        MercadoPagoOrderDetails details;
+
+        try
+        {
+            details = await _mercadoPagoAdapter.CancelOrderAsync(gatewayPaymentId, cancellationToken);
+        }
+        catch (MercadoPagoOrderConflictException conflict)
+        {
+            // Subclasse de HttpRequestException: o catch específico precisa vir primeiro. O PIX
+            // pode continuar vivo, então a tela não deve liberar o cartão.
+            _logger.LogWarning(
+                conflict,
+                "Mercado Pago refused to cancel the PIX of subscription charge {ChargeId} ({Code}).",
+                chargeId,
+                conflict.Code);
+
+            return ConflictCancelResult(
+                "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException)
+        {
+            // Falha de transporte ou configuração: o PIX continua como estava e o lojista pode
+            // repetir o mesmo POST.
+            _logger.LogWarning(
+                exception,
+                "Mercado Pago could not cancel the PIX of subscription charge {ChargeId} payment {PaymentId}.",
+                chargeId,
+                gatewayPaymentId);
+
+            return new CancelSubscriptionChargePixResultDto
+            {
+                GatewayUnavailable = true,
+                GatewayError = "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes."
+            };
+        }
+
+        var payment = MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(details) with
+        {
+            // O GET seguinte ao cancelamento pode omitir o meio de pagamento; sem o fallback da
+            // cobrança o `ApplyFailed` não reconhece o PIX e rebaixaria a cobrança a Failed em vez
+            // de devolvê-la para AwaitingGateway.
+            PaymentMethodId = details.PaymentMethodId ?? charge.GatewayPaymentMethodId,
+            PaymentTypeId = details.PaymentTypeId ?? charge.GatewayPaymentTypeId
+        };
+
+        var applied = await _reconciler.ApplyAsync(chargeId, payment, ipAddress, cancellationToken);
+
+        // A marca da tentativa gira quando a cobrança voltou a aceitar pagamento: o gateway ainda
+        // guarda a order sob a chave do PIX cancelado, e a criação do cartão com a mesma chave
+        // receberia a order morta em vez de uma nova. Quando o reconciliador não aplicou, o
+        // webhook já registrou o mesmo evento e o estado real está no banco.
+        var resultingStatus = applied
+            ? charge.Status
+            : await LoadPersistedStatusAsync(chargeId, cancellationToken) ?? charge.Status;
+
+        if (resultingStatus == SellerSubscriptionChargeStatus.AwaitingGateway)
+        {
+            charge.LastPaymentAttemptAtUtc = AdvancePaymentAttempt(charge.LastPaymentAttemptAtUtc, DateTime.UtcNow);
+            charge.MarkAsUpdated();
+        }
+
+        try
+        {
+            await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch (DbUpdateConcurrencyException exception)
+        {
+            // O webhook decidiu o estado da cobrança entre a leitura e a gravação. O cancelamento
+            // no gateway já aconteceu; a resposta é o estado persistido pelo vencedor.
+            _logger.LogWarning(
+                exception,
+                "Subscription charge {ChargeId} PIX cancellation lost a concurrency race; returning the persisted state.",
+                chargeId);
+
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            return await ReloadCancelResultAsync(sellerUserId, chargeId, rotateAttemptIfCancelled: true, cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+        {
+            // O webhook processou o mesmo cancelamento primeiro: o estado já está aplicado.
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            return await ReloadCancelResultAsync(sellerUserId, chargeId, rotateAttemptIfCancelled: true, cancellationToken);
+        }
+
+        return await ReloadCancelResultAsync(sellerUserId, chargeId, rotateAttemptIfCancelled: false, cancellationToken);
+    }
+
     private static VerifySubscriptionChargeResultDto BuildVerifyResult(
         SellerSubscriptionCharge charge,
         bool gatewayChecked,
@@ -541,6 +719,99 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             SellerSubscriptionChargeStatus.AwaitingGateway => "O Mercado Pago não encontrou um pagamento em andamento para esta cobrança.",
             _ => null
         };
+
+    private static CancelSubscriptionChargePixResultDto BuildCancelResult(
+        SellerSubscriptionCharge charge,
+        bool gatewayChecked,
+        string? notice)
+        => new()
+        {
+            Response = new CancelSubscriptionChargePixResponseDto
+            {
+                Charge = SubscriptionChargeMapping.ToDto(charge, DateTime.UtcNow),
+                GatewayChecked = gatewayChecked,
+                Cancelled = gatewayChecked && charge.Status == SellerSubscriptionChargeStatus.AwaitingGateway,
+                PaymentConfirmed = charge.Status == SellerSubscriptionChargeStatus.Paid,
+                Notice = notice
+            }
+        };
+
+    private static CancelSubscriptionChargePixResultDto ConflictCancelResult(string reason)
+        => new()
+        {
+            Conflict = true,
+            ConflictReason = reason
+        };
+
+    /// <summary>
+    /// Mensagem do estado persistido depois do cancelamento. É informativa (nunca erro de
+    /// formulário): "PIX já pago" e "cancelamento ainda em processamento" são desfechos normais.
+    /// </summary>
+    private static string? BuildCancelNotice(SellerSubscriptionCharge charge)
+        => charge.Status switch
+        {
+            SellerSubscriptionChargeStatus.Paid => "O PIX já havia sido pago. Sua assinatura está em dia.",
+            SellerSubscriptionChargeStatus.AwaitingGateway => "PIX cancelado. Você já pode pagar com cartão.",
+            SellerSubscriptionChargeStatus.Pending => "O Mercado Pago ainda está processando o cancelamento. A tela é atualizada sozinha; aguarde alguns instantes antes de tentar novamente.",
+            SellerSubscriptionChargeStatus.Failed => "O pagamento anterior não está mais em andamento; você já pode pagar com cartão.",
+            _ => null
+        };
+
+    /// <summary>
+    /// Estado persistido da cobrança em uma leitura sem tracking, para saber se um cancelamento
+    /// que o reconciliador não aplicou já foi processado por outra execução (webhook).
+    /// </summary>
+    private async Task<SellerSubscriptionChargeStatus?> LoadPersistedStatusAsync(
+        Guid chargeId,
+        CancellationToken cancellationToken)
+        => await _dbContext.SellerSubscriptionCharges
+            .AsNoTracking()
+            .Where(x => x.Id == chargeId)
+            .Select(x => (SellerSubscriptionChargeStatus?)x.Status)
+            .SingleOrDefaultAsync(cancellationToken);
+
+    /// <summary>
+    /// Descarta o estado em memória e devolve a cobrança como está no banco depois de uma corrida
+    /// perdida. Como a gravação desta requisição foi descartada, a marca da tentativa pôde ficar
+    /// para trás; quando o estado persistido é <c>AwaitingGateway</c> ela é girada aqui, em uma
+    /// gravação própria e best-effort, para que o cartão não reaproveite a chave do PIX cancelado.
+    /// </summary>
+    private async Task<CancelSubscriptionChargePixResultDto> ReloadCancelResultAsync(
+        Guid sellerUserId,
+        Guid chargeId,
+        bool rotateAttemptIfCancelled,
+        CancellationToken cancellationToken)
+    {
+        _dbContext.ChangeTracker.Clear();
+
+        var persisted = await FindOwnedChargeAsync(sellerUserId, chargeId, tracking: true, cancellationToken);
+        if (persisted is null)
+        {
+            return new CancelSubscriptionChargePixResultDto { NotFound = true };
+        }
+
+        if (rotateAttemptIfCancelled && persisted.Status == SellerSubscriptionChargeStatus.AwaitingGateway)
+        {
+            persisted.LastPaymentAttemptAtUtc = AdvancePaymentAttempt(persisted.LastPaymentAttemptAtUtc, DateTime.UtcNow);
+            persisted.MarkAsUpdated();
+
+            try
+            {
+                await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateException exception)
+            {
+                // A rotação é uma proteção extra: falhar aqui não invalida o cancelamento já
+                // aplicado no gateway nem o estado que será devolvido.
+                _logger.LogWarning(
+                    exception,
+                    "Could not rotate the payment attempt marker of cancelled subscription charge {ChargeId}; the persisted state is still returned.",
+                    chargeId);
+            }
+        }
+
+        return BuildCancelResult(persisted, gatewayChecked: true, notice: BuildCancelNotice(persisted));
+    }
 
     /// <summary>
     /// Aplica o pagamento consultado com uma retentativa para a corrida de concorrência. Ao
