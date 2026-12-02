@@ -2471,6 +2471,11 @@ Endpoint legado cujo significado atual é **"Ofertas"**: retorna apenas produtos
 usam `StoreAccess` e resolvem a loja pelo contexto efetivo do vendedor (aceitando
 `X-Admin-Store-Context`).
 
+> **Corpo de erro:** toda resposta `4xx/5xx` desta seção sai como `application/problem+json`
+> (`ProblemDetailsMiddleware`), com a mensagem do servidor em `detail` — as tabelas abaixo mostram
+> só `detail` por brevidade. O envelope completo traz `type`, `title`, `status`, `instance`,
+> `traceId` e, quando aplicável, a extensão `code`. O frontend deve ler `detail` (e não `error`).
+
 ### GET `/api/public/plans`
 Oferta pública anônima consumida pela landing page. Retorna apenas planos ativos, sem timestamps,
 status interno ou identificadores de gateway.
@@ -2550,10 +2555,10 @@ Contrata um plano de assinatura.
 |---|---|---|
 | Loja/plano não encontrado | 404 | — |
 | Loja de outro vendedor | 403 | — |
-| Plano inativo | 400 | `{ "error": "Plan is invalid or inactive." }` |
-| Periodicidade não oferecida pelo plano | 400 | `{ "error": "The selected plan does not support this billing period." }` |
-| Mudança de plano para nível inferior | 409 | `{ "error": "Plan changes are upgrade-only." }` |
-| Loja já tem assinatura contratada | 409 | `{ "error": "Store already has a contracted subscription." }` |
+| Plano inativo | 400 | `{ "detail": "Plan is invalid or inactive." }` |
+| Periodicidade não oferecida pelo plano | 400 | `{ "detail": "The selected plan does not support this billing period." }` |
+| Mudança de plano para nível inferior | 409 | `{ "detail": "Plan changes are upgrade-only." }` |
+| Loja já tem assinatura contratada | 409 | `{ "detail": "Store already has a contracted subscription." }` |
 
 `awaitingGateway: true` indica que a cobrança do primeiro ciclo foi criada localmente e ainda não
 teve pagamento enviado ao Mercado Pago; ela vira pagável em `/app/mensalidade` e o primeiro
@@ -2681,11 +2686,11 @@ continua pagável (`charge.isPayable = true`) para o lojista tentar de novo.
 | Situação | Status | Body |
 |---|---|---|
 | Cobrança inexistente ou de outra loja | 404 | — |
-| PIX sem CPF válido, cartão sem token, parcelas fora de 1–12, conta sem e-mail | 400 | `{ "error": "…" }` |
-| Cobrança paga, cancelada, ou com pagamento vivo aguardando confirmação (PIX não expirado ou cartão em análise) | 409 | `{ "error": "<rótulo do estado atual>" }` |
-| Gateway rejeitou a requisição de criação (erro HTTP não-transporte) | 400 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` |
-| Gateway devolveu conflito (`409`, por exemplo `order_inconsistent_state`) mesmo depois de girar a chave de idempotência | 502 | `{ "error": "O Mercado Pago não conseguiu processar o pagamento agora. Tente novamente em instantes." }` |
-| Falha de transporte/comunicação com o gateway, gateway `401/403` (credencial recusada), plataforma sem token configurado ou resposta do gateway ilegível | 502 | `{ "error": "Não foi possível criar o pagamento no Mercado Pago." }` / `{ "error": "Pagamento indisponível no momento." }` |
+| PIX sem CPF válido, cartão sem token, parcelas fora de 1–12, conta sem e-mail | 400 | `{ "detail": "…" }` |
+| Cobrança paga, cancelada, ou com pagamento vivo aguardando confirmação (PIX não expirado ou cartão em análise) | 409 | `{ "detail": "<rótulo do estado atual>" }` |
+| Gateway rejeitou a requisição de criação (erro HTTP não-transporte) | 400 | `{ "detail": "Não foi possível criar o pagamento no Mercado Pago." }` |
+| Gateway devolveu conflito (`409`, por exemplo `order_inconsistent_state`) mesmo depois de girar a chave de idempotência | 502 | `{ "detail": "O Mercado Pago não conseguiu processar o pagamento agora. Tente novamente em instantes." }` |
+| Falha de transporte/comunicação com o gateway, gateway `401/403` (credencial recusada), plataforma sem token configurado ou resposta do gateway ilegível | 502 | `{ "detail": "Não foi possível criar o pagamento no Mercado Pago." }` / `{ "detail": "Pagamento indisponível no momento." }` |
 
 > A chave de idempotência enviada ao gateway gira automaticamente quando ele afirma que a
 > tentativa não valeu (recusa explícita `4xx` ou `order_inconsistent_state`, que o Mercado Pago
@@ -2728,7 +2733,7 @@ O objeto `charge` é o `CurrentSubscriptionChargeDto` completo (o mesmo do `GET`
 | `gatewayChecked` | `true` quando o Mercado Pago foi consultado e respondeu o estado do pagamento. |
 | `paymentConfirmed` | `true` quando a cobrança está paga. A tela deve parar o polling. |
 | `unverifiable` | `true` quando o pagamento existe mas não pode ser lido (id legado recusado pelas credenciais Orders-only, ou order ainda desconhecida pelo gateway). Não é erro: a confirmação chega pelo webhook. |
-| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `error` com status HTTP de falha. Pode ser `null` (cobrança já paga ou cancelada antes da consulta). |
+| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `detail` com status HTTP de falha. Pode ser `null` (cobrança já paga ou cancelada antes da consulta). |
 
 Desfechos e códigos HTTP:
 
@@ -2740,7 +2745,7 @@ Desfechos e códigos HTTP:
 | Order desconhecida pelo gateway (404) | 200 | `unverifiable: true` + `notice` pedindo para aguardar |
 | Id legado recusado pelo gateway (401/403 nas credenciais Orders-only) | 200 | `unverifiable: true` + `notice` explicando que só o webhook confirma |
 | Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
-| Falha transitória de transporte/comunicação com o gateway ou resposta ilegível | 502 | `{ "error": "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes." }` |
+| Falha transitória de transporte/comunicação com o gateway ou resposta ilegível | 502 | `{ "detail": "Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes." }` |
 
 ### POST `/api/subscriptions/charges/{chargeId}/pix/cancel`
 "Cancelar PIX e pagar com cartão". Cancela no Mercado Pago o PIX em aberto da cobrança
@@ -2773,7 +2778,7 @@ O objeto `charge` é o `CurrentSubscriptionChargeDto` completo (o mesmo do `GET`
 | `gatewayChecked` | `true` quando o Mercado Pago foi chamado e respondeu. Nunca `true` em conflito nem em falha de gateway. |
 | `cancelled` | `true` quando o PIX foi cancelado **nesta** requisição e a cobrança voltou para `AwaitingGateway`. |
 | `paymentConfirmed` | `true` quando o PIX já havia sido pago. A cobrança **nunca** é descartada: o pagamento confirmado é preservado e a tela deve parar o polling. |
-| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `error` com status HTTP de falha. Pode ser `null` (cobrança `Cancelled`). |
+| `notice` | Mensagem informativa pt-BR para `role="status"`. **Nunca** é erro de formulário — erros reais vêm em `detail` com status HTTP de falha. Pode ser `null` (cobrança `Cancelled`). |
 
 Desfechos e códigos HTTP:
 
@@ -2784,12 +2789,12 @@ Desfechos e códigos HTTP:
 | Cobrança já `Paid` antes da chamada (repetição idempotente, gateway não consultado) | 200 | `gatewayChecked: false`, `cancelled: false`, `paymentConfirmed: true`, `status = 3` (`Paid`), `notice` "Pagamento confirmado. Sua assinatura está em dia." |
 | Cancelamento aceito mas o estado ainda não voltou a `AwaitingGateway` (webhook/job concorrente) | 200 | `cancelled: false`, `notice` "O Mercado Pago ainda está processando o cancelamento…" |
 | Cobrança `AwaitingGateway`, `Failed` ou `Cancelled` antes da chamada (nada em andamento) | 200 | `gatewayChecked: false`, estado preservado, `notice` explicando |
-| Cobrança `Pending` sem `GatewayPaymentId` | 409 | `{ "error": "Não há um PIX em andamento para cancelar." }` |
-| Cobrança `Pending` de **cartão em análise** (não é PIX) | 409 | `{ "error": "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago." }` |
-| `Pending` com id numérico da API legada de payments **e método/tipo PIX** | 409 | `{ "error": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
-| O gateway recusou o cancelamento: `409` com código diferente de `cannot_cancel_order`/`order_already_canceled` (ex.: `order_locked`) ou conflito sem código (o adapter sintetiza `order_conflict`) | 409 | `{ "error": "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes." }` |
+| Cobrança `Pending` sem `GatewayPaymentId` | 409 | `{ "detail": "Não há um PIX em andamento para cancelar." }` |
+| Cobrança `Pending` de **cartão em análise** (não é PIX) | 409 | `{ "detail": "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago." }` |
+| `Pending` com id numérico da API legada de payments **e método/tipo PIX** | 409 | `{ "detail": "Este pagamento antigo não pode ser cancelado automaticamente; aguarde a expiração." }` |
+| O gateway recusou o cancelamento: `409` com código diferente de `cannot_cancel_order`/`order_already_canceled` (ex.: `order_locked`) ou conflito sem código (o adapter sintetiza `order_conflict`) | 409 | `{ "detail": "O Mercado Pago não permitiu cancelar este PIX agora. Tente novamente em instantes." }` |
 | Cobrança inexistente ou de outra loja (ids de terceiros não são revelados) | 404 | vazio |
-| Falha transitória de transporte/comunicação com o gateway, `401/403` (credencial recusada) ou plataforma sem token | 502 | `{ "error": "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes." }` |
+| Falha transitória de transporte/comunicação com o gateway, `401/403` (credencial recusada) ou plataforma sem token | 502 | `{ "detail": "Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes." }` |
 
 > O `409 cannot_cancel_order` e o `order_already_canceled` **não** são erro: o adapter relê a
 > order, aplica o estado devolvido e responde `200` (pago → `paymentConfirmed`; cancelado →

@@ -560,7 +560,7 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task CancelOrderAsync_ShouldPostWithoutIdempotencyKey_AndReturnTheFollowingGet()
+    public async Task CancelOrderAsync_ShouldSendAUniqueIdempotencyKey_AndReturnTheFollowingGet()
     {
         var handler = new SequenceHttpHandler(
             new RecordedResponse("""{"id":"ORDTSTCANCEL","status":"cancelled"}"""),
@@ -573,16 +573,41 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         handler.Requests[0].Method.Should().Be(HttpMethod.Post);
         handler.Requests[0].Path.Should().Be("/v1/orders/ORDTSTCANCEL/cancel");
         handler.Requests[0].AuthorizationParameter.Should().Be("TEST-ACCESS-TOKEN");
-        handler.Requests[0].IdempotencyKey.Should().BeNull(
-            "cancelar não cria recurso novo; a chave é conceito da criação");
+        handler.Requests[0].IdempotencyKey.Should().MatchRegex(
+            "^cancel-[0-9a-f]{32}$",
+            "a Orders API exige X-Idempotency-Key no cancelamento (sem ele responde 400 empty_required_header)");
 
         handler.Requests[1].Method.Should().Be(HttpMethod.Get);
         handler.Requests[1].Path.Should().Be("/v1/orders/ORDTSTCANCEL");
+        handler.Requests[1].IdempotencyKey.Should().BeNull("o GET de acompanhamento não leva chave de idempotência");
 
         details.Status.Should().Be("cancelled", "o retrato aplicável é o do GET, não o corpo do cancelamento");
         details.StatusDetail.Should().Be("cancelled_by_user");
         details.PaymentMethodId.Should().Be("pix");
         details.PaymentTypeId.Should().Be("bank_transfer");
+    }
+
+    [Fact]
+    public async Task CancelOrderAsync_ShouldRotateTheIdempotencyKey_BetweenAttempts()
+    {
+        // Chave nova por tentativa: se a primeira resposta se perdeu, a retentativa é uma operação
+        // nova e converge pelo caminho `order_already_canceled` -> GET, em vez de reproduzir um
+        // resultado preso na chave fixa.
+        var handler = new SequenceHttpHandler(
+            new RecordedResponse("""{"id":"ORDTSTCANCEL","status":"cancelled"}"""),
+            new RecordedResponse(CancelledPixOrderJson()),
+            new RecordedResponse("""{"id":"ORDTSTCANCEL","status":"cancelled"}"""),
+            new RecordedResponse(CancelledPixOrderJson()));
+        var sut = CreateAdapterWithHandler(handler);
+
+        await sut.CancelOrderAsync("ORDTSTCANCEL");
+        await sut.CancelOrderAsync("ORDTSTCANCEL");
+
+        var firstKey = handler.Requests[0].IdempotencyKey;
+        var secondKey = handler.Requests[2].IdempotencyKey;
+        firstKey.Should().NotBeNullOrWhiteSpace();
+        secondKey.Should().NotBeNullOrWhiteSpace();
+        secondKey.Should().NotBe(firstKey);
     }
 
     [Theory]

@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -477,6 +478,12 @@ public sealed class SellerSubscriptionPaymentFlowTests : IClassFixture<TestWebAp
         response.StatusCode.Should().Be(
             HttpStatusCode.Conflict,
             "cancelar um cartão em análise esconderia um pagamento que ainda pode ser aprovado");
+        response.Content.Headers.ContentType?.MediaType.Should().Be(
+            "application/problem+json",
+            "o frontend precisa ler a mensagem do servidor em `detail`");
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        body.RootElement.GetProperty("detail").GetString().Should().Be(
+            "Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago.");
     }
 
     [Fact]

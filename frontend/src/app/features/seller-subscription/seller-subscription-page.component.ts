@@ -1144,15 +1144,27 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     return `${sentence}. ${fallback}`;
   }
 
-  /** 400/409 vêm com `{ error }` do servidor; o texto dele é a melhor mensagem. */
+  /**
+   * O backend reescreve os corpos de erro como `application/problem+json`, onde a mensagem do
+   * servidor fica em `detail`; `error` é o formato legado. `error.message` nunca é lido: em um
+   * `HttpErrorResponse` ele é o texto técnico do Angular ("Http failure response for ...").
+   */
+  private serverErrorText(body: unknown): string | null {
+    if (!body || typeof body !== 'object') return null;
+    const record = body as { detail?: unknown; error?: unknown };
+    for (const value of [record.detail, record.error]) {
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return null;
+  }
+
+  /** 400/409/502 vêm com a mensagem do servidor em `detail`; o texto dele é a melhor mensagem. */
   private paymentErrorMessage(error: unknown): string {
     if (error instanceof HttpErrorResponse) {
       const body: unknown = error.error;
       if (typeof body === 'string' && body.trim()) return body.trim();
-      if (body && typeof body === 'object' && 'error' in body) {
-        const message = (body as { error?: unknown }).error;
-        if (typeof message === 'string' && message.trim()) return message.trim();
-      }
+      const serverMessage = this.serverErrorText(body);
+      if (serverMessage) return serverMessage;
       switch (error.status) {
         case 401:
         case 403:
@@ -1177,11 +1189,8 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    */
   private verifyErrorMessage(error: unknown): string {
     if (error instanceof HttpErrorResponse) {
-      const body: unknown = error.error;
-      if (body && typeof body === 'object' && 'error' in body) {
-        const message = (body as { error?: unknown }).error;
-        if (typeof message === 'string' && message.trim()) return message.trim();
-      }
+      const serverMessage = this.serverErrorText(error.error);
+      if (serverMessage) return serverMessage;
       switch (error.status) {
         case 401:
         case 403:
@@ -1204,11 +1213,8 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    */
   private cancelPixErrorMessage(error: unknown): string {
     if (error instanceof HttpErrorResponse) {
-      const body: unknown = error.error;
-      if (body && typeof body === 'object' && 'error' in body) {
-        const message = (body as { error?: unknown }).error;
-        if (typeof message === 'string' && message.trim()) return message.trim();
-      }
+      const serverMessage = this.serverErrorText(error.error);
+      if (serverMessage) return serverMessage;
       switch (error.status) {
         case 401:
         case 403:

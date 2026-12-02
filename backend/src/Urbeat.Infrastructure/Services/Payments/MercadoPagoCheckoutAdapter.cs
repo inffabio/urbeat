@@ -625,6 +625,13 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     /// <see cref="MercadoPagoOrderConflictException"/> e <c>code</c> ausente recebe o valor
     /// sintético <c>order_conflict</c> — tratar um conflito sem código como sucesso trocaria a
     /// tela para cartão com o PIX possivelmente vivo no gateway.
+    /// <para>
+    /// O <c>POST</c> de cancelamento exige <c>X-Idempotency-Key</c> (sem ele a Orders API responde
+    /// <c>400 empty_required_header</c>). A chave é única por tentativa, não derivada do order id:
+    /// cancelar é convergente e uma retentativa depois de uma resposta perdida recebe
+    /// <c>order_already_canceled</c>, que já cai no <c>GET</c>. Reutilizar uma chave fixa manteria
+    /// o resultado preso na mesma chave mesmo depois de o estado do gateway mudar.
+    /// </para>
     /// </remarks>
     public async Task<MercadoPagoOrderDetails> CancelOrderAsync(
         string orderId,
@@ -656,7 +663,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             HttpMethod.Post,
             $"/v1/orders/{Uri.EscapeDataString(orderId)}/cancel",
             accessToken,
-            idempotencyKey: null,
+            idempotencyKey: $"cancel-{Guid.NewGuid():N}",
             content: null);
 
         using var response = await _httpClient.SendAsync(httpRequest, cancellationToken);

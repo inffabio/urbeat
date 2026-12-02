@@ -402,6 +402,43 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Não foi possível verificar o pagamento agora.');
   });
 
+  it('reads the server detail from a problem+json failure when verifying the payment', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.verifyCharge.mockReturnValue(
+      throwError(() => new HttpErrorResponse({
+        status: 502,
+        error: {
+          type: 'https://httpstatuses.com/502',
+          title: 'Bad Gateway',
+          status: 502,
+          detail: 'Não foi possível consultar o pagamento no Mercado Pago agora. Tente novamente em instantes.',
+        },
+      })),
+    );
+
+    const fixture = create();
+    (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Não foi possível consultar o pagamento no Mercado Pago agora');
+  });
+
   it('generates the PIX QR code with the seller CPF', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
@@ -661,7 +698,7 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
     subscriptionServiceMock.createChargePayment.mockReturnValue(throwError(() => new HttpErrorResponse({
       status: 400,
-      error: { error: 'O cartão foi recusado pelo emissor.' },
+      error: { detail: 'O cartão foi recusado pelo emissor.' },
     })));
 
     const fixture = create();
@@ -997,6 +1034,57 @@ describe('SellerSubscriptionPageComponent', () => {
       const alert = fixture.nativeElement.querySelector('.field-error[role="alert"]') as HTMLElement | null;
       expect(alert?.textContent).toContain('não permitiu cancelar este PIX');
       expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
+    });
+
+    it('reads the server detail from a problem+json refusal', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(
+        throwError(() => new HttpErrorResponse({
+          status: 409,
+          error: {
+            type: 'https://httpstatuses.com/409',
+            title: 'Conflict',
+            status: 409,
+            detail: 'Este pagamento está em análise e não pode ser cancelado; aguarde a confirmação do Mercado Pago.',
+          },
+        })),
+      );
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const alert = fixture.nativeElement.querySelector('.field-error[role="alert"]') as HTMLElement | null;
+      expect(alert?.textContent).toContain('Este pagamento está em análise e não pode ser cancelado');
+    });
+
+    it('shows the backend detail on a 502 instead of the generic gateway copy', () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(
+        throwError(() => new HttpErrorResponse({
+          status: 502,
+          error: {
+            type: 'https://httpstatuses.com/502',
+            title: 'Bad Gateway',
+            status: 502,
+            detail: 'Não foi possível cancelar o PIX no Mercado Pago agora. Tente novamente em instantes.',
+          },
+        })),
+      );
+
+      const fixture = create();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      const alert = fixture.nativeElement.querySelector('.field-error[role="alert"]') as HTMLElement | null;
+      expect(alert?.textContent).toContain('Não foi possível cancelar o PIX no Mercado Pago agora');
+      expect(alert?.textContent).not.toContain('não respondeu');
     });
 
     it('marks the confirmation busy and blocks a second cancel request', () => {
