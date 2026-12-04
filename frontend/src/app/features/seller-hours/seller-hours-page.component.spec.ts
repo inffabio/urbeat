@@ -343,6 +343,19 @@ describe('SellerHoursPageComponent', () => {
     expect(template).toContain('class="copy-modal-note"');
   });
 
+  it('keeps the copy modal primary action filled outside the page scope', () => {
+    const styles = readFileSync(resolve(__dirname, 'seller-hours-page.component.scss'), 'utf8');
+
+    const tokenScope = styles.match(/\.hours-page,\s*\.copy-modal-body\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(tokenScope).toMatch(/--hours-line:\s*var\(--dash-line,\s*#e7e9f3\)/);
+    expect(tokenScope).toMatch(/--hours-orange:\s*var\(--dash-orange,\s*#ff4b1f\)/);
+    expect(tokenScope).toMatch(/--hours-orange-soft:\s*var\(--dash-orange-soft,\s*#fff1ea\)/);
+
+    const filled = styles.match(/\.btn-primary-app\.btn-orange\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    expect(filled).toMatch(/background:\s*var\(--hours-orange,\s*#ff4b1f\)\s*!important/);
+    expect(filled).toMatch(/border-color:\s*var\(--hours-orange,\s*#ff4b1f\)\s*!important/);
+  });
+
   it('lays each day out as a compact grid with copy and remove inline in the shift group', () => {
     const styles = readFileSync(resolve(__dirname, 'seller-hours-page.component.scss'), 'utf8');
     const row = styles.match(/\.settings-row\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';

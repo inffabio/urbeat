@@ -1,4 +1,7 @@
-.hours-page {
+/* The Ionic overlay renders outside .hours-page, so the modal body carries its own copy of the
+   tokens; every value keeps a literal fallback for when .seller-shell is out of reach. */
+.hours-page,
+.copy-modal-body {
   --hours-bg: var(--dash-bg, #f5f6fb);
   --hours-surface: var(--dash-surface, #fff);
   --hours-text: var(--dash-text, #111426);
@@ -6,6 +9,9 @@
   --hours-line: var(--dash-line, #e7e9f3);
   --hours-orange: var(--dash-orange, #ff4b1f);
   --hours-orange-soft: var(--dash-orange-soft, #fff1ea);
+}
+
+.hours-page {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
@@ -357,8 +363,8 @@
 
 .hours-page .save-actions .btn-primary-app.btn-orange,
 .btn-primary-app.btn-orange {
-  background: var(--hours-orange) !important;
-  border-color: var(--hours-orange) !important;
+  background: var(--hours-orange, #ff4b1f) !important;
+  border-color: var(--hours-orange, #ff4b1f) !important;
   color: #fff !important;
 }
 
