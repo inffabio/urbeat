@@ -5,6 +5,7 @@ using Urbeat.Infrastructure.Hangfire;
 using Urbeat.Infrastructure.Identity;
 using Urbeat.Infrastructure.Persistence;
 using Urbeat.Infrastructure.Realtime;
+using Urbeat.Infrastructure.Services.Payments;
 using Urbeat.WebApi.DependencyInjection;
 using Urbeat.WebApi.Infrastructure;
 using Urbeat.WebApi.Middlewares;
@@ -74,6 +75,16 @@ using (var scope = app.Services.CreateScope())
             "Hangfire is running in legacy 'All' mode. Configure Hangfire:Role=Web on the API and run the dedicated workers to split job processing.");
     }
 
+    // Sandbox is an operator switch for seller subscription charges only, and an enabled sandbox
+    // never falls back to production credentials. Log the state (no credential values) so an
+    // environment running in test mode is never mistaken for one charging real sellers. Which
+    // values are missing, if any, is logged lazily when a charge is attempted.
+    if (builder.Configuration.GetSection(MercadoPagoOptions.SectionName).Get<MercadoPagoOptions>()?.SandboxEnabled == true)
+    {
+        startupLogger.LogWarning(
+            "Mercado Pago sandbox mode is enabled for seller subscription charges.");
+    }
+
     var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
     // Applying migrations is mandatory for a relational data store: a database that cannot be
@@ -126,6 +137,19 @@ using (var scope = app.Services.CreateScope())
         var credentialBackfill = scope.ServiceProvider.GetRequiredService<UserRoleCredentialBackfillService>();
         await credentialBackfill.BackfillAsync();
     }
+}
+
+if (app.Services.GetRequiredService<SubscriptionPixApprovalSettings>().IsEnabled)
+{
+    app.Use(async (context, next) =>
+    {
+        if (TestWebhookLocalConnection.IsDirectLoopback(context))
+        {
+            context.Items[TestWebhookLocalConnection.DirectLocalPeer] = context.Connection.RemoteIpAddress!.ToString();
+        }
+
+        await next(context);
+    });
 }
 
 // Atrás de proxy (nginx) — confiar apenas nos cabeçalhos X-Forwarded-* de proxies conhecidos.

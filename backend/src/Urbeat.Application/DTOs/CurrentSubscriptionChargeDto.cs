@@ -52,4 +52,10 @@ public sealed class CurrentSubscriptionChargeDto
     public DateTime? PaymentExpiresAtUtc { get; init; }
 
     public DateTime? PaidAtUtc { get; init; }
+
+    /// <summary>
+    /// Verdadeiro quando a cobrança pertence ao ambiente de teste (sandbox) do Mercado Pago; a tela
+    /// exibe o aviso de que nenhuma cobrança real está sendo feita.
+    /// </summary>
+    public bool IsSandbox { get; init; }
 }

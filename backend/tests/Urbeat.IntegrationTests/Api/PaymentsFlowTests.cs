@@ -395,8 +395,8 @@ public sealed class PaymentsFlowTests : IClassFixture<TestWebApplicationFactory>
                 };
             });
         adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string transactionId, Guid? _, CancellationToken _) => new MercadoPagoPaymentDetails
+            .Setup(x => x.GetPaymentDetailsAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string transactionId, Guid? _, bool _, CancellationToken _) => new MercadoPagoPaymentDetails
             {
                 TransactionId = transactionId,
                 Status = "rejected",

@@ -9,6 +9,7 @@ using Urbeat.Infrastructure.Services.Payments;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Update;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Npgsql;
 
@@ -29,7 +30,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
         _db = new ApplicationDbContext(options);
         _adapterMock = new Mock<IMercadoPagoCheckoutAdapter>();
         _notificationMock = new Mock<INotificationService>();
-        _sut = new PaymentWebhookService(_db, new EfUnitOfWork(_db), _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
+        _sut = new PaymentWebhookService(_db, new EfUnitOfWork(_db), _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Options.Create(new MercadoPagoOptions()), Mock.Of<ILogger<PaymentWebhookService>>());
     }
 
     public void Dispose()
@@ -156,7 +157,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
                     "ERROR",
                     "ERROR",
                     PostgresErrorCodes.UniqueViolation)));
-        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
+        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Options.Create(new MercadoPagoOptions()), Mock.Of<ILogger<PaymentWebhookService>>());
 
         var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("txn-race"), null);
 
@@ -185,7 +186,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
                 return _db.SaveChangesAsync(ct);
             });
 
-        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Mock.Of<ILogger<PaymentWebhookService>>());
+        var sut = new PaymentWebhookService(_db, uow.Object, _adapterMock.Object, _notificationMock.Object, Mock.Of<IOutboxWriter>(), Mock.Of<ISubscriptionPaymentReconciler>(), Options.Create(new MercadoPagoOptions()), Mock.Of<ILogger<PaymentWebhookService>>());
 
         var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("txn-race-diff"), null);
 
@@ -245,7 +246,7 @@ public sealed class PaymentWebhookServiceTests : IDisposable
         var payment = await SeedPaymentAsync(order, "pref_current", PaymentStatus.Pending);
 
         _adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync("pref_current", It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPaymentDetailsAsync("pref_current", It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoPaymentDetails
             {
                 TransactionId = "pref_old",
@@ -420,10 +421,89 @@ public sealed class PaymentWebhookServiceTests : IDisposable
         result.Processed.Should().BeTrue();
     }
 
+    /// <summary>
+    /// Order de assinatura cuja resposta da criação se perdeu: o <c>GatewayPaymentId</c> nunca foi
+    /// gravado e a única pista é o id da order na notificação. Cada ambiente do Mercado Pago responde
+    /// 404 para o id do outro, então a leitura de teste vem primeiro e a de produção é o fallback.
+    /// </summary>
+    [Fact]
+    public async Task UnlinkedOrderWebhook_ShouldReadTheSandboxFirst_AndFallBackToProductionOnNotFound()
+    {
+        var sut = CreateService(new MercadoPagoOptions
+        {
+            SandboxEnabled = true,
+            SandboxAccessToken = "SANDBOX-ACCESS-TOKEN"
+        });
+
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTSEMVINCULO", true, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("not found", null, System.Net.HttpStatusCode.NotFound));
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTSEMVINCULO", false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTSEMVINCULO",
+                Status = "pending",
+                RawPayload = "{}"
+            });
+
+        var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTSTSEMVINCULO"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+
+        _adapterMock.Verify(
+            x => x.GetOrderDetailsAsync("ORDTSTSEMVINCULO", true, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _adapterMock.Verify(
+            x => x.GetOrderDetailsAsync("ORDTSTSEMVINCULO", false, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    /// <summary>
+    /// Sem o token de teste o adapter se recusa a usar o de produção, e a leitura de teste viraria
+    /// um 500 que o Mercado Pago reenviaria para sempre. Como é só leitura, a tentativa é pulada.
+    /// </summary>
+    [Fact]
+    public async Task UnlinkedOrderWebhook_ShouldSkipTheSandboxRead_WhenTheSandboxTokenIsMissing()
+    {
+        var sut = CreateService(new MercadoPagoOptions
+        {
+            SandboxEnabled = true,
+            SandboxAccessToken = string.Empty
+        });
+
+        _adapterMock
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTSEMSANDBOX", false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTSEMSANDBOX",
+                Status = "pending",
+                RawPayload = "{}"
+            });
+
+        var result = await sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTSTSEMSANDBOX"), null);
+
+        result.PaymentNotFound.Should().BeTrue();
+
+        _adapterMock.Verify(
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), true, It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    private PaymentWebhookService CreateService(MercadoPagoOptions options) => new(
+        _db,
+        new EfUnitOfWork(_db),
+        _adapterMock.Object,
+        _notificationMock.Object,
+        Mock.Of<IOutboxWriter>(),
+        Mock.Of<ISubscriptionPaymentReconciler>(),
+        Options.Create(options),
+        Mock.Of<ILogger<PaymentWebhookService>>());
+
     private void SetupAdapter(string transactionId, string status, decimal? amount = null, string? currency = null, bool isSimulated = false)
     {
         _adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync(transactionId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPaymentDetailsAsync(transactionId, It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoPaymentDetails
             {
                 TransactionId = transactionId,

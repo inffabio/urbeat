@@ -72,6 +72,14 @@ public sealed class SellerSubscriptionCharge : BaseEntity
     public DateTime? PaidAtUtc { get; set; }
 
     /// <summary>
+    /// Indica que a tentativa de pagamento desta cobrança foi enviada ao ambiente de teste
+    /// (sandbox) do Mercado Pago e, portanto, não representa dinheiro real. É o que permite reler o
+    /// pagamento pela credencial certa — verificação manual, cancelamento do PIX e webhook — já que
+    /// o mesmo id não existe nos dois ambientes.
+    /// </summary>
+    public bool IsSandbox { get; set; }
+
+    /// <summary>
     /// Marca o envio do e-mail de lembrete para não repetir a mensagem no mesmo
     /// ciclo. Diferente do <c>LastNotifiedAtUtc</c> da notificação in-app.
     /// </summary>

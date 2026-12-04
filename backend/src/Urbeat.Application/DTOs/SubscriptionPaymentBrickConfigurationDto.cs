@@ -26,4 +26,10 @@ public sealed class SubscriptionPaymentBrickConfigurationDto
 
     /// <summary>Máximo de parcelas oferecido no Brick.</summary>
     public int MaxInstallments { get; init; }
+
+    /// <summary>
+    /// Verdadeiro quando a configuração vem do ambiente de teste do Mercado Pago. A tela exibe o
+    /// aviso de que nenhuma cobrança real será feita.
+    /// </summary>
+    public bool IsSandbox { get; init; }
 }

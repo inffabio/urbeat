@@ -71,6 +71,11 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             return null;
         }
 
+        if (_mercadoPagoOptions.SandboxEnabled)
+        {
+            return BuildSandboxBrickConfiguration(charge);
+        }
+
         var payerEmail = await ResolvePayerEmailAsync(sellerUserId, cancellationToken);
         if (string.IsNullOrWhiteSpace(payerEmail))
         {
@@ -86,9 +91,37 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             ChargeId = charge.Id,
             PlanName = charge.PlanNameSnapshot,
             Amount = charge.Amount,
-            AmountInCents = (long)Math.Round(charge.Amount * 100m, MidpointRounding.AwayFromZero),
+            AmountInCents = ToAmountInCents(charge.Amount),
             PayerEmail = payerEmail,
             MaxInstallments = MaxInstallments
+        };
+    }
+
+    /// <summary>
+    /// Brick do ambiente de teste. Usa a chave pública de teste e o comprador de teste como payer,
+    /// porque o Mercado Pago recusa um pagamento de teste cujo payer pertença ao ambiente real. A
+    /// configuração de sandbox incompleta falha fechada: o Brick não é oferecido e nada cai para as
+    /// credenciais de produção.
+    /// </summary>
+    private SubscriptionPaymentBrickConfigurationDto? BuildSandboxBrickConfiguration(SellerSubscriptionCharge charge)
+    {
+        if (ResolveSandboxConfigurationError() is not null)
+        {
+            return null;
+        }
+
+        return new SubscriptionPaymentBrickConfigurationDto
+        {
+            PublicKey = _mercadoPagoOptions.SandboxPublicKey,
+            ChargeId = charge.Id,
+            PlanName = charge.PlanNameSnapshot,
+            Amount = charge.Amount,
+            AmountInCents = ToAmountInCents(charge.Amount),
+            PayerEmail = _mercadoPagoOptions.SandboxPayerEmail,
+            PayerFirstName = NullIfBlank(_mercadoPagoOptions.SandboxPayerFirstName),
+            PayerLastName = NullIfBlank(_mercadoPagoOptions.SandboxPayerLastName),
+            MaxInstallments = MaxInstallments,
+            IsSandbox = true
         };
     }
 
@@ -148,6 +181,32 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         }
 
         var (paymentMethodId, paymentTypeId, payerCpf) = ResolvePaymentMethod(request);
+
+        var useSandbox = _mercadoPagoOptions.SandboxEnabled;
+        string? payerFirstName = null;
+        string? payerLastName = null;
+
+        if (useSandbox)
+        {
+            var sandboxError = ResolveSandboxConfigurationError();
+            if (sandboxError is not null)
+            {
+                return new CreateSubscriptionChargePaymentResultDto { ValidationError = sandboxError };
+            }
+
+            // O pagamento de teste precisa de um payer do ambiente de teste: o e-mail e o CPF reais
+            // do lojista fariam o Mercado Pago recusar a cobrança ("One of the parties is a test user").
+            payerEmail = _mercadoPagoOptions.SandboxPayerEmail;
+            payerFirstName = NullIfBlank(_mercadoPagoOptions.SandboxPayerFirstName);
+            payerLastName = NullIfBlank(_mercadoPagoOptions.SandboxPayerLastName);
+            payerCpf = NormalizeCpf(_mercadoPagoOptions.SandboxPayerCpf) ?? payerCpf;
+        }
+
+        // O ambiente da tentativa fica gravado antes da chamada: é ele que decide por qual
+        // credencial a verificação manual e o webhook releem este pagamento. Gravar aqui (e não só
+        // no sucesso) também cobre a falha de transporte, em que uma order pode ter sido criada.
+        charge.IsSandbox = useSandbox;
+
         var description = BuildDescription(charge);
 
         // A chave de idempotência é calculada uma única vez por tentativa e só gira quando o
@@ -164,6 +223,8 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             Description = description,
             ExternalReference = charge.Id.ToString(),
             PayerEmail = payerEmail,
+            PayerFirstName = payerFirstName,
+            PayerLastName = payerLastName,
             PayerCpf = payerCpf,
             PaymentMethodId = paymentMethodId,
             PaymentTypeId = paymentTypeId,
@@ -186,6 +247,7 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             // padrão de 24 h.
             gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(
                 BuildGatewayRequest(idempotencyKey),
+                useSandbox,
                 cancellationToken);
         }
         catch (MercadoPagoOrderConflictException conflict) when (conflict.Code == OrderInconsistentStateCode)
@@ -206,6 +268,7 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             {
                 gatewayResult = await _mercadoPagoAdapter.CreateOrderPaymentAsync(
                     BuildGatewayRequest(idempotencyKey),
+                    useSandbox,
                     cancellationToken);
             }
             catch (MercadoPagoOrderConflictException retryConflict)
@@ -234,6 +297,10 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
                     attemptStamp = AdvancePaymentAttempt(attemptStamp, DateTime.UtcNow);
                     await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
                 }
+                else
+                {
+                    await PersistSandboxFlagAsync(charge, transaction, cancellationToken);
+                }
 
                 _logger.LogWarning(
                     retryException,
@@ -248,6 +315,7 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
                 // Mesmo desfecho do primeiro POST (token ausente ou resposta 200 malformada):
                 // indisponibilidade transitória, nunca 500.
                 _logger.LogError(retryException, "Mercado Pago could not create the subscription charge {ChargeId} payment on the retry.", charge.Id);
+                await PersistSandboxFlagAsync(charge, transaction, cancellationToken);
                 return new CreateSubscriptionChargePaymentResultDto
                 {
                     GatewayError = "Pagamento indisponível no momento.",
@@ -279,6 +347,13 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
                 attemptStamp = AdvancePaymentAttempt(charge.LastPaymentAttemptAtUtc, DateTime.UtcNow);
                 await PersistPaymentAttemptAsync(charge, attemptStamp.Value, transaction, cancellationToken);
             }
+            else
+            {
+                // Uma order de teste pode ter sido criada antes de a resposta se perder: o flag
+                // precisa sobreviver à requisição para a releitura (webhook, verificação, PIX)
+                // usar a credencial de teste em vez da de produção.
+                await PersistSandboxFlagAsync(charge, transaction, cancellationToken);
+            }
 
             _logger.LogWarning(
                 exception,
@@ -290,8 +365,11 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         }
         catch (InvalidOperationException exception)
         {
-            // EnsureSimulationAllowed: sem token de plataforma e sem simulação habilitada.
+            // EnsureSimulationAllowed: sem token de plataforma e sem simulação habilitada. A
+            // resposta 200 malformada também cai aqui e pode ter criado uma order; gravar o flag
+            // mantém a releitura no ambiente correto.
             _logger.LogError(exception, "Mercado Pago is not configured for subscription charges.");
+            await PersistSandboxFlagAsync(charge, transaction, cancellationToken);
             return new CreateSubscriptionChargePaymentResultDto
             {
                 GatewayError = "Pagamento indisponível no momento.",
@@ -443,15 +521,23 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             if (isLegacyPaymentId)
             {
                 // Cobrança anterior à Orders API: o id gravado veio de `POST /v1/payments` e só o
-                // endpoint legado sabe lê-lo. Mesma regra do webhook, aqui sob demanda.
+                // endpoint legado sabe lê-lo. Esse caminho sempre foi de produção — uma cobrança de
+                // sandbox nasce na Orders API e o id dela é alfanumérico. Mesma regra do webhook:
+                // usar charge.IsSandbox aqui releria um id de produção com credencial de teste e o
+                // devolveria como "ainda não reconhecido" quando a cobrança tivesse recebido uma
+                // tentativa de sandbox depois do pagamento legado.
                 legacyDetails = await _mercadoPagoAdapter.GetPaymentDetailsAsync(
                     gatewayPaymentId,
                     storeId: null,
+                    useSandbox: false,
                     cancellationToken);
             }
             else
             {
-                orderDetails = await _mercadoPagoAdapter.GetOrderDetailsAsync(gatewayPaymentId, cancellationToken);
+                orderDetails = await _mercadoPagoAdapter.GetOrderDetailsAsync(
+                    gatewayPaymentId,
+                    useSandbox: charge.IsSandbox,
+                    cancellationToken);
             }
         }
         catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.NotFound)
@@ -593,7 +679,10 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
 
         try
         {
-            details = await _mercadoPagoAdapter.CancelOrderAsync(gatewayPaymentId, cancellationToken);
+            details = await _mercadoPagoAdapter.CancelOrderAsync(
+                gatewayPaymentId,
+                charge.IsSandbox,
+                cancellationToken);
         }
         catch (MercadoPagoOrderConflictException conflict)
         {
@@ -893,6 +982,48 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         return string.IsNullOrWhiteSpace(email) ? null : email;
     }
 
+    /// <summary>
+    /// Valida o bloco de sandbox antes de qualquer chamada. Sem isso o adapter quebraria no meio da
+    /// criação e — pior — uma falha silenciosa levaria a cobrança de teste para as credenciais de
+    /// produção. Retorna <see langword="null"/> quando o sandbox está completo.
+    /// </summary>
+    private string? ResolveSandboxConfigurationError()
+    {
+        var missing = new List<string>();
+
+        if (string.IsNullOrWhiteSpace(_mercadoPagoOptions.SandboxAccessToken))
+        {
+            missing.Add("MercadoPago:SandboxAccessToken");
+        }
+
+        if (string.IsNullOrWhiteSpace(_mercadoPagoOptions.SandboxPublicKey))
+        {
+            missing.Add("MercadoPago:SandboxPublicKey");
+        }
+
+        if (string.IsNullOrWhiteSpace(_mercadoPagoOptions.SandboxPayerEmail))
+        {
+            missing.Add("MercadoPago:SandboxPayerEmail");
+        }
+
+        if (missing.Count == 0)
+        {
+            return null;
+        }
+
+        _logger.LogError(
+            "Mercado Pago sandbox mode is enabled but {Missing} is not configured; seller subscription charges are blocked.",
+            string.Join(", ", missing));
+
+        return "Pagamento indisponível: configuração de sandbox incompleta.";
+    }
+
+    private static long ToAmountInCents(decimal amount)
+        => (long)Math.Round(amount * 100m, MidpointRounding.AwayFromZero);
+
+    private static string? NullIfBlank(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
     private static string? ValidateRequest(CreateSubscriptionChargePaymentRequestDto request)
         => request.PaymentMethod switch
         {
@@ -994,6 +1125,36 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
         }
     }
 
+    /// <summary>
+    /// Grava só o ambiente de uma tentativa em que a order pode ter sido criada (falha de transporte
+    /// ou resposta ilegível). Não toca em <c>LastPaymentAttemptAtUtc</c>: avançar a marca rotacionaria
+    /// a chave de idempotência e poderia criar uma segunda order. Best-effort — uma falha de gravação
+    /// aqui não muda a resposta de indisponibilidade.
+    /// </summary>
+    private async Task PersistSandboxFlagAsync(
+        SellerSubscriptionCharge charge,
+        IDbContextTransaction? transaction,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            charge.MarkAsUpdated();
+            await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+        }
+        catch (DbUpdateException exception)
+        {
+            _logger.LogWarning(
+                exception,
+                "Could not persist the sandbox flag of subscription charge {ChargeId}; the gateway failure is still returned.",
+                charge.Id);
+        }
+    }
+
     private static CreateSubscriptionChargePaymentResultDto GatewayErrorResult(bool gatewayUnavailable)
         => new()
         {
@@ -1039,7 +1200,8 @@ public sealed class SellerSubscriptionPaymentService : ISellerSubscriptionPaymen
             PaymentId = gatewayResult.OrderId,
             Status = gatewayResult.Status,
             StatusDetail = gatewayResult.StatusDetail,
-            IsSimulated = gatewayResult.IsSimulated
+            IsSimulated = gatewayResult.IsSimulated,
+            IsSandbox = charge.IsSandbox
         };
 
     private async Task AcquireLockAsync(string key, CancellationToken cancellationToken)

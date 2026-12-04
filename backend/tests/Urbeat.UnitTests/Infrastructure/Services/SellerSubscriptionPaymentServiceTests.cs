@@ -30,6 +30,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
     private readonly Mock<ISubscriptionPaymentReconciler> _reconciler = new();
     private readonly SellerSubscriptionPaymentService _sut;
     private MercadoPagoOrderPaymentRequest? _capturedRequest;
+    private bool? _capturedUseSandbox;
 
     public SellerSubscriptionPaymentServiceTests()
     {
@@ -46,18 +47,24 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        _sut = new SellerSubscriptionPaymentService(
-            _db,
-            _adapter.Object,
-            _reconciler.Object,
-            Options.Create(new MercadoPagoOptions
-            {
-                PublicKey = "TEST-PUBLIC-KEY",
-                AllowSimulation = false
-            }),
-            new EfUnitOfWork(_db),
-            Mock.Of<ILogger<SellerSubscriptionPaymentService>>());
+        _sut = CreateService(new MercadoPagoOptions
+        {
+            PublicKey = "TEST-PUBLIC-KEY",
+            AllowSimulation = false
+        });
     }
+
+    /// <summary>
+    /// Reaproveita o EF InMemory e os mocks, variando só as opções do Mercado Pago — é o que
+    /// permite testar o sandbox sem duplicar o arranjo.
+    /// </summary>
+    private SellerSubscriptionPaymentService CreateService(MercadoPagoOptions options) => new(
+        _db,
+        _adapter.Object,
+        _reconciler.Object,
+        Options.Create(options),
+        new EfUnitOfWork(_db),
+        Mock.Of<ILogger<SellerSubscriptionPaymentService>>());
 
     public void Dispose()
     {
@@ -167,6 +174,183 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _capturedRequest.PaymentTypeId.Should().Be("credit_card");
     }
 
+    /// <summary>
+    /// Sandbox ligado: a cobrança precisa sair pelas credenciais de teste e com o comprador de
+    /// teste. Mandar o e-mail real do lojista faria o Mercado Pago recusar com "One of the parties
+    /// is a test user"; usar o token de produção seria pior ainda — dinheiro de verdade.
+    /// </summary>
+    [Fact]
+    public async Task PixPayment_ShouldUseTheSandboxPayerAndCredentials_WhenSandboxIsEnabled()
+    {
+        var sut = CreateService(CompleteSandboxOptions());
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        SetupAdapter(PendingPixResult());
+
+        var result = await sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        result.ValidationError.Should().BeNull();
+        result.Response.Should().NotBeNull();
+
+        var captured = _capturedRequest;
+        captured.Should().NotBeNull();
+        captured!.PayerEmail.Should().Be("comprador@testuser.com", "payer de teste é obrigatório no sandbox");
+        captured.PayerFirstName.Should().Be("Comprador");
+        captured.PayerLastName.Should().Be("Teste");
+        captured.PayerCpf.Should().Be("12345678909");
+        _capturedUseSandbox.Should().BeTrue("a credencial é escolhida por esta flag no adapter");
+        result.Response!.IsSandbox.Should().BeTrue();
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.IsSandbox.Should().BeTrue(
+            "o flag decide por qual credencial o webhook e a verificação releem o pagamento");
+    }
+
+    [Fact]
+    public async Task CardPayment_ShouldRecordTheSandboxFlagEvenWhenTheGatewayTransportFails()
+    {
+        var sut = CreateService(CompleteSandboxOptions());
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+        _adapter
+            .Setup(x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("gateway fora do ar"));
+
+        var result = await sut.CreatePaymentAsync(sellerId, chargeId, new CreateSubscriptionChargePaymentRequestDto
+        {
+            PaymentMethod = SubscriptionPaymentMethod.CreditCard,
+            CardToken = "brick-card-token",
+            PaymentMethodId = "visa",
+            Installments = 1
+        }, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeTrue();
+
+        // O EF InMemory devolve a instância rastreada: sem limpar o change tracker o teste passaria
+        // mesmo sem nenhum SaveChanges, escondendo justamente a falha que ele precisa cobrir. A
+        // leitura abaixo só vê o que foi efetivamente persistido no store.
+        _db.ChangeTracker.Clear();
+
+        var charge = await _db.SellerSubscriptionCharges
+            .AsNoTracking()
+            .SingleAsync(c => c.Id == chargeId);
+        charge.IsSandbox.Should().BeTrue(
+            "a order de teste pode ter sido criada mesmo sem resposta: a releitura precisa usar o sandbox");
+    }
+
+    /// <summary>
+    /// Fail-closed: sandbox ligado com configuração incompleta bloqueia a cobrança antes de qualquer
+    /// chamada. Cair no token de produção por omissão cobraria dinheiro real de um teste.
+    /// </summary>
+    [Theory]
+    [InlineData("", "SANDBOX-PUBLIC-KEY", "comprador@testuser.com")]
+    [InlineData("SANDBOX-ACCESS-TOKEN", "", "comprador@testuser.com")]
+    [InlineData("SANDBOX-ACCESS-TOKEN", "SANDBOX-PUBLIC-KEY", "")]
+    public async Task CreatePayment_ShouldFailClosed_WhenTheSandboxConfigurationIsIncomplete(
+        string sandboxAccessToken,
+        string sandboxPublicKey,
+        string sandboxPayerEmail)
+    {
+        var sut = CreateService(CompleteSandboxOptions(
+            sandboxAccessToken: sandboxAccessToken,
+            sandboxPublicKey: sandboxPublicKey,
+            sandboxPayerEmail: sandboxPayerEmail));
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+
+        var result = await sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
+
+        result.ValidationError.Should().Be("Pagamento indisponível: configuração de sandbox incompleta.");
+
+        _adapter.Verify(
+            x => x.CreateOrderPaymentAsync(
+                It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never,
+            "nenhuma chamada pode acontecer com credenciais incompletas");
+
+        var charge = await _db.SellerSubscriptionCharges.FindAsync(chargeId);
+        charge!.IsSandbox.Should().BeFalse("a tentativa nem chegou ao gateway");
+    }
+
+    [Fact]
+    public async Task GetPaymentBrickConfiguration_ShouldReturnTheSandboxPublicKeyAndPayer()
+    {
+        var sut = CreateService(CompleteSandboxOptions());
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+
+        var config = await sut.GetPaymentBrickConfigurationAsync(sellerId, chargeId);
+
+        config.Should().NotBeNull();
+        config!.PublicKey.Should().Be("SANDBOX-PUBLIC-KEY");
+        config.PayerEmail.Should().Be("comprador@testuser.com");
+        config.PayerFirstName.Should().Be("Comprador");
+        config.PayerLastName.Should().Be("Teste");
+        config.IsSandbox.Should().BeTrue("a tela exibe o aviso de que nenhuma cobrança real será feita");
+        config.ChargeId.Should().Be(chargeId);
+        config.Amount.Should().Be(99.90m);
+    }
+
+    [Fact]
+    public async Task GetPaymentBrickConfiguration_ShouldReturnNull_WhenTheSandboxConfigurationIsIncomplete()
+    {
+        var sut = CreateService(CompleteSandboxOptions(sandboxPublicKey: string.Empty));
+        var (sellerId, chargeId) = await SeedPayableChargeAsync();
+
+        var config = await sut.GetPaymentBrickConfigurationAsync(sellerId, chargeId);
+
+        config.Should().BeNull("brick sem configuração completa vira 404, nunca a chave de produção");
+    }
+
+    [Fact]
+    public async Task Verify_ShouldReadTheOrderWithTheSandboxFlagPersistedOnTheCharge()
+    {
+        var sut = CreateService(CompleteSandboxOptions());
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "ORDTSTSANDBOX01",
+            isSandbox: true);
+
+        _adapter
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTSANDBOX01", true, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MercadoPagoOrderDetails
+            {
+                OrderId = "ORDTSTSANDBOX01",
+                Status = "pending",
+                StatusDetail = "pending_waiting_transfer",
+                Amount = 99.90m,
+                CurrencyId = "BRL",
+                PaymentMethodId = "pix",
+                PaymentTypeId = "bank_transfer"
+            });
+
+        var result = await sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.GatewayUnavailable.Should().BeFalse();
+        _adapter.Verify(
+            x => x.GetOrderDetailsAsync("ORDTSTSANDBOX01", true, It.IsAny<CancellationToken>()),
+            Times.Once,
+            "a order de teste só existe no ambiente de teste; o id dá 404 em produção");
+    }
+
+    private static MercadoPagoOptions CompleteSandboxOptions(
+        string sandboxAccessToken = "SANDBOX-ACCESS-TOKEN",
+        string sandboxPublicKey = "SANDBOX-PUBLIC-KEY",
+        string sandboxPayerEmail = "comprador@testuser.com") => new()
+    {
+        AccessToken = "PROD-ACCESS-TOKEN",
+        PublicKey = "PROD-PUBLIC-KEY",
+        AllowSimulation = false,
+        SandboxEnabled = true,
+        SandboxAccessToken = sandboxAccessToken,
+        SandboxPublicKey = sandboxPublicKey,
+        SandboxPayerEmail = sandboxPayerEmail,
+        SandboxPayerFirstName = "Comprador",
+        SandboxPayerLastName = "Teste",
+        SandboxPayerCpf = "12345678909"
+    };
+
     [Fact]
     public async Task CreatePayment_ShouldReturnGatewayError_WhenMercadoPagoRejectsTheRequest()
     {
@@ -174,6 +358,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order creation failed: BadRequest - invalid payment method",
@@ -211,8 +396,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((request, _) =>
+            .Returns<MercadoPagoOrderPaymentRequest, bool, CancellationToken>((request, _, _) =>
             {
                 keys.Add(request.IdempotencyKey);
                 return keys.Count == 1
@@ -245,9 +431,10 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
-                (request, _) => keys.Add(request.IdempotencyKey))
+            .Callback<MercadoPagoOrderPaymentRequest, bool, CancellationToken>(
+                (request, _, _) => keys.Add(request.IdempotencyKey))
             .ThrowsAsync(new MercadoPagoOrderConflictException("order_inconsistent_state", "{}"));
 
         var result = await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
@@ -277,9 +464,10 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
-                (request, _) => keys.Add(request.IdempotencyKey))
+            .Callback<MercadoPagoOrderPaymentRequest, bool, CancellationToken>(
+                (request, _, _) => keys.Add(request.IdempotencyKey))
             .ThrowsAsync(new HttpRequestException(
                 "gateway timeout",
                 inner: null,
@@ -307,9 +495,10 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
-                (request, _) => keys.Add(request.IdempotencyKey))
+            .Callback<MercadoPagoOrderPaymentRequest, bool, CancellationToken>(
+                (request, _, _) => keys.Add(request.IdempotencyKey))
             .ThrowsAsync(new HttpRequestException(
                 "invalid payment method",
                 inner: null,
@@ -334,8 +523,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((request, _) =>
+            .Returns<MercadoPagoOrderPaymentRequest, bool, CancellationToken>((request, _, _) =>
             {
                 keys.Add(request.IdempotencyKey);
                 return keys.Count == 1
@@ -367,8 +557,9 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Returns<MercadoPagoOrderPaymentRequest, CancellationToken>((_, _) =>
+            .Returns<MercadoPagoOrderPaymentRequest, bool, CancellationToken>((_, _, _) =>
             {
                 calls++;
                 throw calls == 1
@@ -393,7 +584,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         await _sut.CreatePaymentAsync(sellerId, chargeId, PixRequest(), ipAddress: null);
 
         _adapter.Verify(
-            x => x.CreateOrderPaymentAsync(It.IsAny<MercadoPagoOrderPaymentRequest>(), It.IsAny<CancellationToken>()),
+            x => x.CreateOrderPaymentAsync(It.IsAny<MercadoPagoOrderPaymentRequest>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _capturedRequest!.IdempotencyKey.Should().Be($"sub-charge:{chargeId}:0");
     }
@@ -410,7 +601,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentId: "ORDTSTVERIFY01");
 
         _adapter
-            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY01", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY01", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = "ORDTSTVERIFY01",
@@ -453,7 +644,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentId: "ORDTSTVERIFY02");
 
         _adapter
-            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY02", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTVERIFY02", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = "ORDTSTVERIFY02",
@@ -488,7 +679,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         response.GatewayChecked.Should().BeFalse();
         response.PaymentConfirmed.Should().BeTrue();
         _adapter.Verify(
-            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "cobrança concluída não tem o que consultar");
     }
@@ -505,7 +696,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         response.PaymentConfirmed.Should().BeFalse();
         response.Notice.Should().Contain("não existe um pagamento");
         _adapter.Verify(
-            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -522,7 +713,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentId: "1234567890");
 
         _adapter
-            .Setup(x => x.GetPaymentDetailsAsync("1234567890", null, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPaymentDetailsAsync("1234567890", null, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago payment details failed: Unauthorized",
                 inner: null,
@@ -539,9 +730,52 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         response.Notice.Should().Contain("automaticamente");
 
         _adapter.Verify(
-            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "id numérico só existe no endpoint legado");
+    }
+
+    /// <summary>
+    /// Id numérico vem da API legada de payments, que só existe em produção: uma cobrança de
+    /// sandbox nasce na Orders API com id alfanumérico. Mesmo que a cobrança carregue o flag de
+    /// sandbox (uma tentativa posterior falhou por transporte), o id legado precisa ser relido com
+    /// a credencial de produção — a de teste devolveria 404 e a verificação diria "ainda não
+    /// reconhece" um pagamento que existe.
+    /// </summary>
+    [Fact]
+    public async Task Verify_ShouldReadALegacyPaymentIdWithTheProductionCredentials_EvenOnASandboxCharge()
+    {
+        var (sellerId, chargeId) = await SeedPayableChargeAsync(
+            status: SellerSubscriptionChargeStatus.Pending,
+            gatewayPaymentId: "1234567890",
+            isSandbox: true);
+
+        _adapter
+            .Setup(x => x.GetPaymentDetailsAsync("1234567890", null, false, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago payment details failed: NotFound",
+                inner: null,
+                System.Net.HttpStatusCode.NotFound));
+
+        // O ambiente de teste não conhece o id: é exatamente a resposta que ele daria.
+        _adapter
+            .Setup(x => x.GetPaymentDetailsAsync("1234567890", null, true, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                "Mercado Pago payment details failed: NotFound",
+                inner: null,
+                System.Net.HttpStatusCode.NotFound));
+
+        var result = await _sut.VerifyChargeAsync(sellerId, chargeId, ipAddress: null);
+
+        result.Response!.Unverifiable.Should().BeTrue();
+
+        _adapter.Verify(
+            x => x.GetPaymentDetailsAsync("1234567890", null, false, It.IsAny<CancellationToken>()),
+            Times.Once);
+        _adapter.Verify(
+            x => x.GetPaymentDetailsAsync("1234567890", null, true, It.IsAny<CancellationToken>()),
+            Times.Never,
+            "id legado é sempre de produção: o sandbox usa a Orders API");
     }
 
     [Fact]
@@ -552,7 +786,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentId: "ORDTSTUNKNOWN");
 
         _adapter
-            .Setup(x => x.GetOrderDetailsAsync("ORDTSTUNKNOWN", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTUNKNOWN", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order lookup failed: NotFound",
                 inner: null,
@@ -576,7 +810,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentId: "ORDTSTFLAKY");
 
         _adapter
-            .Setup(x => x.GetOrderDetailsAsync("ORDTSTFLAKY", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTSTFLAKY", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order lookup failed: ServiceUnavailable",
                 inner: null,
@@ -608,7 +842,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 
         result.NotFound.Should().BeTrue("cobrança de outra loja não pode revelar nada");
         _adapter.Verify(
-            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -628,7 +862,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             paymentExpiresAtUtc: DateTime.UtcNow.AddMinutes(30));
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL01", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL01", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(CancelledOrder("ORDTSTCANCEL01"));
         ApplyGatewayCancellationToTheCharge();
 
@@ -662,7 +896,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             paymentExpiresAtUtc: DateTime.UtcNow.AddMinutes(30));
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL02", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL02", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = "ORDTSTCANCEL02",
@@ -713,7 +947,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         response.Notice.Should().NotBeNullOrWhiteSpace();
 
         _adapter.Verify(
-            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "não há order para cancelar");
     }
@@ -748,7 +982,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         result.Conflict.Should().BeTrue(
             "cancelar um cartão em análise esconderia um pagamento que ainda pode ser aprovado");
         _adapter.Verify(
-            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -765,7 +999,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 
         result.Conflict.Should().BeTrue("id numérico só existe no endpoint legado, que é recusado");
         _adapter.Verify(
-            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -779,7 +1013,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentTypeId: "bank_transfer");
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL03", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL03", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new MercadoPagoOrderConflictException("order_locked", "{}"));
 
         var result = await _sut.CancelPixAsync(sellerId, chargeId, ipAddress: null);
@@ -809,7 +1043,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentTypeId: "bank_transfer");
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL04", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL04", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order cancellation failed: ServiceUnavailable",
                 inner: null,
@@ -841,7 +1075,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentTypeId: "bank_transfer");
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL05", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL05", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = "ORDTSTCANCEL05",
@@ -872,7 +1106,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             gatewayPaymentTypeId: "bank_transfer");
 
         _adapter
-            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL06", It.IsAny<CancellationToken>()))
+            .Setup(x => x.CancelOrderAsync("ORDTSTCANCEL06", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(CancelledOrder("ORDTSTCANCEL06"));
 
         // O reconciler devolve `false` e não mexe na cobrança: o gateway ainda está processando.
@@ -900,7 +1134,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
 
         result.NotFound.Should().BeTrue("cobrança de outra loja não pode revelar nada");
         _adapter.Verify(
-            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
+            x => x.CancelOrderAsync(It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -993,9 +1227,14 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         _adapter
             .Setup(x => x.CreateOrderPaymentAsync(
                 It.IsAny<MercadoPagoOrderPaymentRequest>(),
+                It.IsAny<bool>(),
                 It.IsAny<CancellationToken>()))
-            .Callback<MercadoPagoOrderPaymentRequest, CancellationToken>(
-                (request, _) => _capturedRequest = request)
+            .Callback<MercadoPagoOrderPaymentRequest, bool, CancellationToken>(
+                (request, useSandbox, _) =>
+                {
+                    _capturedRequest = request;
+                    _capturedUseSandbox = useSandbox;
+                })
             .ReturnsAsync(gatewayResult);
     }
 
@@ -1030,7 +1269,8 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
         string? gatewayPaymentId = null,
         string? gatewayPaymentMethodId = null,
         string? gatewayPaymentTypeId = null,
-        DateTime? paymentExpiresAtUtc = null)
+        DateTime? paymentExpiresAtUtc = null,
+        bool isSandbox = false)
     {
         var sellerId = Guid.CreateVersion7();
         _db.Users.Add(new IdentityUser<Guid>
@@ -1056,6 +1296,7 @@ public sealed class SellerSubscriptionPaymentServiceTests : IDisposable
             GatewayPaymentMethodId = gatewayPaymentMethodId,
             GatewayPaymentTypeId = gatewayPaymentTypeId,
             PaymentExpiresAtUtc = paymentExpiresAtUtc,
+            IsSandbox = isSandbox,
             DueDateUtc = now.AddDays(3),
             BillingPeriodStartUtc = now,
             BillingPeriodEndUtc = now.AddMonths(1),

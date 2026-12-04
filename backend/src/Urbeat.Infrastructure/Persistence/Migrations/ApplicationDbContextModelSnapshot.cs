@@ -3693,6 +3693,7 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("ConcurrencyStamp")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasDefaultValueSql("gen_random_uuid()");
@@ -3731,6 +3732,9 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)");
+
+                    b.Property<bool>("IsSandbox")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTime?>("LastPaymentAttemptAtUtc")
                         .HasColumnType("timestamp with time zone");

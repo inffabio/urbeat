@@ -71,6 +71,16 @@ x-backend-environment: &backend-environment
   MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-false}"
   MercadoPago__PixExpirationMinutes: "${MercadoPago__PixExpirationMinutes:-0}"
   MercadoPago__NotificationUrl: "${MercadoPago__NotificationUrl:-}"
+  # Ambiente de teste (sandbox) das cobranças de assinatura. Ligado, o backend usa só as
+  # credenciais abaixo e falha fechada se alguma faltar; os pagamentos de pedido não mudam.
+  MercadoPago__SandboxEnabled: "${MercadoPago__SandboxEnabled:-false}"
+  MercadoPago__SandboxAccessToken: "${MercadoPago__SandboxAccessToken:-}"
+  MercadoPago__SandboxPublicKey: "${MercadoPago__SandboxPublicKey:-}"
+  MercadoPago__SandboxWebhooksSecret: "${MercadoPago__SandboxWebhooksSecret:-}"
+  MercadoPago__SandboxPayerEmail: "${MercadoPago__SandboxPayerEmail:-}"
+  MercadoPago__SandboxPayerFirstName: "${MercadoPago__SandboxPayerFirstName:-}"
+  MercadoPago__SandboxPayerLastName: "${MercadoPago__SandboxPayerLastName:-}"
+  MercadoPago__SandboxPayerCpf: "${MercadoPago__SandboxPayerCpf:-12345678909}"
   # WhatsApp Cloud API (Meta)
   WhatsApp__WebhookEnabled: "${WhatsApp__WebhookEnabled:-false}"
   WhatsApp__WebhookVerifyToken: "${WhatsApp__WebhookVerifyToken:-}"

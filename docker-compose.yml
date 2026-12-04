@@ -66,6 +66,14 @@ services:
       MercadoPago__WebhooksSecret: "${MercadoPago__WebhooksSecret:-}"
       MercadoPago__AllowSimulation: "${MercadoPago__AllowSimulation:-true}"
       MercadoPago__PixExpirationMinutes: "${MercadoPago__PixExpirationMinutes:-0}"
+      MercadoPago__SandboxEnabled: "${MercadoPago__SandboxEnabled:-false}"
+      MercadoPago__SandboxAccessToken: "${MercadoPago__SandboxAccessToken:-}"
+      MercadoPago__SandboxPublicKey: "${MercadoPago__SandboxPublicKey:-}"
+      MercadoPago__SandboxWebhooksSecret: "${MercadoPago__SandboxWebhooksSecret:-}"
+      MercadoPago__SandboxPayerEmail: "${MercadoPago__SandboxPayerEmail:-}"
+      MercadoPago__SandboxPayerFirstName: "${MercadoPago__SandboxPayerFirstName:-}"
+      MercadoPago__SandboxPayerLastName: "${MercadoPago__SandboxPayerLastName:-}"
+      MercadoPago__SandboxPayerCpf: "${MercadoPago__SandboxPayerCpf:-12345678909}"
     ports:
       - "5000:5000"
     depends_on:

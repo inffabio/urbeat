@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Testcontainers.PostgreSql;
 using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
@@ -7,6 +8,7 @@ using Urbeat.Domain.Entities;
 using Urbeat.Infrastructure.Persistence;
 using Urbeat.Infrastructure.Persistence.UnitOfWork;
 using Urbeat.Infrastructure.Services;
+using Urbeat.Infrastructure.Services.Payments;
 using Urbeat.IntegrationTests.Infrastructure;
 using Xunit.Abstractions;
 using Microsoft.AspNetCore.Identity;
@@ -134,6 +136,60 @@ public sealed class SubscriptionConcurrencyRelationalTests
         finally
         {
             await container.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task TestPixApproval_ConcurrentApprovalsPersistOnce()
+    {
+        var container = await StartPostgresOrSkipAsync();
+        if (container is null) return;
+        await using var postgres = container;
+
+        var options = CreateOptions(postgres);
+        var seed = await SeedAsync(options);
+        await ContractAsync(options, seed.SellerUserId, seed.StoreId, seed.PlanId);
+        const string paymentId = "ORDSIM202612021112131234";
+        Guid chargeId;
+        Guid subscriptionId;
+        var adminId = Guid.NewGuid();
+        await using (var setup = new ApplicationDbContext(options))
+        {
+            setup.Users.Add(new IdentityUser<Guid> { Id = adminId, UserName = "local-test-admin" });
+            var charge = await setup.SellerSubscriptionCharges.SingleAsync(x => x.StoreId == seed.StoreId);
+            chargeId = charge.Id;
+            subscriptionId = charge.SubscriptionId!.Value;
+            charge.Status = SellerSubscriptionChargeStatus.Pending;
+            charge.Gateway = "MercadoPago";
+            charge.GatewayPaymentId = paymentId;
+            charge.GatewayPaymentMethodId = "pix";
+            charge.GatewayPaymentTypeId = "bank_transfer";
+            charge.PaymentExpiresAtUtc = DateTime.UtcNow.AddMinutes(30);
+            await setup.SaveChangesAsync();
+        }
+
+        var results = await Task.WhenAll(ApproveAsync(), ApproveAsync());
+        results.Select(x => x.Outcome).Should().BeEquivalentTo(new[]
+        {
+            SubscriptionPixApprovalOutcome.Applied, SubscriptionPixApprovalOutcome.AlreadyPaid
+        });
+
+        await using var verify = new ApplicationDbContext(options);
+        var paid = await verify.SellerSubscriptionCharges.SingleAsync(x => x.Id == chargeId);
+        paid.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        paid.PaidAtUtc.Should().NotBeNull();
+        results.Should().OnlyContain(x => x.PaidAtUtc == paid.PaidAtUtc);
+        (await verify.SellerSubscriptionCharges.CountAsync(x => x.SubscriptionId == subscriptionId && x.Id != chargeId)).Should().Be(1);
+        (await verify.SellerSubscriptionChargeHistories.CountAsync(x => x.GatewayChargeId == paymentId)).Should().Be(1);
+        (await verify.SubscriptionWebhookEvents.CountAsync(x => x.EventKey == $"mp-sub:{paymentId}:approved:accredited")).Should().Be(1);
+        (await verify.AuditLogs.CountAsync(x => x.EntityId == chargeId && x.Event == "SubscriptionPixApprovalSimulated")).Should().Be(1);
+
+        async Task<SubscriptionPixApprovalResult> ApproveAsync()
+        {
+            await using var context = new ApplicationDbContext(options);
+            var reconciler = new SubscriptionPaymentReconciler(context, NullLogger<SubscriptionPaymentReconciler>.Instance);
+            var simulator = new SubscriptionPixApprovalSimulator(context, new EfUnitOfWork(context), reconciler);
+            return await simulator.ApproveAsync(chargeId, seed.StoreId, adminId, "127.0.0.1", CancellationToken.None);
         }
     }
 

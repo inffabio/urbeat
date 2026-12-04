@@ -28,6 +28,17 @@ public static class WebApiServiceCollectionExtensions
         // shared with the outbox worker, so a publish from either host reaches the same connections.
         services.AddUrbeatRealtime(configuration, environment);
 
+        services.AddSingleton(provider => SubscriptionPixApprovalSettings.Read(
+            provider.GetRequiredService<IConfiguration>(), provider.GetRequiredService<IWebHostEnvironment>()));
+        services.AddOptions<Microsoft.AspNetCore.Mvc.MvcOptions>()
+            .Configure<SubscriptionPixApprovalSettings>((options, pixApproval) =>
+            {
+                if (!pixApproval.IsEnabled)
+                {
+                    options.Conventions.Add(new TestWebhooksAvailabilityConvention());
+                }
+            });
+
         services.AddControllers(options =>
         {
             options.ModelBinderProviders.Insert(0, new ShortGuidModelBinderProvider());

@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Subscriptions;
@@ -34,7 +35,7 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
                 .Options);
 
         _adapter
-            .Setup(x => x.GetOrderDetailsAsync("ORDTST01RACE", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01RACE", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = "ORDTST01RACE",
@@ -49,7 +50,7 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
 
         _reconciler
             .Setup(x => x.FindChargeIdByGatewayPaymentIdAsync("ORDTST01RACE", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(ChargeId);
+            .ReturnsAsync(new SubscriptionChargeLookup(ChargeId, false));
 
         _reconciler
             .Setup(x => x.ApplyAsync(
@@ -128,6 +129,7 @@ public sealed class SubscriptionPaymentWebhookRaceTests : IDisposable
         Mock.Of<INotificationService>(),
         Mock.Of<IOutboxWriter>(),
         _reconciler.Object,
+        Options.Create(new MercadoPagoOptions()),
         Mock.Of<ILogger<PaymentWebhookService>>());
 
     private static string Payload()

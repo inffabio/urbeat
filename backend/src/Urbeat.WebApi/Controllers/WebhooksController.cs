@@ -150,7 +150,22 @@ public sealed class WebhooksController : ControllerBase
 
     private bool IsValidMercadoPagoSignature(string? dataId)
     {
-        if (!MercadoPagoWebhookSignature.IsConfigured(_mercadoPagoOptions.WebhooksSecret))
+        // O ambiente de teste do Mercado Pago assina as entregas com o segredo da própria
+        // aplicação de teste; o mesmo id de webhook não chega nos dois ambientes. Os segredos
+        // são tentados em sequência — produção primeiro — porque a assinatura não diz de qual
+        // ambiente veio. A comparação continua em tempo constante e nenhum segredo é logado.
+        var secrets = new List<string>(2);
+        if (MercadoPagoWebhookSignature.IsConfigured(_mercadoPagoOptions.WebhooksSecret))
+        {
+            secrets.Add(_mercadoPagoOptions.WebhooksSecret);
+        }
+
+        if (MercadoPagoWebhookSignature.IsConfigured(_mercadoPagoOptions.SandboxWebhooksSecret))
+        {
+            secrets.Add(_mercadoPagoOptions.SandboxWebhooksSecret);
+        }
+
+        if (secrets.Count == 0)
         {
             // Fora de Development a rota falha fechada: sem o segredo de webhooks qualquer
             // requisição poderia forjar um pagamento aprovado. A tolerância sem segredo
@@ -158,27 +173,32 @@ public sealed class WebhooksController : ControllerBase
             if (!_environment.IsDevelopment())
             {
                 _logger.LogError(
-                    "Mercado Pago webhook rejected because MercadoPago:WebhooksSecret is not configured outside Development.");
+                    "Mercado Pago webhook rejected because neither MercadoPago:WebhooksSecret nor MercadoPago:SandboxWebhooksSecret is configured outside Development.");
                 return false;
             }
 
             _logger.LogWarning(
-                "Mercado Pago webhook accepted without signature validation because MercadoPago:WebhooksSecret is not configured in Development.");
+                "Mercado Pago webhook accepted without signature validation because no Mercado Pago webhook secret is configured in Development.");
             return true;
         }
 
         var signature = Request.Headers["x-signature"].FirstOrDefault();
         var requestId = Request.Headers["x-request-id"].FirstOrDefault();
+        var nowUtc = DateTimeOffset.UtcNow;
+        string? failureReason = null;
 
-        if (MercadoPagoWebhookSignature.IsValid(
-                signature,
-                requestId,
-                dataId,
-                _mercadoPagoOptions.WebhooksSecret,
-                DateTimeOffset.UtcNow,
-                out var failureReason))
+        foreach (var secret in secrets)
         {
-            return true;
+            if (MercadoPagoWebhookSignature.IsValid(
+                    signature,
+                    requestId,
+                    dataId,
+                    secret,
+                    nowUtc,
+                    out failureReason))
+            {
+                return true;
+            }
         }
 
         _logger.LogWarning("Mercado Pago webhook rejected because the signature is missing or invalid ({Reason}).", failureReason);

@@ -531,6 +531,83 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
     }
 
     /// <summary>
+    /// A order de teste existe só no ambiente de teste: o id dá 404 sob o token de produção e o
+    /// token de teste dá 404 no id de produção. A flag de sandbox decide qual credencial vai no
+    /// header — nunca as duas, nunca a de produção no lugar da de teste.
+    /// </summary>
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldUseTheSandboxAccessToken_WhenSandboxIsRequested()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(
+            handler,
+            accessToken: "PROD-ACCESS-TOKEN",
+            sandboxAccessToken: "SANDBOX-ACCESS-TOKEN");
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest(), useSandbox: true);
+
+        handler.AuthorizationScheme.Should().Be("Bearer");
+        handler.AuthorizationParameter.Should().Be("SANDBOX-ACCESS-TOKEN");
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldUseTheSandboxAccessToken_WhenSandboxIsRequested()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(
+            handler,
+            accessToken: "PROD-ACCESS-TOKEN",
+            sandboxAccessToken: "SANDBOX-ACCESS-TOKEN");
+
+        await sut.GetOrderDetailsAsync("ORDTST01ABC123", useSandbox: true);
+
+        handler.AuthorizationParameter.Should().Be("SANDBOX-ACCESS-TOKEN");
+    }
+
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldKeepUsingTheProductionToken_WhenSandboxIsNotRequested()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(
+            handler,
+            accessToken: "PROD-ACCESS-TOKEN",
+            sandboxAccessToken: "SANDBOX-ACCESS-TOKEN");
+
+        await sut.CreateOrderPaymentAsync(CreatePixRequest(), useSandbox: false);
+
+        handler.AuthorizationParameter.Should().Be("PROD-ACCESS-TOKEN");
+    }
+
+    /// <summary>
+    /// Mesmo com <c>AllowSimulation</c> desligado e token de produção configurado, a falta da
+    /// credencial de teste derruba a operação: cair no token de produção cobraria dinheiro real em
+    /// um teste, e simular esconderia a configuração incompleta.
+    /// </summary>
+    [Fact]
+    public async Task CreateOrderPaymentAsync_ShouldNotFallBackToTheProductionToken_WhenTheSandboxTokenIsMissing()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, accessToken: "PROD-ACCESS-TOKEN");
+
+        var act = () => sut.CreateOrderPaymentAsync(CreatePixRequest(), useSandbox: true);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        handler.RequestMethod.Should().BeNull("nada pode ser enviado ao gateway sem credencial de teste");
+    }
+
+    [Fact]
+    public async Task GetOrderDetailsAsync_ShouldNotFallBackToTheProductionToken_WhenTheSandboxTokenIsMissing()
+    {
+        var handler = new RecordingHttpHandler(PixOrderResponseJson());
+        var sut = CreateAdapterWithHandler(handler, accessToken: "PROD-ACCESS-TOKEN");
+
+        var act = () => sut.GetOrderDetailsAsync("ORDTST01ABC123", useSandbox: true);
+
+        await act.Should().ThrowAsync<InvalidOperationException>();
+        handler.RequestMethod.Should().BeNull();
+    }
+
+    /// <summary>
     /// Cancelamento do PIX: <c>POST /v1/orders/{id}/cancel</c> só é aceito com a order em
     /// <c>action_required</c>, e o corpo do 2xx não traz os campos normalizados — o estado que o
     /// reconciliador aplica é o do <c>GET</c> seguinte.
@@ -995,11 +1072,13 @@ public sealed class MercadoPagoCheckoutAdapterTests : IDisposable
         string accessToken = "TEST-ACCESS-TOKEN",
         string? notificationUrl = null,
         int pixExpirationMinutes = 0,
-        ISystemParameterService? systemParameters = null)
+        ISystemParameterService? systemParameters = null,
+        string sandboxAccessToken = "")
     {
         var options = Options.Create(new MercadoPagoOptions
         {
             AccessToken = accessToken,
+            SandboxAccessToken = sandboxAccessToken,
             AllowSimulation = false,
             NotificationUrl = notificationUrl,
             PixExpirationMinutes = pixExpirationMinutes

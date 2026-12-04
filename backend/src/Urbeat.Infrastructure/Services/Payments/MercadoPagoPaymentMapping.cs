@@ -37,7 +37,9 @@ internal static class MercadoPagoPaymentMapping
             details.RawPayload);
     }
 
-    public static SubscriptionGatewayPayment ToSubscriptionGatewayPayment(MercadoPagoOrderDetails details)
+    public static SubscriptionGatewayPayment ToSubscriptionGatewayPayment(
+        MercadoPagoOrderDetails details,
+        bool isSandbox = false)
     {
         return new SubscriptionGatewayPayment(
             details.OrderId,
@@ -54,6 +56,9 @@ internal static class MercadoPagoPaymentMapping
             details.ExpiresAtUtc,
             details.DateApprovedUtc,
             details.IsSimulated,
-            details.RawPayload);
+            details.RawPayload)
+        {
+            IsSandbox = isSandbox
+        };
     }
 }

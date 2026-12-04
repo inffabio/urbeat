@@ -17,4 +17,10 @@ public sealed class CreateSubscriptionChargePaymentResponseDto
 
     /// <summary>Verdadeiro quando o pagamento veio do modo simulado do adapter.</summary>
     public bool IsSimulated { get; init; }
+
+    /// <summary>
+    /// Verdadeiro quando o pagamento foi criado no ambiente de teste (sandbox) do Mercado Pago.
+    /// Nenhuma cobrança real foi feita.
+    /// </summary>
+    public bool IsSandbox { get; init; }
 }

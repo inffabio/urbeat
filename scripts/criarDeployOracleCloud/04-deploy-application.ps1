@@ -674,7 +674,9 @@ New-SourceArchive -ArchivePath $backendTar -SourcePath "backend" -ExcludePattern
     "backend/**/*.txt",
     "backend/**/*.pdf",
     "backend/**/*.doc",
-    "backend/**/*.docx"
+    "backend/**/*.docx",
+    # Never include ignored local environment files in deployment archives.
+    "backend/scripts/import/.env.local"
 )
 
 Write-Host "  🗜️  Compressing frontend..." -ForegroundColor White
@@ -687,7 +689,14 @@ New-SourceArchive -ArchivePath $frontendTar -SourcePath "frontend" -ExcludePatte
     "frontend/**/*.txt",
     "frontend/**/*.pdf",
     "frontend/**/*.doc",
-    "frontend/**/*.docx"
+    "frontend/**/*.docx",
+    # Exclude local Android signing configuration and generated build artifacts.
+    "frontend/android/keystore.properties",
+    "frontend/android/local.properties",
+    "frontend/android/.gradle",
+    "frontend/android/**/build",
+    "frontend/android/**/*.apk",
+    "frontend/android/**/*.aab"
 )
 
 Write-Host "  🗜️  Compressing downloads..." -ForegroundColor White

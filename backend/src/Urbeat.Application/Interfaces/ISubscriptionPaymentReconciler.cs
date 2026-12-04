@@ -11,8 +11,13 @@ namespace Urbeat.Application.Interfaces;
 /// </summary>
 public interface ISubscriptionPaymentReconciler
 {
-    /// <summary>Busca a cobrança cujo pagamento no gateway tem o id informado.</summary>
-    Task<Guid?> FindChargeIdByGatewayPaymentIdAsync(string paymentId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Busca a cobrança cujo pagamento no gateway tem o id informado, junto do ambiente em que o
+    /// pagamento vive. O <c>IsSandbox</c> é o que permite reler o pagamento pela credencial certa.
+    /// </summary>
+    Task<SubscriptionChargeLookup?> FindChargeIdByGatewayPaymentIdAsync(
+        string paymentId,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Reconcilia o pagamento com a cobrança. Não chama <c>SaveChanges</c>: quem

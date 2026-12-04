@@ -11,3 +11,9 @@ coverage/
 *.log
 README*.md
 .env*
+android/keystore.properties
+android/local.properties
+android/.gradle/
+android/**/build/
+android/**/*.apk
+android/**/*.aab

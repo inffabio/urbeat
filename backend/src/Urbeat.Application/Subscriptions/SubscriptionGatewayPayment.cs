@@ -22,6 +22,13 @@ public sealed record SubscriptionGatewayPayment(
     bool IsSimulated,
     string RawPayload)
 {
+    /// <summary>
+    /// Verdadeiro quando o pagamento foi lido do ambiente de teste do Mercado Pago. O
+    /// reconciliador grava a marca na cobrança: sem ela, uma verificação posterior releria o
+    /// pagamento pela credencial de produção e nunca o encontraria.
+    /// </summary>
+    public bool IsSandbox { get; init; }
+
     public bool IsPaid => string.Equals(Status, "approved", StringComparison.OrdinalIgnoreCase);
 
     public bool IsPending => Status.Trim().ToLowerInvariant() is "pending" or "in_process" or "authorized";

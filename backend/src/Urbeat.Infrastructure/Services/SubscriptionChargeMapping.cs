@@ -37,7 +37,8 @@ internal static class SubscriptionChargeMapping
             QrCodeBase64 = charge.QrCodeBase64,
             TicketUrl = charge.TicketUrl,
             PaymentExpiresAtUtc = charge.PaymentExpiresAtUtc,
-            PaidAtUtc = charge.PaidAtUtc
+            PaidAtUtc = charge.PaidAtUtc,
+            IsSandbox = charge.IsSandbox
         };
     }
 

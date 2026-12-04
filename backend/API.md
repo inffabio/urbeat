@@ -1323,9 +1323,12 @@ assinatura da loja).
 **Response 401:** assinatura ausente/inválida, ou janela de tempo expirada
 **Response 500:** falha persistente ao aplicar o pagamento da assinatura (o Mercado Pago reenvia)
 
-Assinatura (quando `MercadoPago:WebhooksSecret` está configurado): manifest
-`id:[data.id];request-id:[x-request-id];ts:[ts];`, HMAC-SHA256 em hex com o segredo dedicado,
-comparação em tempo constante e janela de 5 minutos. O `ts` é aceito tanto em segundos quanto em
+Assinatura (quando `MercadoPago:WebhooksSecret` **ou** `MercadoPago:SandboxWebhooksSecret` está
+configurado): manifest `id:[data.id];request-id:[x-request-id];ts:[ts];`, HMAC-SHA256 em hex com o
+segredo dedicado, comparação em tempo constante e janela de 5 minutos. Os dois segredos são
+testados em sequência — produção primeiro, sandbox depois — porque o ambiente de teste do Mercado
+Pago assina as notificações com um segredo próprio; qualquer um dos dois que validar aceita a
+entrega, e nenhum é revelado na resposta. O `ts` é aceito tanto em segundos quanto em
 milissegundos — a magnitude não entra no manifesto, só precisa ser lida corretamente. Com o segredo
 configurado, requisição sem `data.id`, sem `x-request-id` ou sem `x-signature` é recusada. Sem o
 segredo, a rota só aceita a requisição **em Development** (registra aviso explícito); com qualquer
@@ -1342,6 +1345,9 @@ log.
 | `AccessToken` | `MercadoPago__AccessToken` | Vault `MercadoPago__AccessToken` — credencial **de plataforma**, nunca por loja |
 | `PublicKey` | `MercadoPago__PublicKey` | Vault `MercadoPago__PublicKey` (chave pública do Payment Brick; não é segredo) |
 | `WebhooksSecret` | `MercadoPago__WebhooksSecret` | Vault `MercadoPago__WebhooksSecret` |
+| `SandboxEnabled` | `MercadoPago__SandboxEnabled` | `true` envia as cobranças de assinatura ao ambiente de teste; padrão `false` |
+| `SandboxAccessToken` / `SandboxPublicKey` / `SandboxWebhooksSecret` | `MercadoPago__Sandbox*` | Vault, credenciais do ambiente **Teste** da aplicação (Access Token e Public Key começam com `APP_USR`, como as de produção) |
+| `SandboxPayerEmail` / `SandboxPayerFirstName` / `SandboxPayerLastName` / `SandboxPayerCpf` | `MercadoPago__Sandbox*` | conta **compradora de teste** usada como payer; o Mercado Pago recusa misturar parte real e parte de teste |
 | `BaseUrl` | `MercadoPago__BaseUrl` | `https://api.mercadopago.com` |
 | `NotificationUrl` | `MercadoPago__NotificationUrl` | derivada de `URBEAT_API_URL` no deploy (`…/api/webhooks/mercadopago`) |
 | `AllowSimulation` | `MercadoPago__AllowSimulation` | fixado em `false` pelo deploy; só existe no Compose local |
@@ -1377,6 +1383,12 @@ legada (`GET /v1/payments/{id}`), com ids numéricos. O roteamento é DB-first �
 da carga, depois `Payments.GatewayTransactionId` — e só cai no formato do id (só dígitos = legado)
 quando nenhum dos dois encontra um dono. Assim, um id que não pertence a pedido nenhum mas é
 alfanumérico é lido como order.
+
+Uma order **sem vínculo** é lida primeiro no **ambiente de teste** (quando `SandboxEnabled` e
+`SandboxAccessToken` estão configurados) e cai no de produção quando o teste responde `404`: cada
+ambiente do Mercado Pago não conhece o id do outro, e é assim que a order de teste cuja resposta de
+criação se perdeu ainda é encontrada. Sem o token de teste a tentativa é pulada — é apenas leitura,
+e transformá-la em erro faria o Mercado Pago reenviar a mesma entrega para sempre.
 
 A falha de leitura é classificada por caminho, para que a entrega não vire reentrega infinita:
 
@@ -2319,6 +2331,13 @@ Detalhes públicos de uma loja por ID.
 `isOpen` é o interruptor manual do vendedor; `isOpenNow` é o resultado do horário de funcionamento
 naquele instante; `closedMessage` explica o fechamento quando houver.
 
+O atraso da assinatura bloqueia a loja (`isSubscriptionBlocked = true`) sem apagar `isOpen`: bloquear
+fecha a porta do bloqueio e preserva a pausa escolhida pelo lojista. Quando a assinatura é
+regularizada — pela reconciliação do pagamento (`POST /api/webhooks/mercadopago`) ou pela passagem
+diária do job — a loja volta a operar sozinha (`isOpen = true`, `isSubscriptionBlocked = false`) e
+os horários de funcionamento decidem se ela está aberta agora; o lojista não precisa clicar em
+"Retomar operação". A pausa manual sem bloqueio nunca é revertida pelo job.
+
 **Status:** `200` | `404`
 
 ### GET `/api/public/stores/by-slug/{slug}`
@@ -2602,12 +2621,22 @@ mensalidade **não** é delegável ao administrador (`X-Admin-Store-Context` nã
   "payerEmail": "loja@exemplo.com",
   "payerFirstName": null,
   "payerLastName": null,
-  "maxInstallments": 12
+  "maxInstallments": 12,
+  "isSandbox": false
 }
 ```
 `publicKey` sai **vazia** quando `MercadoPago:PublicKey` não está configurado no servidor (degrada
 sem erro, igual ao Access Token ausente). A tela deve tratar esse caso como cartão indisponível e
 oferecer o PIX — não como falha de conexão do lojista.
+
+`isSandbox: true` quando `MercadoPago:SandboxEnabled` está ligado no servidor: a configuração usa
+`MercadoPago:SandboxPublicKey` e qualquer pagamento criado pela tela vai para o **ambiente de teste**
+do Mercado Pago (dinheiro fictício). A tela exibe o aviso "AMBIENTE DE TESTE — nenhuma cobrança real
+será feita." Com o sandbox ligado e `SandboxAccessToken`/`SandboxPublicKey`/`SandboxPayerEmail`
+incompletos, o servidor **falha fechado**: este `GET` responde `404` (o Brick não é oferecido),
+`POST …/payments` responde `400` com `{ "detail": "Pagamento indisponível: configuração de sandbox
+incompleta." }` e um `LogError` nomeia as chaves faltantes — nunca cai para as credenciais de
+produção.
 
 **Erros:** `401` sem sessão; `403` para usuário sem papel Seller; `404` para cobrança inexistente,
 já paga/cancelada, com pagamento vivo aguardando confirmação, de outra loja, ou quando a conta do
@@ -2663,14 +2692,28 @@ Cria o pagamento da cobrança no Mercado Pago (PIX ou cartão) e reconcilia a ca
     "qrCodeBase64": "iVBORw0KGgo...",
     "ticketUrl": "https://www.mercadopago.com.br/payments/ORDTST01ABC123/ticket",
     "paymentExpiresAtUtc": "2026-06-28T00:00:00Z",
-    "paidAtUtc": null
+    "paidAtUtc": null,
+    "isSandbox": false
   },
   "paymentId": "ORDTST01ABC123",
   "status": "pending",
   "statusDetail": "pending_waiting_transfer",
-  "isSimulated": false
+  "isSimulated": false,
+  "isSandbox": false
 }
 ```
+
+`isSandbox` (na cobrança e na resposta) é `true` quando o pagamento foi enviado ao **ambiente de
+teste** do Mercado Pago (`MercadoPago:SandboxEnabled`). O flag é gravado na cobrança pela tentativa
+de pagamento — inclusive quando ela falha por transporte, porque uma order de teste pode ter sido
+criada — e é ele que decide por qual credencial o **webhook** e o **`verify`** releem aquele
+pagamento. Exceção: um `gatewayPaymentId` numérico da API legada de payments só existe em produção e
+é sempre relido com as credenciais de produção. O `GET …/charges/{id}` não consulta o gateway (lê
+só o banco) e o `pix/cancel` recusa id numérico legado com `409` antes de chamar o gateway, então
+nenhum dos dois depende desse flag para escolher credencial. Uma nova tentativa
+feita com o sandbox desligado passa a usar
+as credenciais de produção e grava `isSandbox: false`. A tela exibe "AMBIENTE DE TESTE — nenhuma
+cobrança real será feita." enquanto o flag estiver ligado.
 
 > `paymentId` é o id da **order** (`ORD…`) — é ele que o webhook reenvia em `data.id` e que o
 > polling compara com `gatewayPaymentId`. O status é normalizado para o vocabulário da assinatura

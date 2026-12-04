@@ -102,8 +102,13 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         return resolution;
     }
 
-    private async Task<string> ResolveAccessTokenAsync(Guid? storeId)
+    private async Task<string> ResolveAccessTokenAsync(Guid? storeId, bool sandbox = false)
     {
+        if (sandbox)
+        {
+            return ResolveSandboxAccessToken();
+        }
+
         if (storeId.HasValue)
         {
             var config = await _dbContext.StorePaymentGatewayConfigs
@@ -118,6 +123,22 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
         }
 
         return _options.AccessToken;
+    }
+
+    /// <summary>
+    /// Token do ambiente de teste. Nunca cai no token de produção: quando o modo sandbox está ligado
+    /// e a credencial de teste falta, a operação falha em vez de cobrar dinheiro real.
+    /// </summary>
+    private string ResolveSandboxAccessToken()
+    {
+        if (!string.IsNullOrWhiteSpace(_options.SandboxAccessToken))
+        {
+            return _options.SandboxAccessToken;
+        }
+
+        throw new InvalidOperationException(
+            "MercadoPago:SandboxAccessToken is not configured. Refusing to fall back to the production " +
+            "access token while sandbox mode is enabled for a seller subscription charge.");
     }
 
     /// <summary>
@@ -278,9 +299,10 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     public async Task<MercadoPagoPaymentDetails> GetPaymentDetailsAsync(
         string transactionId,
         Guid? storeId = null,
+        bool useSandbox = false,
         CancellationToken cancellationToken = default)
     {
-        var accessToken = await ResolveAccessTokenAsync(storeId);
+        var accessToken = await ResolveAccessTokenAsync(storeId, useSandbox);
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
@@ -370,10 +392,11 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     /// </summary>
     public async Task<MercadoPagoOrderPaymentResult> CreateOrderPaymentAsync(
         MercadoPagoOrderPaymentRequest request,
+        bool useSandbox = false,
         CancellationToken cancellationToken = default)
     {
         var pixExpiration = await ResolvePixExpirationAsync(cancellationToken);
-        var accessToken = await ResolveAccessTokenAsync(storeId: null);
+        var accessToken = await ResolveAccessTokenAsync(storeId: null, sandbox: useSandbox);
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
@@ -531,10 +554,11 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     /// </summary>
     public async Task<MercadoPagoOrderDetails> GetOrderDetailsAsync(
         string orderId,
+        bool useSandbox = false,
         CancellationToken cancellationToken = default)
     {
         var pixExpiration = await ResolvePixExpirationAsync(cancellationToken);
-        var accessToken = await ResolveAccessTokenAsync(storeId: null);
+        var accessToken = await ResolveAccessTokenAsync(storeId: null, sandbox: useSandbox);
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
@@ -635,9 +659,10 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
     /// </remarks>
     public async Task<MercadoPagoOrderDetails> CancelOrderAsync(
         string orderId,
+        bool useSandbox = false,
         CancellationToken cancellationToken = default)
     {
-        var accessToken = await ResolveAccessTokenAsync(storeId: null);
+        var accessToken = await ResolveAccessTokenAsync(storeId: null, sandbox: useSandbox);
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
@@ -686,7 +711,7 @@ public sealed class MercadoPagoCheckoutAdapter : IMercadoPagoCheckoutAdapter
             }
         }
 
-        return await GetOrderDetailsAsync(orderId, cancellationToken);
+        return await GetOrderDetailsAsync(orderId, useSandbox, cancellationToken);
     }
 
     /// <summary>

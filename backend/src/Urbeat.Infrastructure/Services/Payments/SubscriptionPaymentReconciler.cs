@@ -30,7 +30,7 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
         _logger = logger;
     }
 
-    public async Task<Guid?> FindChargeIdByGatewayPaymentIdAsync(
+    public async Task<SubscriptionChargeLookup?> FindChargeIdByGatewayPaymentIdAsync(
         string paymentId,
         CancellationToken cancellationToken = default)
     {
@@ -42,7 +42,7 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
         return await _dbContext.SellerSubscriptionCharges
             .AsNoTracking()
             .Where(x => x.GatewayPaymentId == paymentId)
-            .Select(x => (Guid?)x.Id)
+            .Select(x => new SubscriptionChargeLookup(x.Id, x.IsSandbox))
             .SingleOrDefaultAsync(cancellationToken);
     }
 
@@ -253,9 +253,10 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
 
         if (store is not null && store.IsSubscriptionBlocked)
         {
-            // O pagamento libera o bloqueio, mas não reabre a loja: abrir é decisão do lojista.
-            store.IsSubscriptionBlocked = false;
-            store.MarkAsUpdated();
+            // Quitada a cobrança, a loja volta a operar sozinha: o lojista não precisa reabrir à mão
+            // depois de pagar. A operação fica liberada e os horários decidem se ela está aberta
+            // agora — o bloqueio nunca mexe em IsOpen, então uma pausa sem bloqueio é preservada.
+            store.ResumeOperationAfterSubscriptionRegularized();
         }
 
         await UpsertHistoryAsync(charge, payment, SellerSubscriptionBillingStatus.Active, now, cancellationToken);
@@ -620,6 +621,10 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
         charge.GatewayPaymentTypeId = payment.PaymentTypeId ?? charge.GatewayPaymentTypeId;
         charge.GatewayStatus = payment.Status;
         charge.GatewayStatusDetail = payment.StatusDetail;
+        // Nunca desmarca: a marca só sobe para o sandbox quando o pagamento lido veio de lá. Isso
+        // conserta a cobrança cuja criação em teste não chegou a ser gravada (falha de transporte)
+        // e evita que a verificação seguinte procure o pagamento na produção.
+        charge.IsSandbox |= payment.IsSandbox;
     }
 
     private static bool AmountMatches(SellerSubscriptionCharge charge, SubscriptionGatewayPayment payment)

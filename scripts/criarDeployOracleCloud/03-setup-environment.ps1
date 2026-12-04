@@ -34,7 +34,27 @@ param(
     # não escreve a variável. O ambiente OCI compartilhado é homologação: use 30 (mínimo do gateway)
     # para o PIX vencer rápido e liberar o teste do cartão. A API limita a faixa 30–43200.
     [Parameter(Mandatory=$false)]
-    [int]$PixExpirationMinutes = 0
+    [int]$PixExpirationMinutes = 0,
+
+    # Ambiente de teste (sandbox) do Mercado Pago para as cobranças de ASSINATURA. Ligado, o backend
+    # usa exclusivamente as credenciais Sandbox* (Vault) e falha fechada se alguma faltar; os
+    # pagamentos de pedido das lojas continuam na credencial de produção. O pagador precisa ser uma
+    # conta de teste do Mercado Pago (@testuser.com): misturar conta real e de teste é rejeitado.
+    [Parameter(Mandatory=$false)]
+    [bool]$SandboxEnabled = $false,
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerEmail = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerFirstName = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerLastName = "",
+
+    # CPF do pagador de teste. 12345678909 é o número oficial de teste do Mercado Pago.
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerCpf = "12345678909"
 )
 
 # Graph API version written to the generated .env. Keep it in sync with
@@ -261,6 +281,68 @@ if ($mercadoPagoApiBase) {
 } else {
     Write-Host "  ⚠️ URBEAT_API_URL não resolvida: MercadoPago__NotificationUrl não será escrita." -ForegroundColor Yellow
     Write-Host "     Sem notification_url o Mercado Pago não chama api/webhooks/mercadopago." -ForegroundColor Yellow
+}
+
+# ─────────────────────────────────────────
+# Ambiente de teste (sandbox) das cobranças de assinatura. Ligado explicitamente pelo operador e
+# sempre escrito — inclusive "false" — para que desligar o sandbox valha no próximo deploy. Aqui a
+# configuração falha FECHADA: sem os três segredos de teste resolvidos do Vault o deploy para, em
+# vez de subir um backend que recusaria toda cobrança de assinatura. As credenciais de produção
+# continuam servindo os pagamentos de pedido das lojas.
+# ─────────────────────────────────────────
+if ($SandboxEnabled) {
+    if ($SandboxPayerEmail -notmatch '^[^@\s]+@testuser\.com$') {
+        Write-Host "❌ SandboxPayerEmail deve ser uma conta de teste do Mercado Pago (sufixo @testuser.com)." -ForegroundColor Red
+        exit 1
+    }
+    if ($SandboxPayerCpf -notmatch '^\d{11}$') {
+        Write-Host "❌ SandboxPayerCpf deve ter exatamente 11 dígitos." -ForegroundColor Red
+        exit 1
+    }
+
+    $sandboxSecretNames = @(
+        "MercadoPago__SandboxAccessToken",    # Access Token da aba "Teste" (APP_USR)
+        "MercadoPago__SandboxPublicKey",      # Public Key da mesma aba "Teste"
+        "MercadoPago__SandboxWebhooksSecret"  # assinatura secreta do webhook de teste
+    )
+    $missingSandboxSecrets = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($secretName in $sandboxSecretNames) {
+        $value = $envVars[$secretName]
+        if ([string]::IsNullOrWhiteSpace($value)) {
+            $value = Resolve-VaultSecretByName -SecretName $secretName
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+                $envVars[$secretName] = $value
+            }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($value)) {
+            $missingSandboxSecrets.Add($secretName)
+            continue
+        }
+
+        $mercadoPagoEnvLines.Add("$secretName=$value")
+    }
+
+    if ($missingSandboxSecrets.Count -gt 0) {
+        Write-Host "❌ Sandbox do Mercado Pago habilitado, mas segredos não resolvidos: $($missingSandboxSecrets -join ', ')" -ForegroundColor Red
+        Write-Host "   Crie-os no Vault com o próprio nome de display, copiados da aba 'Teste' da aplicação." -ForegroundColor Red
+        exit 1
+    }
+
+    $mercadoPagoEnvLines.Add("MercadoPago__SandboxEnabled=true")
+    $mercadoPagoEnvLines.Add("MercadoPago__SandboxPayerEmail=$SandboxPayerEmail")
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPayerFirstName)) {
+        $mercadoPagoEnvLines.Add("MercadoPago__SandboxPayerFirstName=$SandboxPayerFirstName")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPayerLastName)) {
+        $mercadoPagoEnvLines.Add("MercadoPago__SandboxPayerLastName=$SandboxPayerLastName")
+    }
+    $mercadoPagoEnvLines.Add("MercadoPago__SandboxPayerCpf=$SandboxPayerCpf")
+
+    Write-Host "  🧪 Mercado Pago: sandbox habilitado para as cobranças de assinatura (pagador $SandboxPayerEmail)." -ForegroundColor Yellow
+} else {
+    $mercadoPagoEnvLines.Add("MercadoPago__SandboxEnabled=false")
 }
 
 $mercadoPagoEnvBlock = $mercadoPagoEnvLines -join "`n"

@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using Microsoft.Extensions.Options;
 using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Application.Outbox;
@@ -26,6 +27,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     private readonly INotificationService _notificationService;
     private readonly IOutboxWriter _outboxWriter;
     private readonly ISubscriptionPaymentReconciler _subscriptionPaymentReconciler;
+    private readonly MercadoPagoOptions _mercadoPagoOptions;
     private readonly ILogger<PaymentWebhookService> _logger;
 
     public PaymentWebhookService(
@@ -35,6 +37,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         INotificationService notificationService,
         IOutboxWriter outboxWriter,
         ISubscriptionPaymentReconciler subscriptionPaymentReconciler,
+        IOptions<MercadoPagoOptions> mercadoPagoOptions,
         ILogger<PaymentWebhookService> logger)
     {
         _dbContext = dbContext;
@@ -43,6 +46,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         _notificationService = notificationService;
         _outboxWriter = outboxWriter;
         _subscriptionPaymentReconciler = subscriptionPaymentReconciler;
+        _mercadoPagoOptions = mercadoPagoOptions.Value;
         _logger = logger;
     }
 
@@ -78,14 +82,16 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
 
         // Pagamentos de assinatura não têm Order/Payment: a cobrança é a fonte da verdade. Quando
         // o pagamento já está vinculado a uma cobrança, reconcilia e encerra antes de qualquer
-        // leitura do caminho de pedido.
-        var subscriptionChargeId = await _subscriptionPaymentReconciler
+        // leitura do caminho de pedido. O ambiente gravado na cobrança decide a credencial da
+        // releitura: um id de teste não existe no ambiente de produção.
+        var subscriptionCharge = await _subscriptionPaymentReconciler
             .FindChargeIdByGatewayPaymentIdAsync(transactionId, cancellationToken);
 
-        if (subscriptionChargeId is not null)
+        if (subscriptionCharge is not null)
         {
             return await ProcessSubscriptionPaymentAsync(
-                subscriptionChargeId.Value,
+                subscriptionCharge.ChargeId,
+                subscriptionCharge.IsSandbox,
                 transactionId,
                 rawPayload,
                 ipAddress,
@@ -112,7 +118,11 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
             .SingleOrDefaultAsync(cancellationToken);
 
         // Pagamento de pedido criado pela API legada de payments: o id é lido no mesmo lugar.
-        var gatewayDetails = await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(transactionId, storeId, cancellationToken);
+        var gatewayDetails = await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(
+            transactionId,
+            storeId,
+            useSandbox: false,
+            cancellationToken);
 
         var mappedPaymentStatus = MapPaymentStatus(gatewayDetails.Status);
         var eventKey = $"{gatewayDetails.TransactionId}:{mappedPaymentStatus}";
@@ -165,6 +175,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         var gatewayDetails = await TryGetLegacyPaymentDetailsAsync(
             transactionId,
             storeId: null,
+            useSandbox: false,
             rawPayload,
             ipAddress,
             cancellationToken);
@@ -226,18 +237,31 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         string? ipAddress,
         CancellationToken cancellationToken)
     {
-        MercadoPagoOrderDetails? orderDetails = null;
-        try
+        // A order de sandbox cujo GatewayPaymentId não chegou a ser gravado (resposta perdida) só
+        // é encontrável pelo external_reference do próprio pagamento de teste, então o sandbox é
+        // lido primeiro. Cada ambiente devolve 404 para o id do outro; 401/403/5xx continuam
+        // propagando porque a entrega pode ser reenviada.
+        //
+        // A leitura de teste exige o token de teste e o adapter se recusa a usar o de produção
+        // quando ele falta. Como isso é leitura (não cria cobrança), a configuração incompleta só
+        // pula a tentativa: um 500 aqui faria o Mercado Pago reenviar para sempre a mesma entrega.
+        var isSandbox = _mercadoPagoOptions.SandboxEnabled
+            && !string.IsNullOrWhiteSpace(_mercadoPagoOptions.SandboxAccessToken);
+        var orderDetails = isSandbox
+            ? await TryGetOrderDetailsAsync(orderId, useSandbox: true, cancellationToken)
+            : null;
+
+        if (orderDetails is null)
         {
-            orderDetails = await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(orderId, cancellationToken);
+            isSandbox = false;
+            orderDetails = await TryGetOrderDetailsAsync(orderId, useSandbox: false, cancellationToken);
         }
-        catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.NotFound)
+
+        if (orderDetails is null)
         {
-            // Id alfanumérico que não é uma order: nada para reconciliar. O Mercado Pago devolve
-            // 404 para id inexistente, diferente de 401/403/5xx, que continuam propagando para a
-            // entrega ser reenviada.
+            // Id alfanumérico que não é uma order em nenhum ambiente: nada para reconciliar. O
+            // Mercado Pago devolve 404 para id inexistente.
             _logger.LogWarning(
-                exception,
                 "Mercado Pago webhook id {TransactionId} is not a known order; ignoring the delivery.",
                 orderId);
         }
@@ -253,7 +277,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
                 return await ApplySubscriptionPaymentAsync(
                     chargeId.Value,
                     orderId,
-                    MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails),
+                    MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails, isSandbox),
                     ipAddress,
                     cancellationToken);
             }
@@ -295,6 +319,29 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     }
 
     /// <summary>
+    /// Lê uma order em um ambiente específico. O 404 significa "id desconhecido aqui" e é o que
+    /// permite tentar o outro ambiente; qualquer outra falha propaga, porque a entrega pode ser
+    /// reenviada.
+    /// </summary>
+    private async Task<MercadoPagoOrderDetails?> TryGetOrderDetailsAsync(
+        string orderId,
+        bool useSandbox,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(
+                orderId,
+                useSandbox,
+                cancellationToken);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode is HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Reconcilia um pagamento já vinculado a uma cobrança de assinatura. O estado vem sempre do
     /// gateway, nunca do corpo da notificação, e a idempotência fica em
     /// <c>SubscriptionWebhookEvents</c>. Cargas de assinatura usam o token de plataforma, por isso
@@ -302,6 +349,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     /// </summary>
     private async Task<ProcessWebhookResultDto> ProcessSubscriptionPaymentAsync(
         Guid chargeId,
+        bool isSandbox,
         string paymentId,
         string rawPayload,
         string? ipAddress,
@@ -310,10 +358,12 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
         if (MercadoPagoPaymentMapping.LooksLikeLegacyPaymentId(paymentId))
         {
             // Cobrança criada antes da migração para a Orders API: o id gravado veio de
-            // `POST /v1/payments`, então só o endpoint legado sabe lê-lo.
+            // `POST /v1/payments`, então só o endpoint legado sabe lê-lo. Esse caminho sempre foi
+            // de produção — uma cobrança de sandbox nasce na Orders API e o id dela é alfanumérico.
             var legacyDetails = await TryGetLegacyPaymentDetailsAsync(
                 paymentId,
                 storeId: null,
+                useSandbox: false,
                 rawPayload,
                 ipAddress,
                 cancellationToken);
@@ -331,12 +381,15 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
                 cancellationToken);
         }
 
-        var orderDetails = await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(paymentId, cancellationToken);
+        var orderDetails = await _mercadoPagoCheckoutAdapter.GetOrderDetailsAsync(
+            paymentId,
+            useSandbox: isSandbox,
+            cancellationToken);
 
         return await ApplySubscriptionPaymentAsync(
             chargeId,
             paymentId,
-            MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails),
+            MercadoPagoPaymentMapping.ToSubscriptionGatewayPayment(orderDetails, isSandbox),
             ipAddress,
             cancellationToken);
     }
@@ -401,6 +454,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
     private async Task<MercadoPagoPaymentDetails?> TryGetLegacyPaymentDetailsAsync(
         string paymentId,
         Guid? storeId,
+        bool useSandbox,
         string rawPayload,
         string? ipAddress,
         CancellationToken cancellationToken)
@@ -410,6 +464,7 @@ public sealed class PaymentWebhookService : IPaymentWebhookService
             return await _mercadoPagoCheckoutAdapter.GetPaymentDetailsAsync(
                 paymentId,
                 storeId,
+                useSandbox,
                 cancellationToken);
         }
         catch (HttpRequestException exception) when (IsCredentialRefusal(exception))

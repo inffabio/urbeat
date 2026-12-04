@@ -232,6 +232,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ISellerSubscriptionStatusService, SellerSubscriptionStatusService>();
         services.AddScoped<ISubscriptionNotificationService, SubscriptionNotificationService>();
         services.AddScoped<ISubscriptionPaymentReconciler, SubscriptionPaymentReconciler>();
+        services.AddScoped<ISubscriptionPixApprovalSimulator, SubscriptionPixApprovalSimulator>();
         services.AddScoped<ISellerSubscriptionPaymentService, SellerSubscriptionPaymentService>();
         services.AddScoped<ICheckoutService, CheckoutService>();
         services.AddScoped<ICustomerOtpService, CustomerOtpService>();

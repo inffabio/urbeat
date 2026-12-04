@@ -177,6 +177,27 @@ if (Test-Path -LiteralPath $environmentScriptPath -PathType Leaf) {
     if ($environmentContent -notmatch 'api/webhooks/mercadopago') {
         $errors.Add("03-setup-environment.ps1 must derive MercadoPago__NotificationUrl from the public API URL.")
     }
+    # Sandbox das cobranças de assinatura: o backend usa apenas as credenciais de teste e falha
+    # fechado sem elas. O .env precisa sempre levar o flag (false por padrão) e, quando ligado, os
+    # três segredos são resolvidos do Vault pelo nome de display e o pagador é validado como conta
+    # de teste do Mercado Pago (@testuser.com) — misturar conta real e de teste é rejeitado.
+    foreach ($sandboxSecretName in @("MercadoPago__SandboxAccessToken", "MercadoPago__SandboxPublicKey", "MercadoPago__SandboxWebhooksSecret")) {
+        if ($environmentContent -notmatch [regex]::Escape($sandboxSecretName)) {
+            $errors.Add("03-setup-environment.ps1 must resolve the Vault secret '$sandboxSecretName' by exact display name.")
+        }
+    }
+    if ($environmentContent -notmatch 'MercadoPago__SandboxEnabled') {
+        $errors.Add("03-setup-environment.ps1 must always write MercadoPago__SandboxEnabled so turning sandbox off takes effect.")
+    }
+    if ($environmentContent -notmatch 'MercadoPago__SandboxPayerEmail') {
+        $errors.Add("03-setup-environment.ps1 must write MercadoPago__SandboxPayerEmail when sandbox is enabled.")
+    }
+    if ($environmentContent -notmatch '@testuser\.com') {
+        $errors.Add("03-setup-environment.ps1 must require a @testuser.com payer for the Mercado Pago sandbox.")
+    }
+    if ($environmentContent -notmatch '(?ms)if \(\$SandboxEnabled\)[\s\S]*?exit 1') {
+        $errors.Add("03-setup-environment.ps1 must fail closed when sandbox is enabled with an incomplete configuration.")
+    }
 } else {
     $errors.Add("03-setup-environment.ps1 is missing.")
 }

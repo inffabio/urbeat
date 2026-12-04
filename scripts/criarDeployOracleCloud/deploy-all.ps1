@@ -34,7 +34,25 @@ param(
     # de 24 h do gateway). Só semeia o parâmetro na primeira vez: depois disso a fonte é o dashboard
     # (Payment.MercadoPagoPixExpirationMinutes), que prevalece sobre este valor.
     [Parameter(Mandatory=$false)]
-    [int]$PixExpirationMinutes = 0
+    [int]$PixExpirationMinutes = 0,
+
+    # Forwarded to the environment step only. Sandbox do Mercado Pago para as cobranças de
+    # ASSINATURA: usa apenas as credenciais Sandbox* do Vault (falha fechada se faltar alguma) e o
+    # pagador de teste informado, que precisa ser uma conta @testuser.com.
+    [Parameter(Mandatory=$false)]
+    [bool]$SandboxEnabled = $false,
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerEmail = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerFirstName = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerLastName = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SandboxPayerCpf = ""
 )
 
 $commonParams = @{
@@ -55,6 +73,19 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedCommit)) {
 $environmentParams = @{}
 if ($PixExpirationMinutes -gt 0) {
     $environmentParams["PixExpirationMinutes"] = $PixExpirationMinutes
+}
+if ($SandboxEnabled) {
+    $environmentParams["SandboxEnabled"] = $true
+    $environmentParams["SandboxPayerEmail"] = $SandboxPayerEmail
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPayerFirstName)) {
+        $environmentParams["SandboxPayerFirstName"] = $SandboxPayerFirstName
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPayerLastName)) {
+        $environmentParams["SandboxPayerLastName"] = $SandboxPayerLastName
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SandboxPayerCpf)) {
+        $environmentParams["SandboxPayerCpf"] = $SandboxPayerCpf
+    }
 }
 
 $scriptRoot = $PSScriptRoot
