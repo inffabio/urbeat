@@ -368,15 +368,22 @@ pedido, que fica em `09`):
 2. `GET /api/subscriptions/my` devolve `currentCharge` e o script captura
    `chargeId` quando a variável está vazia.
 3. `GET /api/subscriptions/payment-brick?chargeId={{chargeId}}` devolve a chave
-   pública e o pagador para montar o Payment Brick no navegador.
+   pública e o pagador para montar o Payment Brick no navegador. `isSandbox`
+   informa se o Brick aponta para o ambiente de teste; com
+   `MercadoPago:SandboxEnabled=true` e `SandboxAccessToken`/`SandboxPublicKey`/
+   `SandboxPayerEmail` incompletos a rota falha fechada com `404`.
 4. `POST /api/subscriptions/charges/{{chargeId}}/payments` cria o PIX ou o cartão
    no Mercado Pago pela **Orders API** (`POST /v1/orders`); o valor é sempre o
    `amount` persistido no servidor. O `paymentId` da resposta e o
    `charge.gatewayPaymentId` são o id da order (`ORD…`, alfanumérico). O `issuerId`
    do corpo é aceito por compatibilidade com o Payment Brick, mas não é
-   encaminhado ao gateway.
+   encaminhado ao gateway. `isSandbox` (na resposta e em `charge`) indica o
+   ambiente de teste; com o sandbox ligado e configuração incompleta a rota
+   responde `400` em problem+json com
+   `detail: Pagamento indisponível: configuração de sandbox incompleta.`
 5. `GET /api/subscriptions/charges/{{chargeId}}` é o polling do estado da cobrança
-   e `GET /api/subscriptions/my/charges` o histórico deduplicado.
+   (o mesmo `CurrentSubscriptionChargeDto`, com `isSandbox`) e
+   `GET /api/subscriptions/my/charges` o histórico deduplicado.
 6. `POST /api/subscriptions/charges/{{chargeId}}/verify` ("já paguei, verificar
    agora") consulta o Mercado Pago pela order da cobrança e aplica o estado
    devolvido antes de responder; sem corpo, só a própria cobrança pode mudar.
@@ -438,7 +445,10 @@ repositório.
 - `POST /api/webhooks/mercadopago` exige a assinatura `x-signature` no formato
   `ts=<epoch>,v1=<HMAC hex>` e o `x-request-id` do Mercado Pago. O manifesto é
   `id:[data.id];request-id:[x-request-id];ts:[ts];`, calculado com
-  `MercadoPago:WebhooksSecret`; o `data.id` vem da query string. O `ts` é aceito
+  `MercadoPago:WebhooksSecret` ou, para entregas do ambiente de teste, com
+  `MercadoPago:SandboxWebhooksSecret`; os dois segredos são testados em
+  sequência (produção primeiro, sandbox depois) porque a assinatura não diz de
+  qual ambiente veio. O `data.id` vem da query string. O `ts` é aceito
   em segundos ou milissegundos — a magnitude não entra no manifesto, só precisa
   ser lida corretamente. Assinatura ausente, malformada, divergente ou fora da
   janela de 5 minutos responde `401`.
@@ -451,14 +461,22 @@ repositório.
   `x-signature={{mercadoPagoWebhookSignature}}` e
   `x-request-id={{mercadoPagoRequestId}}`; preencha as duas variáveis na sessão
   com valores coerentes, porque a coleção não tem como calcular o HMAC. Sem
-  `MercadoPago:WebhooksSecret` configurado a rota falha fechada: só aceita em
+  `MercadoPago:WebhooksSecret` nem `MercadoPago:SandboxWebhooksSecret`
+  configurados a rota falha fechada: só aceita em
   `Development` (com aviso no log); em qualquer outro ambiente responde `401` e
   registra erro. Isso evita que uma requisição forjada aprove um pagamento.
 - O roteamento para o gateway é DB-first: primeiro a cobrança de assinatura por
   `GatewayPaymentId`, depois o pedido por `Payments.GatewayTransactionId`. Quando
   nenhum dos dois é dono do id, o formato decide: id alfanumérico (`ORD…`) é lido
   pela Orders API (`GET /v1/orders/{id}`) e id só de dígitos pela API legada
-  (`GET /v1/payments/{id}`). A falha de leitura depende do caminho: order
+  (`GET /v1/payments/{id}`). A order sem vínculo é lida primeiro no **ambiente de
+  teste** quando `MercadoPago:SandboxEnabled` e `SandboxAccessToken` estão
+  configurados, e relida em produção quando o teste responde `404` — cada
+  ambiente do Mercado Pago não conhece o id do outro, e é assim que a order de
+  teste cuja resposta de criação se perdeu ainda é encontrada. Sem o token de
+  teste essa leitura no sandbox é pulada: é apenas leitura, e transformá-la em
+  erro faria o Mercado Pago reenviar a mesma entrega para sempre. A falha de
+  leitura depende do caminho: order
   desconhecida (`404`) sem vínculo com cobrança é registrada em
   `PaymentWebhookEvents` e em `AuditLog` (`event =
   MercadoPagoWebhookPaymentNotFound`) e respondida com `200`, para o Mercado Pago

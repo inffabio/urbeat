@@ -122,7 +122,8 @@
       "subfolders": [
         "Mercado Pago",
         "Asaas",
-        "WhatsApp"
+        "WhatsApp",
+        "Simulação local"
       ]
     },
     {
@@ -821,6 +822,10 @@
     "POST /api/webhooks/mercadopago": {
       "feature": "13",
       "subfolder": "Mercado Pago"
+    },
+    "POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve": {
+      "feature": "13",
+      "subfolder": "Simulação local"
     },
     "POST /api/webhooks/asaas": {
       "feature": "13",

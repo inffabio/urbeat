@@ -28,6 +28,7 @@ function Get-DescriptionField([string]$description, [string]$label) {
     return $null
 }
 
+$localPixApprovalName = 'POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve'
 $expectedGuardNames = @(
     'POST /api/auth/register/customer',
     'POST /api/auth/register/seller',
@@ -89,6 +90,7 @@ $expectedGuardNames = @(
     'DELETE /api/LandingPageContent/{id}',
     'POST /api/webhooks/mercadopago',
     'POST /api/webhooks/asaas',
+    $localPixApprovalName,
     'POST /api/admin/administrators',
     'PUT /api/admin/administrators/{id}/email',
     'POST /api/admin/administrators/{id}/invitation/resend',
@@ -127,7 +129,7 @@ $allowlistPosts = @(
 )
 
 $environmentCatalog = @(
-    @('runMode','default'), @('allowWebhooks','default'), @('lastLoginRole','default'),
+    @('runMode','default'), @('allowWebhooks','default'), @('allowLocalPixApproval','default'), @('lastLoginRole','default'),
     @('baseUrl','default'), @('webBaseUrl','default'), @('webhookPublicUrl','default'),
     @('cep','default'), @('neighborhood','default'), @('cuisineType','default'),
     @('storePath','default'), @('storeSlug','default'), @('landingSection','default'),
@@ -159,7 +161,7 @@ $environmentCatalog = @(
     @('storeContextToken','secret')
 )
 
-$allowedNonEmptyEnvironmentValues = @('baseUrl','webBaseUrl','runMode','allowWebhooks')
+$allowedNonEmptyEnvironmentValues = @('baseUrl','webBaseUrl','runMode','allowWebhooks','allowLocalPixApproval')
 
 # A recuperacao administrativa resolve a URL no Postman Vault; as demais requisicoes
 # continuam presas a `baseUrl`. O valor de `apibaseUrl` nunca entra no repositorio.
@@ -229,8 +231,13 @@ foreach ($folder in $folders) {
         }
     }
 }
-if ($subfolderCount -ne 47) { Fail "subpastas esperadas=47 encontradas=$subfolderCount" }
-if ($requests.Count -ne 219) { Fail "requisicoes esperadas=219 encontradas=$($requests.Count)" }
+if ($subfolderCount -ne 48) { Fail "subpastas esperadas=48 encontradas=$subfolderCount" }
+if ($requests.Count -ne 220) { Fail "requisicoes esperadas=220 encontradas=$($requests.Count)" }
+$localPixRequests = @($requests | Where-Object Name -eq $localPixApprovalName)
+if ($localPixRequests.Count -ne 1 -or $null -ne $localPixRequests[0].Request.body -or
+    $localPixRequests[0].Item.protocolProfileBehavior.followRedirects -ne $false) {
+    Fail 'simulacao PIX deve ter uma unica requisicao sem corpo e sem seguir redirecionamentos'
+}
 
 $duplicateIds = @($allIds | Group-Object | Where-Object Count -gt 1)
 foreach ($g in $duplicateIds) { Fail "id duplicado: $($g.Name)" }
@@ -495,7 +502,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 86) { Fail "guard destructive esperado=86 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 87) { Fail "guard destructive esperado=87 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 
@@ -590,11 +597,22 @@ if ($VerifyGuard -and $null -ne $guardText) {
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             [System.IO.File]::WriteAllText($guardFile, $guardText, $utf8NoBom)
             $requestPayload = @($requests | ForEach-Object {
-                [pscustomobject]@{
+                $payloadItem = [ordered]@{
                     name = $_.Name
                     method = [string]$_.Request.method
                     path = '/' + (@($_.Request.url.path) -join '/')
                 }
+                # A simulacao PIX so executa no ambiente local documentado: runMode=destructive,
+                # allowWebhooks=true, allowLocalPixApproval=true, baseUrl em loopback e cobranca
+                # resolvida. A matriz avalia a classificacao nesse ambiente; host remoto, opt-in
+                # ausente e cobranca nao resolvida tem casos sinteticos proprios logo abaixo.
+                if ($_.Name -eq $localPixApprovalName) {
+                    $payloadItem.baseUrl = 'http://localhost:5000'
+                    $payloadItem.chargeId = '40000000-2000-4000-8000-000000000001'
+                    $payloadItem.allowLocalPixApproval = 'true'
+                    $payloadItem.allowWebhooksInDestructive = 'true'
+                }
+                [pscustomobject]$payloadItem
             })
             [System.IO.File]::WriteAllText($requestsFile, (ConvertTo-Json -InputObject $requestPayload -Compress -Depth 5), $utf8NoBom)
             $driver = @'
@@ -609,8 +627,15 @@ function decide(req, mode, allow) {
       get(k) {
         if (k === 'runMode') return mode;
         if (k === 'allowWebhooks') return allow;
+        if (k === 'allowLocalPixApproval') return req.allowLocalPixApproval;
         if (k === 'baseUrl') return req.baseUrl === undefined ? 'https://api.urbeat.com.br' : req.baseUrl;
         return '';
+      }
+    },
+    variables: {
+      replaceIn(value) {
+        return value.replace(/\{\{baseUrl\}\}/g, req.resolvedBaseUrl ?? pm.environment.get('baseUrl'))
+          .replace(/\{\{chargeId\}\}/g, req.chargeId ?? '{{chargeId}}');
       }
     },
     request: {
@@ -634,7 +659,7 @@ for (const req of requests) {
   matrix[req.name] = {
     'read-only': decide(req, 'read-only', 'false'),
     write: decide(req, 'write', 'false'),
-    destructive: decide(req, 'destructive', 'false'),
+    destructive: decide(req, 'destructive', req.allowWebhooksInDestructive ?? 'false'),
     webhooks: decide(req, 'destructive', 'true'),
     invalid: decide(req, 'lixo', 'false')
   };
@@ -656,6 +681,25 @@ const cases = [
   { label: 'vault-recovery-read-only', name: 'POST /api/auth/admin/recover-password', method: 'POST', path: '/api/auth/admin/recover-password', mode: 'read-only', allow: 'false', expected: true },
   { label: 'vault-exception-only-recovery', name: 'POST /api/auth/forgot-password', method: 'POST', path: '/api/auth/forgot-password', absolute: 'https://api-recovery.example', mode: 'destructive', allow: 'true', expected: true }
 ];
+const localPix = {
+  name: 'POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve',
+  method: 'POST', path: '/api/test/webhooks/subscriptions/pix/{{chargeId}}/approve',
+  chargeId: '40000000-2000-4000-8000-000000000001', baseUrl: 'http://localhost:5000',
+  mode: 'destructive', allow: 'true', allowLocalPixApproval: 'true'
+};
+cases.push(
+  { ...localPix, label: 'local-pix-allowed', expected: false },
+  { ...localPix, label: 'local-pix-ipv4', baseUrl: 'http://127.0.0.1:5000', expected: false },
+  { ...localPix, label: 'local-pix-ipv6', baseUrl: 'https://[::1]:7274', expected: false },
+  { ...localPix, label: 'local-pix-read-only', mode: 'read-only', expected: true },
+  { ...localPix, label: 'local-pix-write', mode: 'write', expected: true },
+  { ...localPix, label: 'local-pix-webhooks-disabled', allow: 'false', expected: true },
+  { ...localPix, label: 'local-pix-opt-in-missing', allowLocalPixApproval: undefined, expected: true },
+  { ...localPix, label: 'local-pix-remote-base', baseUrl: 'https://remote.example', expected: true },
+  { ...localPix, label: 'local-pix-resolved-remote', resolvedBaseUrl: 'https://remote.example', expected: true },
+  { ...localPix, label: 'local-pix-ambiguous-host', resolvedBaseUrl: 'http://localhost@remote.example', expected: true },
+  { ...localPix, label: 'local-pix-unresolved-charge', chargeId: undefined, expected: true }
+);
 for (const item of cases) {
   synthetic[item.label] = { blocked: decide(item, item.mode, item.allow), expected: item.expected };
 }

@@ -3510,7 +3510,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetPaymentBrickConfiguration\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: SubscriptionPaymentBrickConfigurationDto (publicKey, chargeId, planName, amount, amountInCents, payerEmail, payerFirstName, payerLastName, maxInstallments) para montar o Payment Brick no navegador. Pagar a mensalidade não é delegável: a policy é SellerOnly e X-Admin-Store-Context não se aplica. Cobrança inexistente, já paga/cancelada ou de outra loja responde 404, assim como conta de lojista sem e-mail; payerFirstName/payerLastName fazem parte do contrato mas hoje vêm nulos."
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetPaymentBrickConfiguration\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: SubscriptionPaymentBrickConfigurationDto (publicKey, chargeId, planName, amount, amountInCents, payerEmail, payerFirstName, payerLastName, maxInstallments, isSandbox) para montar o Payment Brick no navegador. Pagar a mensalidade não é delegável: a policy é SellerOnly e X-Admin-Store-Context não se aplica. Com MercadoPago:SandboxEnabled=false, isSandbox=false e publicKey/payerEmail vêm das credenciais de produção; payerFirstName/payerLastName fazem parte do contrato e vêm nulos. Com MercadoPago:SandboxEnabled=true, a configuração usa MercadoPago:SandboxPublicKey e o comprador de teste SandboxPayerEmail/SandboxPayerFirstName/SandboxPayerLastName, e isSandbox=true: qualquer pagamento criado pela tela vai para o ambiente de teste do Mercado Pago. Com o sandbox ligado e SandboxAccessToken/SandboxPublicKey/SandboxPayerEmail incompletos a rota falha fechada com 404 (o Brick não é oferecido) e registra em log as chaves faltantes; nunca cai para as credenciais de produção. Cobrança inexistente, já paga/cancelada ou de outra loja responde 404, assim como conta de lojista sem e-mail (o Brick exige payerEmail)."
               },
               "response": []
             },
@@ -3549,7 +3549,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CreateChargePayment\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; {{chargeId}} de uma cobrança em aberto da própria loja; {{sellerDocument}} com CPF sintético de teste (obrigatório no PIX, opcional no cartão).\nEfeitos: cria o pagamento da mensalidade no Mercado Pago pela Orders API (POST /v1/orders; o id da order começa com ORD e é alfanumérico) e reconcilia a cobrança (paymentMethod 1=Pix, 2=CreditCard). O valor cobrado é sempre o amount persistido no servidor, nunca o do corpo. Cartão usa cardToken do Payment Brick; PIX devolve QR Code/copia-e-cola. No cartão, cardToken e paymentMethodId do Payment Brick são obrigatórios e installments fica entre 1 e 12; no PIX o payerCpf precisa ter 11 dígitos. issuerId é aceito por compatibilidade com o contrato do Payment Brick, mas não é encaminhado: a Orders API não aceita issuer_id em payment_method. Cobrança inexistente/de outra loja responde 404, cobrança já paga/cancelada ou com pagamento pendente vivo responde 409, corpo inválido ou erro HTTP não-transporte do gateway 400 e falha de transporte/indisponibilidade 502. Recusa do gateway (cartão negado) é 200 com charge.status=Failed e o motivo em charge.statusLabel; a cobrança continua pagável (charge.isPayable=true).\nCaptura: nenhuma\nResposta: CreateSubscriptionChargePaymentResponseDto (charge com o estado mais recente da cobrança para atualizar QR Code/status na tela, paymentId, status bruto do gateway, statusDetail e isSimulated). paymentId é o id da order (ORD…, alfanumérico), o mesmo valor gravado em charge.gatewayPaymentId; é ele que o webhook devolve em data.id e que o polling compara com gatewayPaymentId.\nManual: sim\nAVISO: com o gateway fora de simulação o pagamento é cobrado de verdade. NUNCA execute na OCI.",
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CreateChargePayment\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; {{chargeId}} de uma cobrança em aberto da própria loja; {{sellerDocument}} com CPF sintético de teste (obrigatório no PIX, opcional no cartão).\nEfeitos: cria o pagamento da mensalidade no Mercado Pago pela Orders API (POST /v1/orders; o id da order começa com ORD e é alfanumérico) e reconcilia a cobrança (paymentMethod 1=Pix, 2=CreditCard). O valor cobrado é sempre o amount persistido no servidor, nunca o do corpo. Cartão usa cardToken do Payment Brick; PIX devolve QR Code/copia-e-cola. No cartão, cardToken e paymentMethodId do Payment Brick são obrigatórios e installments fica entre 1 e 12; no PIX o payerCpf precisa ter 11 dígitos. issuerId é aceito por compatibilidade com o contrato do Payment Brick, mas não é encaminhado: a Orders API não aceita issuer_id em payment_method. Cobrança inexistente/de outra loja responde 404, cobrança já paga/cancelada ou com pagamento pendente vivo responde 409, corpo inválido ou erro HTTP não-transporte do gateway 400 e falha de transporte/indisponibilidade 502. Recusa do gateway (cartão negado) é 200 com charge.status=Failed e o motivo em charge.statusLabel; a cobrança continua pagável (charge.isPayable=true).\nCaptura: nenhuma\nResposta: CreateSubscriptionChargePaymentResponseDto (charge com o estado mais recente da cobrança para atualizar QR Code/status na tela, paymentId, status bruto do gateway, statusDetail, isSimulated e isSandbox). isSandbox (na resposta e em charge) é true quando o pagamento foi enviado ao ambiente de teste do Mercado Pago (MercadoPago:SandboxEnabled); a cobrança grava o flag na primeira tentativa — inclusive quando ela falha por transporte, porque uma order de teste pode ter sido criada — e é ele que decide por qual credencial o webhook, o GET da cobrança, o verify e o pix/cancel releem aquele pagamento. Com o sandbox ligado, o pagamento usa SandboxAccessToken e o payer de teste (SandboxPayerEmail/SandboxPayerCpf); com SandboxAccessToken/SandboxPublicKey/SandboxPayerEmail incompletos a rota falha fechada com 400 em problem+json, com a mensagem em detail: Pagamento indisponível: configuração de sandbox incompleta. paymentId é o id da order (ORD…, alfanumérico), o mesmo valor gravado em charge.gatewayPaymentId; é ele que o webhook devolve em data.id e que o polling compara com gatewayPaymentId.\nManual: sim\nAVISO: com o gateway fora de simulação o pagamento é cobrado de verdade. NUNCA execute na OCI.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"paymentMethod\": 1,\n  \"cardToken\": null,\n  \"paymentMethodId\": null,\n  \"paymentTypeId\": null,\n  \"installments\": null,\n  \"issuerId\": null,\n  \"payerCpf\": \"{{sellerDocument}}\"\n}",
@@ -3596,7 +3596,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetCharge\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: CurrentSubscriptionChargeDto (o mesmo objeto charge devolvido por POST /api/subscriptions/charges/{chargeId}/payments), usado no polling enquanto o PIX aguarda pagamento. Status 1=AwaitingGateway, 2=Pending, 3=Paid, 4=Failed, 5=Cancelled; isPayable indica se a cobrança ainda aceita um novo pagamento. gatewayPaymentId é o id do gateway: o id da order (ORD…, alfanumérico) quando o pagamento foi criado pela Orders API, ou um id numérico apenas em cobranças antigas criadas pela API legada de payments. É o valor que o webhook reenvia em data.id. Cobrança inexistente ou de outra loja responde 404."
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.GetCharge\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida.\nEfeitos: nenhum.\nCaptura: nenhuma\nResposta: CurrentSubscriptionChargeDto (o mesmo objeto charge devolvido por POST /api/subscriptions/charges/{chargeId}/payments), usado no polling enquanto o PIX aguarda pagamento. Status 1=AwaitingGateway, 2=Pending, 3=Paid, 4=Failed, 5=Cancelled; isPayable indica se a cobrança ainda aceita um novo pagamento; isSandbox=true indica que a cobrança foi criada no ambiente de teste do Mercado Pago; não há consulta ao gateway nesta rota (é leitura de banco). gatewayPaymentId é o id do gateway: o id da order (ORD…, alfanumérico) quando o pagamento foi criado pela Orders API, ou um id numérico apenas em cobranças antigas criadas pela API legada de payments. É o valor que o webhook reenvia em data.id. Cobrança inexistente ou de outra loja responde 404."
               },
               "response": []
             },
@@ -3635,7 +3635,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.VerifyCharge\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: consulta ativamente o Mercado Pago pelo pagamento da cobrança (Orders API GET /v1/orders/{id}; a API legada de payments só é usada para ids numéricos) e aplica o estado devolvido antes de responder. Sem corpo — chargeId é a única entrada; só a própria cobrança pode mudar de estado.\nCaptura: nenhuma\nResposta: VerifySubscriptionChargeResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, paymentConfirmed, unverifiable e notice). notice é mensagem pt-BR informativa para status da tela, nunca erro de formulário, e pode ser null quando a cobrança já está paga/cancelada. Cobrança inexistente ou de outra loja responde 404; falha de transporte ou resposta ilegível do gateway responde 502 em problem+json com a mensagem em detail."
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.VerifyCharge\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: consulta ativamente o Mercado Pago pelo pagamento da cobrança (Orders API GET /v1/orders/{id}; a API legada de payments só é usada para ids numéricos) com a credencial de produção ou de teste conforme o isSandbox gravado na cobrança — exceto id numérico da API legada, que só existe em produção e é sempre lido com a credencial de produção — e aplica o estado devolvido antes de responder. Sem corpo — chargeId é a única entrada; só a própria cobrança pode mudar de estado.\nCaptura: nenhuma\nResposta: VerifySubscriptionChargeResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, paymentConfirmed, unverifiable e notice). notice é mensagem pt-BR informativa para status da tela, nunca erro de formulário, e pode ser null quando a cobrança já está paga/cancelada. Cobrança inexistente ou de outra loja responde 404; falha de transporte ou resposta ilegível do gateway responde 502 em problem+json com a mensagem em detail."
               },
               "response": []
             },
@@ -3675,7 +3675,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CancelChargePix\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: chama o Mercado Pago para cancelar o PIX em andamento da cobrança (Orders API POST /v1/orders/{id}/cancel seguido de GET /v1/orders/{id}) e, quando o gateway cancela, devolve a cobrança a AwaitingGateway para liberar o pagamento com cartão. Sem corpo — chargeId é a única entrada. Usa o mesmo lock de POST /api/subscriptions/charges/{chargeId}/payments, então repetir a chamada é seguro: fora de Pending a resposta sai do banco sem consultar o gateway.\nCaptura: nenhuma\nResposta: CancelSubscriptionChargePixResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, cancelled, paymentConfirmed e notice). gatewayChecked=true só quando o Mercado Pago foi chamado e respondeu; cancelled=true quando o PIX foi cancelado nesta requisição e a cobrança voltou a AwaitingGateway; paymentConfirmed=true quando o PIX já havia sido pago (a cobrança nunca é descartada). notice é mensagem pt-BR para role=status, nunca erro de formulário, e pode ser null. O 200 também cobre PIX já pago e cancelamento aceito com o estado ainda não refletido (cancelled=false). Cobrança inexistente ou de outra loja responde 404; cobrança Pending sem gatewayPaymentId, cartão em análise, id numérico da API legada ou recusa do gateway responde 409 em problem+json com a mensagem em detail; falha de transporte ou credencial recusada pelo gateway responde 502 em problem+json com a mensagem em detail.\nManual: sim"
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.CancelChargePix\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; variável {{chargeId}} preenchida com uma cobrança em aberto da própria loja.\nEfeitos: chama o Mercado Pago para cancelar o PIX em andamento da cobrança (Orders API POST /v1/orders/{id}/cancel seguido de GET /v1/orders/{id}) com a credencial de produção ou de teste conforme o isSandbox gravado na cobrança e, quando o gateway cancela, devolve a cobrança a AwaitingGateway para liberar o pagamento com cartão. Sem corpo — chargeId é a única entrada. Usa o mesmo lock de POST /api/subscriptions/charges/{chargeId}/payments, então repetir a chamada é seguro: fora de Pending a resposta sai do banco sem consultar o gateway.\nCaptura: nenhuma\nResposta: CancelSubscriptionChargePixResponseDto (charge com o CurrentSubscriptionChargeDto completo persistido, gatewayChecked, cancelled, paymentConfirmed e notice). gatewayChecked=true só quando o Mercado Pago foi chamado e respondeu; cancelled=true quando o PIX foi cancelado nesta requisição e a cobrança voltou a AwaitingGateway; paymentConfirmed=true quando o PIX já havia sido pago (a cobrança nunca é descartada). notice é mensagem pt-BR para role=status, nunca erro de formulário, e pode ser null. O 200 também cobre PIX já pago e cancelamento aceito com o estado ainda não refletido (cancelled=false). Cobrança inexistente ou de outra loja responde 404; cobrança Pending sem gatewayPaymentId, cartão em análise, id numérico da API legada ou recusa do gateway responde 409 em problem+json com a mensagem em detail; falha de transporte ou credencial recusada pelo gateway responde 502 em problem+json com a mensagem em detail.\nManual: sim"
               },
               "response": []
             },
@@ -10224,7 +10224,7 @@
     {
       "id": "80a252ae-60ab-5635-bdb4-040414c6c204",
       "name": "13 · Webhooks",
-      "description": "Callbacks de provedores de pagamento/assinatura. Executar apenas localmente com opt-in explícito.",
+      "description": "Callbacks de provedores e simulação local de mensalidade. Executar apenas localmente com opt-in explícito.",
       "item": [
         {
           "id": "62b4e6c7-084e-5459-b010-7272679fcfda",
@@ -10274,7 +10274,7 @@
                 "auth": {
                   "type": "noauth"
                 },
-                "description": "Feature: 13 · Webhooks / Mercado Pago\nController: Webhooks.MercadoPago\nAuth: No Auth\nClassificação: webhook\nPré-requisitos: {{gatewayTransactionId}} com o data.id do evento; {{mercadoPagoRequestId}} igual ao x-request-id; {{mercadoPagoWebhookSignature}} com o valor completo do header x-signature no formato ts=<epoch>,v1=<HMAC-SHA256 hex>, calculado com MercadoPago:WebhooksSecret sobre id:[data.id];request-id:[x-request-id];ts:[ts];. O ts pode vir em segundos ou milissegundos: a magnitude não entra no manifesto, só precisa ser lida corretamente. Para cobrança de assinatura, use o paymentId/charge.gatewayPaymentId devolvido por POST /api/subscriptions/charges/{chargeId}/payments (id de order, ORD…); para pagamento de pedido, use o gatewayTransactionId capturado em POST /api/payments/order. Em local, MercadoPago:AllowSimulation=true para o caminho simulado (a cobrança simulada da assinatura usa uma order ORDSIM… e o adapter devolve approved na leitura da order).\nEfeitos: valida a assinatura (janela de 5 minutos) e processa o pagamento cujo id vem do data.id da query, que é a fonte da verdade por ser o único id coberto pela assinatura. O id do corpo continua aceito como fallback quando a query não traz id (notificações por tópico); se os dois divergirem, a query prevalece e a divergência é registrada no log. Pode alterar pagamento de pedido ou cobrança de assinatura existente. O roteamento é DB-first: procura a cobrança de assinatura por GatewayPaymentId, depois o pedido por Payments.GatewayTransactionId; quando nenhum dos dois é dono do id, o formato decide a leitura — alfanumérico (ORD…) vai para GET /v1/orders/{id} (Orders API) e só dígitos para GET /v1/payments/{id} (API legada de pagamentos de pedido). Order desconhecida (404) sem vínculo com cobrança é registrada em PaymentWebhookEvents e na auditoria (MercadoPagoWebhookPaymentNotFound) e respondida com 200, para o Mercado Pago parar de reentregar, enquanto 401/403/5xx da Orders API continuam propagando; quando a order já está vinculada a uma cobrança (gatewayPaymentId ORD…), o 404 propaga (500, reentrega) para não descartar a confirmação de um pagamento que o gateway ainda não replica; no payment legado 401/403 são terminais (a aplicação está registrada para a Orders API e o endpoint legado recusa ids numéricos): o evento é gravado com EventKey {id}:unreadable, auditado como MercadoPagoWebhookPaymentUnreadable e respondido com 200 de forma idempotente, e 404/5xx/falha de rede continuam propagando. Reentrega duplicada também responde { \"received\": true }.\nCaptura: nenhuma\nManual: sim\nAVISO: assinatura ausente, inválida ou fora da janela responde 401; sem MercadoPago:WebhooksSecret configurado a rota só aceita em Development e, em qualquer outro ambiente, responde 401 e registra erro no log. Execute apenas em ambiente local descartável, com runMode=destructive e allowWebhooks=true. NUNCA execute na OCI.",
+                "description": "Feature: 13 · Webhooks / Mercado Pago\nController: Webhooks.MercadoPago\nAuth: No Auth\nClassificação: webhook\nPré-requisitos: {{gatewayTransactionId}} com o data.id do evento; {{mercadoPagoRequestId}} igual ao x-request-id; {{mercadoPagoWebhookSignature}} com o valor completo do header x-signature no formato ts=<epoch>,v1=<HMAC-SHA256 hex>, calculado com MercadoPago:WebhooksSecret ou, para entregas do ambiente de teste, com MercadoPago:SandboxWebhooksSecret sobre id:[data.id];request-id:[x-request-id];ts:[ts];. Os dois segredos são testados em sequência, produção primeiro e sandbox depois, e a assinatura não diz de qual ambiente veio; o formato do manifest e dos headers é o mesmo. O ts pode vir em segundos ou milissegundos: a magnitude não entra no manifesto, só precisa ser lida corretamente. Para cobrança de assinatura, use o paymentId/charge.gatewayPaymentId devolvido por POST /api/subscriptions/charges/{chargeId}/payments (id de order, ORD…); para pagamento de pedido, use o gatewayTransactionId capturado em POST /api/payments/order. Em local, MercadoPago:AllowSimulation=true para o caminho simulado (a cobrança simulada da assinatura usa uma order ORDSIM… e o adapter devolve approved na leitura da order).\nEfeitos: valida a assinatura (janela de 5 minutos) e processa o pagamento cujo id vem do data.id da query, que é a fonte da verdade por ser o único id coberto pela assinatura. O id do corpo continua aceito como fallback quando a query não traz id (notificações por tópico); se os dois divergirem, a query prevalece e a divergência é registrada no log. Pode alterar pagamento de pedido ou cobrança de assinatura existente. O roteamento é DB-first: procura a cobrança de assinatura por GatewayPaymentId, depois o pedido por Payments.GatewayTransactionId; quando nenhum dos dois é dono do id, o formato decide a leitura — alfanumérico (ORD…) vai para GET /v1/orders/{id} (Orders API), lida primeiro no ambiente de teste quando MercadoPago:SandboxEnabled e SandboxAccessToken estão configurados e relida em produção quando o teste responde 404 — cada ambiente do Mercado Pago não conhece o id do outro, e é assim que a order de teste cuja resposta de criação se perdeu ainda é encontrada; sem o token de teste a leitura no sandbox é pulada, porque é apenas leitura e transformá-la em erro faria o Mercado Pago reenviar a mesma entrega para sempre. Só dígitos vão para GET /v1/payments/{id} (API legada de pagamentos de pedido). Order desconhecida (404) sem vínculo com cobrança é registrada em PaymentWebhookEvents e na auditoria (MercadoPagoWebhookPaymentNotFound) e respondida com 200, para o Mercado Pago parar de reentregar, enquanto 401/403/5xx da Orders API continuam propagando; quando a order já está vinculada a uma cobrança (gatewayPaymentId ORD…), o 404 propaga (500, reentrega) para não descartar a confirmação de um pagamento que o gateway ainda não replica; no payment legado 401/403 são terminais (a aplicação está registrada para a Orders API e o endpoint legado recusa ids numéricos): o evento é gravado com EventKey {id}:unreadable, auditado como MercadoPagoWebhookPaymentUnreadable e respondido com 200 de forma idempotente, e 404/5xx/falha de rede continuam propagando. Reentrega duplicada também responde { \"received\": true }.\nCaptura: nenhuma\nManual: sim\nAVISO: assinatura ausente, inválida ou fora da janela responde 401; sem MercadoPago:WebhooksSecret nem MercadoPago:SandboxWebhooksSecret configurados a rota só aceita em Development e, em qualquer outro ambiente, responde 401 e registra erro no log. Execute apenas em ambiente local descartável, com runMode=destructive e allowWebhooks=true. NUNCA execute na OCI.",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"id\": 123456789,\n  \"live_mode\": false,\n  \"type\": \"payment\",\n  \"action\": \"payment.updated\",\n  \"data\": {\n    \"id\": \"{{gatewayTransactionId}}\"\n  }\n}",
@@ -10443,6 +10443,56 @@
                     }
                   }
                 }
+              },
+              "response": []
+            }
+          ]
+        },
+        {
+          "id": "669ee80b-78d5-4ad7-98e2-359d99cda880",
+          "name": "Simulação local",
+          "item": [
+            {
+              "id": "e66d01fa-bef8-40a1-8436-76c6f8a6d098",
+              "name": "POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve",
+              "protocolProfileBehavior": {
+                "followRedirects": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/test/webhooks/subscriptions/pix/{{chargeId}}/approve",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "test",
+                    "webhooks",
+                    "subscriptions",
+                    "pix",
+                    "{{chargeId}}",
+                    "approve"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 13 · Webhooks / Simulação local\nController: TestWebhooks.ApproveSubscriptionPix\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: API em Development, conexão direta em loopback, banco local descartável, habilitação para a loja de teste e {{chargeId}} de um PIX pendente gerado pelo simulador do urbeat. Selecione o ambiente local com runMode=destructive, allowWebhooks=true e allowLocalPixApproval=true. Requisição sem corpo.\nEfeitos: baixa a mensalidade no banco local, sem chamar o Mercado Pago. A primeira aplicação retorna alreadyPaid=false; a repetição retorna alreadyPaid=true com o mesmo paidAtUtc.\nCaptura: nenhuma\nManual: sim\nAVISO: use apenas Send, sem Runner, proxy ou túnel. NUNCA execute na OCI."
               },
               "response": []
             }
@@ -10667,6 +10717,22 @@
           "  const rawMode = String(pm.environment.get('runMode') || 'read-only').toLowerCase();",
           "  const mode = (rawMode === 'write' || rawMode === 'destructive') ? rawMode : 'read-only';",
           "  const allowWebhooks = String(pm.environment.get('allowWebhooks') || 'false') === 'true';",
+          "  const localPixApproval = 'POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve';",
+          "  const isLocalPixApproval = name === localPixApproval;",
+          "  if (isLocalPixApproval) {",
+          "    const allowLocalPixApproval = String(pm.environment.get('allowLocalPixApproval') || 'false') === 'true';",
+          "    if (mode !== 'destructive' || !allowWebhooks || !allowLocalPixApproval) {",
+          "      block('a simulação PIX exige modo destructive e os dois opt-ins');",
+          "    }",
+          "    // Aceita apenas a forma canônica: sem userinfo, query, fragmento ou path adicional.",
+          "    const loopback = /https?:[/][/](?:localhost|127[.]0[.]0[.]1|\\[::1\\])(?::[0-9]{1,5})?/.source;",
+          "    const chargeGuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';",
+          "    const localBase = new RegExp('^' + loopback + '$(?![\\\\s\\\\S])', 'i');",
+          "    const localApprovalUrl = new RegExp('^' + loopback + '/api/test/webhooks/subscriptions/pix/' + chargeGuid + '/approve$(?![\\\\s\\\\S])', 'i');",
+          "    if (!localBase.test(envBase) || !localApprovalUrl.test(pm.variables.replaceIn(rawUrl))) {",
+          "      block('a simulação PIX exige destino direto em loopback e GUID de cobrança resolvido');",
+          "    }",
+          "  }",
           "",
           "  const readOnlyPosts = new Set([",
           "    'POST /api/auth/login/customer',",
@@ -10738,6 +10804,7 @@
           "    'DELETE /api/LandingPageContent/{id}',",
           "    'POST /api/webhooks/mercadopago',",
           "    'POST /api/webhooks/asaas',",
+          "    'POST /api/test/webhooks/subscriptions/pix/{chargeId}/approve',",
           "    'POST /api/admin/administrators',",
           "    'PUT /api/admin/administrators/{id}/email',",
           "    'POST /api/admin/administrators/{id}/invitation/resend',",

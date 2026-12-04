@@ -5,6 +5,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Hangfire;
+using Hangfire.InMemory;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -32,6 +36,218 @@ public sealed class SellerSubscriptionPaymentFlowTests : IClassFixture<TestWebAp
     public SellerSubscriptionPaymentFlowTests(TestWebApplicationFactory factory)
     {
         _factory = factory;
+    }
+
+    [Theory]
+    [InlineData("Development", false, true)]
+    [InlineData("Development", true, false)]
+    [InlineData("Production", true, true)]
+    public async Task TestPixApproval_IsNotRoutedUnlessExplicitlyEnabledForALocalTestStore(
+        string environment, bool enabled, bool hasStore)
+    {
+        using var host = CreatePixApprovalHost(environment, enabled, hasStore ? Guid.NewGuid() : null);
+        using var client = host.CreateClient(new() { AllowAutoRedirect = false });
+
+        var response = await client.PostAsync(TestPixApprovalUrl(Guid.NewGuid()), null);
+
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task TestPixApproval_RequiresLocalAdminAndDoesNotRevealChargesFromOtherStores()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+        var chargeId = seller.Charge.ChargeId;
+        var otherStoreId = Guid.NewGuid();
+        using var host = CreatePixApprovalHost("Development", true, otherStoreId);
+        using var client = host.CreateClient(new() { AllowAutoRedirect = false });
+        host.Services.GetRequiredService<IWebHostEnvironment>().EnvironmentName.Should().Be("Development");
+        host.Services.GetRequiredService<IConfiguration>()["Testing:SubscriptionPixApproval:StoreId"]
+            .Should().Be(otherStoreId.ToString());
+
+        var anonymous = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        anonymous.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        client.DefaultRequestHeaders.Authorization = seller.Client.DefaultRequestHeaders.Authorization;
+        var sellerResponse = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        sellerResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        await AuthenticateTestAdminAsync(client);
+        var outsideStore = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        outsideStore.StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using var remoteHost = CreatePixApprovalHost("Development", true, seller.StoreId, IPAddress.Parse("192.0.2.10"));
+        using var remote = remoteHost.CreateClient(new() { AllowAutoRedirect = false });
+        await AuthenticateTestAdminAsync(remote);
+        var outsideLoopback = await remote.PostAsync(TestPixApprovalUrl(chargeId), null);
+        outsideLoopback.StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task TestPixApproval_AppliesLocalPixOnceAndResumesTheBlockedStore()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+        var chargeId = seller.Charge.ChargeId;
+        var created = await seller.Client.PostAsJsonAsync(
+            $"/api/subscriptions/charges/{chargeId}/payments",
+            new CreateSubscriptionChargePaymentRequestDto
+            {
+                PaymentMethod = SubscriptionPaymentMethod.Pix,
+                PayerCpf = "12345678909"
+            });
+        created.EnsureSuccessStatusCode();
+        var payment = (await created.Content.ReadFromJsonAsync<CreateSubscriptionChargePaymentResponseDto>())!;
+        payment.IsSimulated.Should().BeTrue();
+
+        using (var setupScope = _factory.Services.CreateScope())
+        {
+            var db = setupScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var store = await db.Stores.SingleAsync(x => x.Id == seller.StoreId);
+            // Cenário real do atraso: a loja saiu do ar pelo bloqueio e ficou fora de operação.
+            // Pagar a cobrança precisa devolvê-la à operação sem o lojista clicar em nada.
+            store.IsOpen = false;
+            store.IsSubscriptionBlocked = true;
+            await db.SaveChangesAsync();
+        }
+
+        using var host = CreatePixApprovalHost("Development", true, seller.StoreId);
+        using var client = host.CreateClient(new() { AllowAutoRedirect = false });
+        await AuthenticateTestAdminAsync(client);
+        client.DefaultRequestHeaders.Host = "not-local.example";
+        var outsideHost = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        outsideHost.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        client.DefaultRequestHeaders.Host = null;
+        using (var proxied = new HttpRequestMessage(HttpMethod.Post, TestPixApprovalUrl(chargeId)))
+        {
+            proxied.Headers.Add("X-Forwarded-For", "127.0.0.1");
+            using var proxiedResponse = await client.SendAsync(proxied);
+            proxiedResponse.StatusCode.Should().Be(HttpStatusCode.NotFound);
+        }
+
+        var approval = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        approval.StatusCode.Should().Be(HttpStatusCode.OK, await approval.Content.ReadAsStringAsync());
+        var applied = await approval.Content.ReadFromJsonAsync<JsonElement>();
+        applied.GetProperty("chargeId").GetGuid().Should().Be(chargeId);
+        applied.GetProperty("simulated").GetBoolean().Should().BeTrue();
+        applied.GetProperty("alreadyPaid").GetBoolean().Should().BeFalse();
+        var paidAt = applied.GetProperty("paidAtUtc").GetDateTime();
+
+        var replay = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        replay.StatusCode.Should().Be(HttpStatusCode.OK);
+        var repeated = await replay.Content.ReadFromJsonAsync<JsonElement>();
+        repeated.GetProperty("alreadyPaid").GetBoolean().Should().BeTrue();
+        repeated.GetProperty("paidAtUtc").GetDateTime().Should().Be(paidAt);
+
+        using var scope = _factory.Services.CreateScope();
+        var verify = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var charge = await verify.SellerSubscriptionCharges.SingleAsync(x => x.Id == chargeId);
+        charge.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+        charge.GatewayPaymentId.Should().Be(payment.PaymentId);
+        charge.QrCode.Should().BeNull();
+        charge.QrCodeBase64.Should().BeNull();
+        var subscription = await verify.SellerSubscriptions.SingleAsync(x => x.StoreId == seller.StoreId);
+        subscription.Status.Should().Be(SellerSubscriptionBillingStatus.Active);
+        subscription.NextBillingDateUtc.Should().Be(seller.Charge.BillingPeriodEndUtc);
+        (await verify.SellerSubscriptionCharges.CountAsync(x => x.SubscriptionId == subscription.Id && x.Id != chargeId)).Should().Be(1);
+        (await verify.SellerSubscriptionChargeHistories.CountAsync(x => x.GatewayChargeId == payment.PaymentId)).Should().Be(1);
+        var simulatedAudit = await verify.AuditLogs.SingleAsync(x =>
+            x.EntityId == chargeId && x.Event == "SubscriptionPixApprovalSimulated");
+        var adminId = await verify.Users.Where(x => x.Email == "admin@urbeat.local").Select(x => x.Id).SingleAsync();
+        simulatedAudit.UserId.Should().Be(adminId);
+        (await verify.SubscriptionWebhookEvents.CountAsync(x => x.EventKey == $"mp-sub:{payment.PaymentId}:approved:accredited"))
+            .Should().Be(1);
+        var finalStore = await verify.Stores.SingleAsync(x => x.Id == seller.StoreId);
+        finalStore.IsSubscriptionBlocked.Should().BeFalse();
+        finalStore.IsOpen.Should().BeTrue(
+            "o pagamento libera o bloqueio e a loja volta a operar sem o lojista precisar reabrir");
+    }
+
+    [Theory]
+    [InlineData("ORD123456789", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Pending, 30)]
+    [InlineData("123456789", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Paid, 30)]
+    [InlineData("ORDSIM202612021112131234", "pix", "bank_transfer", true, SellerSubscriptionChargeStatus.Pending, 30)]
+    [InlineData("ORDSIMBAD", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Pending, 30)]
+    [InlineData("ORDSIM202612021112131234", "visa", "bank_transfer", false, SellerSubscriptionChargeStatus.Pending, 30)]
+    [InlineData("ORDSIM202612021112131234", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Cancelled, 30)]
+    [InlineData("ORDSIM202612021112131234", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Pending, -1)]
+    [InlineData("ORDSIM202612021112131234", "pix", "bank_transfer", false, SellerSubscriptionChargeStatus.Pending, null)]
+    public async Task TestPixApproval_RejectsIneligiblePaymentsWithoutChangingState(
+        string paymentId, string method, string type, bool sandbox, SellerSubscriptionChargeStatus status, int? expiresInMinutes)
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+        var chargeId = seller.Charge.ChargeId;
+        using (var setup = _factory.Services.CreateScope())
+        {
+            var db = setup.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var charge = await db.SellerSubscriptionCharges.SingleAsync(x => x.Id == chargeId);
+            charge.Gateway = "MercadoPago";
+            charge.GatewayPaymentId = paymentId;
+            charge.GatewayPaymentMethodId = method;
+            charge.GatewayPaymentTypeId = type;
+            charge.IsSandbox = sandbox;
+            charge.Status = status;
+            charge.PaymentExpiresAtUtc = expiresInMinutes is int minutes ? DateTime.UtcNow.AddMinutes(minutes) : null;
+            await db.SaveChangesAsync();
+        }
+
+        using var host = CreatePixApprovalHost("Development", true, seller.StoreId);
+        using var client = host.CreateClient(new() { AllowAutoRedirect = false });
+        await AuthenticateTestAdminAsync(client);
+        var result = await client.PostAsync(TestPixApprovalUrl(chargeId), null);
+        result.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        using var scope = _factory.Services.CreateScope();
+        var verify = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var persisted = await verify.SellerSubscriptionCharges.SingleAsync(x => x.Id == chargeId);
+        persisted.Status.Should().Be(status);
+        persisted.GatewayPaymentId.Should().Be(paymentId);
+        persisted.PaidAtUtc.Should().BeNull();
+        (await verify.AuditLogs.AnyAsync(x => x.EntityId == chargeId && x.Event == "SubscriptionPixApprovalSimulated")).Should().BeFalse();
+        (await verify.SubscriptionWebhookEvents.AnyAsync(x => x.ExternalReference == chargeId.ToString())).Should().BeFalse();
+    }
+
+    private static string TestPixApprovalUrl(Guid chargeId) => $"/api/test/webhooks/subscriptions/pix/{chargeId}/approve";
+
+    private Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> CreatePixApprovalHost(
+        string environment, bool enabled, Guid? storeId, IPAddress? remoteIp = null)
+        => _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Testing:SubscriptionPixApproval:Enabled"] = enabled.ToString(),
+                ["Testing:SubscriptionPixApproval:StoreId"] = storeId?.ToString()
+            }));
+            builder.ConfigureServices(services =>
+            {
+                services.AddHangfire(config => config.UseInMemoryStorage());
+                services.AddSingleton<IStartupFilter>(new TestRemoteIpFilter(remoteIp ?? IPAddress.Loopback));
+            });
+        });
+
+    private static async Task AuthenticateTestAdminAsync(HttpClient client)
+    {
+        client.DefaultRequestHeaders.Authorization = null;
+        var login = await client.PostAsJsonAsync("/api/auth/login/admin", new LoginRequestDto
+        {
+            Email = "admin@urbeat.local",
+            Password = "Admin12345"
+        });
+        login.EnsureSuccessStatusCode();
+        var token = (await login.Content.ReadFromJsonAsync<AuthTokenResponseDto>())!;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token.AccessToken);
+    }
+
+    private sealed class TestRemoteIpFilter(IPAddress ipAddress) : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (context, nextMiddleware) =>
+            {
+                context.Connection.RemoteIpAddress = ipAddress;
+                await nextMiddleware(context);
+            });
+            next(app);
+        };
     }
 
     [Fact]
@@ -299,6 +515,57 @@ public sealed class SellerSubscriptionPaymentFlowTests : IClassFixture<TestWebAp
         var paid = await seller.Client.GetFromJsonAsync<CurrentSubscriptionChargeDto>(
             $"/api/subscriptions/charges/{seller.Charge.ChargeId}");
         paid!.Status.Should().Be(SellerSubscriptionChargeStatus.Paid);
+    }
+
+    /// <summary>
+    /// O ambiente de teste do Mercado Pago assina as entregas com o próprio segredo de webhook, que
+    /// pode ser diferente do de produção. Os dois são aceitos: recusar o de teste faria o pago em
+    /// sandbox nunca chegar.
+    /// </summary>
+    [Fact]
+    public async Task Webhook_ShouldAcceptTheSandboxSecret_WhenBothSecretsAreConfigured()
+    {
+        var seller = await CreateSellerWithPayableChargeAsync();
+
+        var createResponse = await seller.Client.PostAsJsonAsync(
+            $"/api/subscriptions/charges/{seller.Charge.ChargeId}/payments",
+            new CreateSubscriptionChargePaymentRequestDto
+            {
+                PaymentMethod = SubscriptionPaymentMethod.Pix,
+                PayerCpf = "12345678909"
+            });
+        createResponse.StatusCode.Should().Be(HttpStatusCode.OK, await createResponse.Content.ReadAsStringAsync());
+        var created = await createResponse.Content.ReadFromJsonAsync<CreateSubscriptionChargePaymentResponseDto>();
+
+        const string sandboxSecret = "test-mercadopago-sandbox-webhook-secret";
+        using var securedFactory = _factory.WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["MercadoPago:WebhooksSecret"] = WebhookSecret,
+                    ["MercadoPago:SandboxWebhooksSecret"] = sandboxSecret
+                })));
+
+        var webhookClient = securedFactory.CreateClient(new() { AllowAutoRedirect = false });
+        var payload = $"{{\"type\":\"payment\",\"data\":{{\"id\":\"{created!.PaymentId}\"}}}}";
+        var requestId = $"req-{Guid.NewGuid():N}";
+        var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+        var manifest = MercadoPagoWebhookSignature.BuildManifest(created.PaymentId, requestId, ts);
+
+        var sandboxSignature = Convert.ToHexString(
+            HMACSHA256.HashData(Encoding.UTF8.GetBytes(sandboxSecret), Encoding.UTF8.GetBytes(manifest))).ToLowerInvariant();
+
+        var signedRequest = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/webhooks/mercadopago?data.id={created.PaymentId}")
+        {
+            Content = new StringContent(payload, Encoding.UTF8, "application/json")
+        };
+        signedRequest.Headers.TryAddWithoutValidation("x-signature", $"ts={ts},v1={sandboxSignature}");
+        signedRequest.Headers.TryAddWithoutValidation("x-request-id", requestId);
+
+        var signed = await webhookClient.SendAsync(signedRequest);
+        signed.StatusCode.Should().Be(HttpStatusCode.OK, await signed.Content.ReadAsStringAsync());
     }
 
     [Fact]
