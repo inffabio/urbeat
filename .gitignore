@@ -43,6 +43,7 @@ scripts/Zohokeys.txt
 scripts/criarDeployOracleCloud/configs/*.local.json
 
 # Local agent/design artifacts
+.artifacts/
 .impeccable/critique/
 .playwright-mcp/
 

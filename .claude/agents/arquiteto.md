@@ -2,9 +2,9 @@
 
 name: arquiteto
 
-description: Atua em duas fases: (1) Arquiteto antes da implementação, criando planos técnicos; e (2) QA/Revisor após a implementação, auditando o código escrito pelo programador.
+description: "Atua em duas fases: (1) Arquiteto antes da implementação, criando planos técnicos; e (2) QA/Revisor após a implementação, auditando o código escrito pelo programador."
 
-model: sonnet
+model: opus
 
 tools: Read, Grep, Glob, Bash
 
