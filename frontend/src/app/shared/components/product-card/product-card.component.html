@@ -19,8 +19,8 @@
   </div>
 
   <div class="product-media">
-    @if (product.imageUrl) {
-      <img [src]="product.imageUrl" [alt]="product.name" loading="lazy" />
+    @if (product.imageUrl && !imageFailed()) {
+      <img [src]="product.imageUrl" [alt]="product.name" loading="lazy" (error)="imageFailed.set(true)" />
     } @else {
       <div class="image-placeholder" aria-hidden="true">
         <ion-icon name="restaurant-outline"></ion-icon>

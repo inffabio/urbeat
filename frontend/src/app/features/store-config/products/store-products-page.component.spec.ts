@@ -25,7 +25,7 @@ describe('StoreProductsPageComponent — option groups', () => {
   });
 
   const storeServiceMock = {
-    getMyStore: jest.fn().mockReturnValue(of(null)),
+    getMyStore: jest.fn().mockReturnValue(throwError(() => ({ status: 404 }))),
     getStoreCategories: jest.fn().mockReturnValue(of([])),
     getStoreProducts: jest.fn().mockReturnValue(of([])),
     getProductOptionGroupTemplates: jest.fn().mockReturnValue(of([])),

@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { IonIcon } from '@ionic/angular/standalone';
 import { Product } from '../../models/product.model';
@@ -10,7 +10,7 @@ import { Product } from '../../models/product.model';
   templateUrl: './product-card.component.html',
   styleUrl: './product-card.component.scss',
 })
-export class ProductCardComponent {
+export class ProductCardComponent implements OnChanges {
   @Input({ required: true }) product!: Product;
   @Input() quantity = 0;
   @Input() minQuantity = 0;
@@ -19,6 +19,16 @@ export class ProductCardComponent {
   @Output() add = new EventEmitter<void>();
   @Output() remove = new EventEmitter<void>();
   @Output() open = new EventEmitter<void>();
+
+  protected readonly imageFailed = signal(false);
+
+  ngOnChanges(changes: SimpleChanges): void {
+    const change = changes['product'];
+    const previous: Product | undefined = change?.previousValue;
+    if (change && (previous?.id !== this.product.id || previous?.imageUrl !== this.product.imageUrl)) {
+      this.imageFailed.set(false);
+    }
+  }
 
   get isSimple(): boolean {
     const sm = this.product.saleMode as string;

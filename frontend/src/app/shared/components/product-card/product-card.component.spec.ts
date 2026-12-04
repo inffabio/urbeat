@@ -34,6 +34,38 @@ describe('ProductCardComponent', () => {
     component.product = simpleProduct;
   });
 
+  it('uses the no-photo placeholder when the product image fails to load', () => {
+    const product = { ...simpleProduct, imageUrl: 'https://images.example.test/missing.png' };
+    fixture.componentRef.setInput('product', product);
+    fixture.detectChanges();
+
+    const card: HTMLElement = fixture.nativeElement;
+    const image = card.querySelector('img')!;
+    expect(image.getAttribute('src')).toBe(product.imageUrl);
+    image.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    expect(card.querySelector('img')).toBeNull();
+    expect(card.querySelector('.image-placeholder')).not.toBeNull();
+  });
+
+  it('tries the new image when the product photo is replaced', () => {
+    fixture.componentRef.setInput('product', { ...simpleProduct, imageUrl: 'https://images.example.test/missing.png' });
+    fixture.detectChanges();
+
+    const card: HTMLElement = fixture.nativeElement;
+    card.querySelector('img')!.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(card.querySelector('img')).toBeNull();
+
+    const replacementUrl = 'https://images.example.test/replacement.png';
+    fixture.componentRef.setInput('product', { ...simpleProduct, imageUrl: replacementUrl });
+    fixture.detectChanges();
+
+    expect(card.querySelector('img')?.getAttribute('src')).toBe(replacementUrl);
+    expect(card.querySelector('.image-placeholder')).toBeNull();
+  });
+
   it('opens the product instead of adding it when the plus affordance is clicked', () => {
     const openSpy = jest.spyOn(component.open, 'emit');
     const addSpy = jest.spyOn(component.add, 'emit');
