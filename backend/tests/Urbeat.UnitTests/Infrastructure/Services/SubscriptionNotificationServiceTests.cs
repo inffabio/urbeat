@@ -286,7 +286,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ProcessAsync_ShouldBlockAndCloseStoreWithoutEmail_WhenSubscriptionBlocked()
+    public async Task ProcessAsync_ShouldBlockTheStoreWithoutPausingIt_WhenSubscriptionBlocked()
     {
         var seller = SeedScenario(
             dueInLocalDays: 4,
@@ -298,7 +298,8 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
 
         var store = await _db.Stores.SingleAsync();
         store.IsSubscriptionBlocked.Should().BeTrue();
-        store.IsOpen.Should().BeFalse();
+        store.IsOpen.Should().BeTrue(
+            "o bloqueio da assinatura não apaga a decisão de operação do lojista");
         (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(0);
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
@@ -335,9 +336,13 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    /// <summary>Depois do fim do dia local do vencimento a loja é bloqueada e fechada.</summary>
+    /// <summary>
+    /// Depois do fim do dia local do vencimento a loja é bloqueada, mas continua na operação que o
+    /// lojista escolheu: bloquear só fecha a porta do bloqueio e não apaga <c>IsOpen</c>. Levantar o
+    /// bloqueio é o que devolve a loja à operação.
+    /// </summary>
     [Fact]
-    public async Task ProcessAsync_ShouldBlockAndCloseTheStore_AfterTheLocalDueDay()
+    public async Task ProcessAsync_ShouldBlockTheStore_AfterTheLocalDueDay_WithoutChangingOperation()
     {
         var yesterdayLocalStartUtc = SaoPauloCalendar.StartOfDayUtc(
             SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(-1));
@@ -348,13 +353,72 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
 
         var store = await _db.Stores.SingleAsync();
         store.IsSubscriptionBlocked.Should().BeTrue();
-        store.IsOpen.Should().BeFalse();
+        store.IsOpen.Should().BeTrue();
         _notifications.Verify(x => x.NotifySellerSubscriptionStatusAsync(
             seller.SellerUserId,
             It.IsAny<Guid>(),
             NotificationType.SubscriptionOverdue,
             It.IsAny<string>(),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// Loja pausada pelo lojista antes do atraso continua pausada depois do bloqueio: o job não é
+    /// dono do estado de operação em nenhuma direção.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldKeepTheSellerPausedStore_WhenSubscriptionBecomesOverdue()
+    {
+        var yesterdayLocalStartUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(-1));
+        var seller = SeedScenario(dueDateUtc: yesterdayLocalStartUtc, storeIsOpen: false);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var store = await _db.Stores.SingleAsync();
+        store.IsSubscriptionBlocked.Should().BeTrue();
+        store.IsOpen.Should().BeFalse("a pausa foi decisão do lojista e o bloqueio não a altera");
+    }
+
+    /// <summary>
+    /// Assinatura regularizada sem pagamento pelo fluxo do Mercado Pago (ajuste administrativo):
+    /// levantado o bloqueio, a loja volta a operar sozinha e os horários de funcionamento decidem
+    /// se ela está aberta agora. Sem isso a loja ficaria bloqueada de fato e só o lojista a
+    /// reabriria à mão — o mesmo defeito de ficar fechada para sempre.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldResumeTheStore_WhenTheBlockIsLifted()
+    {
+        var seller = SeedScenario(
+            dueInLocalDays: 4,
+            storeIsOpen: false,
+            storeIsBlocked: true);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var store = await _db.Stores.SingleAsync();
+        store.IsSubscriptionBlocked.Should().BeFalse();
+        store.IsOpen.Should().BeTrue(
+            "assinatura em dia devolve a loja à operação e os horários decidem quando ela abre");
+    }
+
+    /// <summary>
+    /// O job nunca reabre uma loja que o lojista pausou sem que houvesse bloqueio para levantar:
+    /// manter a loja pausada é a operação escolhida por ele, não uma pendência da assinatura.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldNotResumeTheSellerPausedStore_WhenThereIsNothingToUnblock()
+    {
+        var seller = SeedScenario(dueInLocalDays: 4, storeIsOpen: false);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var store = await _db.Stores.SingleAsync();
+        store.IsSubscriptionBlocked.Should().BeFalse();
+        store.IsOpen.Should().BeFalse("a pausa do lojista não é um bloqueio a ser levantado");
     }
 
     private SubscriptionNotificationService CreateSut(ApplicationDbContext? db = null) => new(
@@ -378,7 +442,9 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         int dueInLocalDays = 4,
         DateTime? dueDateUtc = null,
         SellerSubscriptionBillingStatus billingStatus = SellerSubscriptionBillingStatus.Active,
-        SellerSubscriptionBillingStatus subscriptionStatus = SellerSubscriptionBillingStatus.Active)
+        SellerSubscriptionBillingStatus subscriptionStatus = SellerSubscriptionBillingStatus.Active,
+        bool storeIsOpen = true,
+        bool storeIsBlocked = false)
     {
         var sellerUserId = Guid.NewGuid();
         var storeId = Guid.NewGuid();
@@ -390,7 +456,8 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
             OwnerUserId = sellerUserId,
             Name = "Loja Teste",
             Slug = $"loja-teste-{storeId:N}",
-            IsOpen = true
+            IsOpen = storeIsOpen,
+            IsSubscriptionBlocked = storeIsBlocked
         });
 
         var subscription = new SellerSubscription

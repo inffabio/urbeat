@@ -32,6 +32,19 @@ public sealed class Store : BaseEntity
 
     public bool IsSubscriptionBlocked { get; set; }
 
+    /// <summary>
+    /// Devolve a loja à operação depois de a assinatura ter sido regularizada: levanta o bloqueio
+    /// e libera a operação para os horários de funcionamento decidirem, sem exigir que o lojista
+    /// clique em "Retomar operação". Só faz sentido para uma loja que estava bloqueada — uma pausa
+    /// escolhida pelo lojista sem bloqueio não é reaberta por aqui.
+    /// </summary>
+    public void ResumeOperationAfterSubscriptionRegularized()
+    {
+        IsSubscriptionBlocked = false;
+        IsOpen = true;
+        MarkAsUpdated();
+    }
+
     public bool SupportsDelivery { get; set; }
 
     public bool SupportsPickup { get; set; }

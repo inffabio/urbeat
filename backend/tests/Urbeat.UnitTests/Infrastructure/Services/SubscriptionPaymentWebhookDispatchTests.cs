@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
@@ -39,6 +40,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             Mock.Of<INotificationService>(),
             Mock.Of<IOutboxWriter>(),
             new SubscriptionPaymentReconciler(_db, Mock.Of<ILogger<SubscriptionPaymentReconciler>>()),
+            Options.Create(new MercadoPagoOptions()),
             Mock.Of<ILogger<PaymentWebhookService>>());
     }
 
@@ -74,6 +76,27 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         (await _db.SubscriptionWebhookEvents.CountAsync(x => x.EventKey.StartsWith("mp-sub:"))).Should().Be(1);
         (await _db.Payments.CountAsync()).Should().Be(0);
         (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionPaymentConfirmed")).Should().Be(1);
+    }
+
+    /// <summary>
+    /// Assinatura em atraso bloqueia a loja e a deixa fora de operação. Quitada a cobrança, a loja
+    /// volta a operar sozinha e passa a abrir e fechar pelos próprios horários — o lojista não
+    /// precisa clicar em "Retomar operação" depois de pagar.
+    /// </summary>
+    [Fact]
+    public async Task ApprovedSubscriptionWebhook_ShouldReopenTheStore_WithoutTheSellerResumingIt()
+    {
+        var charge = await SeedPendingChargeAsync(storeIsOpen: false, storeIsBlocked: true);
+        SetupAdapter(charge.GatewayPaymentId!, "approved", amount: charge.Amount);
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload(charge.GatewayPaymentId!), null);
+
+        result.Processed.Should().BeTrue();
+
+        var store = await _db.Stores.AsNoTracking().SingleAsync(x => x.Id == charge.StoreId);
+        store.IsSubscriptionBlocked.Should().BeFalse();
+        store.IsOpen.Should().BeTrue(
+            "quitada a assinatura a loja volta a operar e os horários decidem se está aberta agora");
     }
 
     [Fact]
@@ -227,7 +250,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     public async Task WebhookForOrderTheGatewayDoesNotKnow_ShouldBeAcknowledged()
     {
         _adapterMock
-            .Setup(x => x.GetOrderDetailsAsync("ORDTST01FANTASMA", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01FANTASMA", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order read failed: NotFound",
                 inner: null,
@@ -247,7 +270,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     public async Task WebhookForOrder_ShouldPropagateGatewayUnavailability()
     {
         _adapterMock
-            .Setup(x => x.GetOrderDetailsAsync("ORDTST01DOWN", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync("ORDTST01DOWN", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 "Mercado Pago order read failed: Unauthorized",
                 inner: null,
@@ -501,10 +524,10 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         reloaded.GatewayPaymentId.Should().Be("ORDTST01SIGNED");
 
         _adapterMock.Verify(
-            x => x.GetOrderDetailsAsync("ORDTST01BODY", It.IsAny<CancellationToken>()),
+            x => x.GetOrderDetailsAsync("ORDTST01BODY", It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
         _adapterMock.Verify(
-            x => x.GetPaymentDetailsAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<CancellationToken>()),
+            x => x.GetPaymentDetailsAsync(It.IsAny<string>(), It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -561,7 +584,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         string? qrCode = null)
     {
         _adapterMock
-            .Setup(x => x.GetOrderDetailsAsync(orderId, It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetOrderDetailsAsync(orderId, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoOrderDetails
             {
                 OrderId = orderId,
@@ -589,7 +612,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         string? externalReference = null)
     {
         _adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new MercadoPagoPaymentDetails
             {
                 TransactionId = paymentId,
@@ -612,7 +635,7 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     private void SetupLegacyAdapterThrowing(string paymentId, System.Net.HttpStatusCode statusCode)
     {
         _adapterMock
-            .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetPaymentDetailsAsync(paymentId, It.IsAny<Guid?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new HttpRequestException(
                 $"Mercado Pago payment details failed: {statusCode}",
                 inner: null,
@@ -625,7 +648,9 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         DateTime? paymentExpiresAtUtc = null,
         string paymentMethodId = "pix",
         string paymentTypeId = "bank_transfer",
-        DateTime? dueDateUtc = null)
+        DateTime? dueDateUtc = null,
+        bool? storeIsOpen = null,
+        bool storeIsBlocked = false)
     {
         var sellerUserId = Guid.NewGuid();
         var due = dueDateUtc
@@ -634,9 +659,28 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             due,
             SubscriptionBillingPeriod.Monthly);
 
+        // O Id do Store é gerado no construtor, então o id da loja (quando semeada) vem dela e é o
+        // mesmo gravado na assinatura e na cobrança — é por ele que o reconciliador encontra a loja.
+        Store? store = null;
+
+        if (storeIsOpen is not null)
+        {
+            store = new Store
+            {
+                OwnerUserId = sellerUserId,
+                Name = "Loja Teste",
+                Slug = $"loja-teste-{Guid.NewGuid():N}",
+                IsOpen = storeIsOpen.Value,
+                IsSubscriptionBlocked = storeIsBlocked
+            };
+            _db.Stores.Add(store);
+        }
+
+        var storeId = store?.Id ?? Guid.NewGuid();
+
         var subscription = new SellerSubscription
         {
-            StoreId = Guid.NewGuid(),
+            StoreId = storeId,
             SellerUserId = sellerUserId,
             PlanName = "Plano Teste",
             PlanAmount = 49.90m,

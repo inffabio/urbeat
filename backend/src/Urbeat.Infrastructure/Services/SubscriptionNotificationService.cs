@@ -107,14 +107,20 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
 
             if (store is not null)
             {
-                store.IsSubscriptionBlocked = shouldBlockStore;
-
-                if (shouldBlockStore)
+                if (store.IsSubscriptionBlocked && !shouldBlockStore)
                 {
-                    store.IsOpen = false;
+                    // Regularizada a assinatura, a loja volta a operar sozinha e os horários decidem
+                    // se ela está aberta agora. Sem isso o desbloqueio deixava a loja fechada, e o
+                    // lojista só sairia disso clicando em "Retomar operação".
+                    store.ResumeOperationAfterSubscriptionRegularized();
                 }
-
-                store.MarkAsUpdated();
+                else
+                {
+                    // Bloquear não mexe em IsOpen: a assinatura só fecha a porta do bloqueio, e a
+                    // operação escolhida pelo lojista (inclusive pausar) é preservada.
+                    store.IsSubscriptionBlocked = shouldBlockStore;
+                    store.MarkAsUpdated();
+                }
             }
 
             if (item.BillingStatus == SellerSubscriptionBillingStatus.Blocked)
