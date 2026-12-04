@@ -2,12 +2,13 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { of, Subject, throwError } from 'rxjs';
 import { MercadoPagoBrickService } from '../../core/services/mercadopago-brick.service';
-import type { MercadoPagoPaymentBrickSubmitData } from '../../core/services/mercadopago-sdk.types';
+import type { MercadoPagoCardFormData } from '../../core/services/mercadopago-sdk.types';
 import { SubscriptionService } from '../../core/services/subscription.service';
 import { formatSaoPauloDate, formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import {
   CurrentSubscriptionCharge,
   SellerSubscriptionBillingStatus,
+  SellerSubscriptionChargeHistoryItem,
   SellerSubscriptionChargeStatus,
   SellerSubscriptionPlan,
   SubscriptionBillingPeriod,
@@ -47,6 +48,7 @@ function charge(overrides: Partial<CurrentSubscriptionCharge> = {}): CurrentSubs
     billingPeriodStartUtc: '2026-11-03T00:00:00Z',
     billingPeriodEndUtc: '2026-12-03T00:00:00Z',
     isPayable: true,
+    isSandbox: false,
     ...overrides,
   };
 }
@@ -87,6 +89,7 @@ describe('SellerSubscriptionPageComponent', () => {
         payerFirstName: null,
         payerLastName: null,
         maxInstallments: 12,
+        isSandbox: false,
       })),
       createChargePayment: jest.fn(),
       getCharge: jest.fn().mockReturnValue(of(charge())),
@@ -128,6 +131,15 @@ describe('SellerSubscriptionPageComponent', () => {
   async function flush(fixture: ReturnType<typeof create>): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0));
     await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  /**
+   * Assentar microtasks sem `whenStable`: com o PIX pendente o polling (`timer`) nunca fica
+   * estável, então quem abre o QR usa só um tick e um `detectChanges`.
+   */
+  async function settle(fixture: ReturnType<typeof create>): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
   }
 
@@ -194,13 +206,105 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(text).toContain('Pagar mensalidade');
     expect(text).toContain('PIX');
     expect(text).toContain('Cartão de crédito');
-    expect(text).toContain('CPF do titular');
-    expect(fixture.nativeElement.querySelector('#payment-tab-pix')?.getAttribute('aria-selected')).toBe('true');
+
+    // A página oferece dois cartões de método; nada de formulário sempre visível.
+    expect(fixture.nativeElement.querySelector('#payment-method-pix')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-method-card')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#pix-cpf')).toBeNull();
+    expect(text).not.toContain('CPF do titular');
     expect(text).not.toContain('Boleto');
     expect(text).not.toContain('integração de gateway');
   });
 
-  it('moves the payment tab selection with the arrow keys and keeps a single tab stop', () => {
+  it('opens the PIX payment inline without a modal shell', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      planLevel: 0,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    await flush(fixture);
+
+    expect(fixture.nativeElement.querySelector('.urbeat-modal')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.payment-method-content')).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Pagar com PIX');
+    expect(fixture.nativeElement.querySelector('#pix-dialog-title')).not.toBeNull();
+    // Sem QR ainda: o CPF aparece no painel PIX sem modal.
+    expect(fixture.nativeElement.querySelector('#pix-cpf')).not.toBeNull();
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('switches the inline payment panel between PIX and card', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      planLevel: 0,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+
+    const fixture = create();
+    const pixMethod = fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement;
+    const cardMethod = fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement;
+
+    pixMethod.click();
+    await flush(fixture);
+    expect(fixture.nativeElement.querySelector('#pix-cpf')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.urbeat-modal')).toBeNull();
+
+    cardMethod.click();
+    await flush(fixture);
+    expect(fixture.nativeElement.querySelector('#pix-cpf')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.urbeat-modal')).toBeNull();
+  });
+
+  it('warns that no real money is charged when the charge belongs to the sandbox environment', () => {
+    const snapshot = (overrides: { isSandbox: boolean }) => ({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      planLevel: 0,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({ isSandbox: overrides.isSandbox }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    });
+
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of(snapshot({ isSandbox: true })));
+    const sandboxFixture = create();
+    expect(sandboxFixture.nativeElement.textContent).toContain('AMBIENTE DE TESTE — nenhuma cobrança real será feita.');
+
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of(snapshot({ isSandbox: false })));
+    const productionFixture = create();
+    expect(productionFixture.nativeElement.textContent).not.toContain('AMBIENTE DE TESTE');
+  });
+
+  it('switches between inline PIX and card panels with only one Brick container', async () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -216,25 +320,26 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
-    const pixTab = fixture.nativeElement.querySelector('#payment-tab-pix') as HTMLButtonElement;
-    const cardTab = fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement;
+    const pixMethod = fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement;
+    const cardMethod = fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement;
 
-    // Roving tabindex: só a aba selecionada entra no tab order.
-    expect(pixTab.getAttribute('tabindex')).toBe('0');
-    expect(cardTab.getAttribute('tabindex')).toBe('-1');
+    expect(pixMethod.getAttribute('aria-haspopup')).toBeNull();
+    expect(cardMethod.getAttribute('aria-haspopup')).toBeNull();
 
-    pixTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    fixture.detectChanges();
+    pixMethod.click();
+    await flush(fixture);
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('#pix-dialog-title')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('#card-dialog-title')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).toBeNull();
 
-    expect(cardTab.getAttribute('aria-selected')).toBe('true');
-    expect(cardTab.getAttribute('tabindex')).toBe('0');
-    expect(pixTab.getAttribute('tabindex')).toBe('-1');
-
-    cardTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-    fixture.detectChanges();
-
-    expect(pixTab.getAttribute('aria-selected')).toBe('true');
-    expect(pixTab.getAttribute('tabindex')).toBe('0');
+    cardMethod.click();
+    await flush(fixture);
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('#pix-dialog-title')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#card-dialog-title')).not.toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('#mp-subscription-payment-brick')).toHaveLength(1);
+    expect(brickServiceMock.createPaymentBrick).toHaveBeenCalledTimes(1);
   });
 
   it('asks the server to consult the gateway instead of only rereading the database', () => {
@@ -268,6 +373,8 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
     (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
     fixture.detectChanges();
 
@@ -309,6 +416,8 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
     subscriptionServiceMock.getMySubscription.mockClear();
     (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
     fixture.detectChanges();
@@ -345,6 +454,8 @@ describe('SellerSubscriptionPageComponent', () => {
     subscriptionServiceMock.verifyCharge.mockReturnValue(verify$);
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
     const button = buttonByText(fixture, 'Verificar agora') as HTMLButtonElement;
     button.click();
     fixture.detectChanges();
@@ -397,6 +508,8 @@ describe('SellerSubscriptionPageComponent', () => {
     );
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
     (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
     fixture.detectChanges();
 
@@ -436,10 +549,48 @@ describe('SellerSubscriptionPageComponent', () => {
     );
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
     (buttonByText(fixture, 'Verificar agora') as HTMLButtonElement).click();
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('O Mercado Pago recusou a consulta deste pagamento.');
+  });
+
+  it('keeps the inline PIX panel selected while the QR code is being generated', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge(),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    // Sem resposta: a geração do PIX fica em voo.
+    subscriptionServiceMock.createChargePayment.mockReturnValue(new Subject<unknown>().asObservable());
+
+    const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
+    cpfInput.value = '12345678901';
+    cpfInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Gerar QR Code PIX')!.click();
+    fixture.detectChanges();
+
+    // A escolha do método permanece visível e bloqueada até a resposta do servidor,
+    // evitando que a jornada PIX seja trocada enquanto o QR é gerado.
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect((fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).disabled).toBe(true);
+    expect((fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('generates the PIX QR code with the seller CPF', () => {
@@ -471,9 +622,13 @@ describe('SellerSubscriptionPageComponent', () => {
       status: 'pending',
       statusDetail: 'pending_waiting_transfer',
       isSimulated: false,
+      isSandbox: false,
     }));
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
     const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
     cpfInput.value = '12345678901';
     cpfInput.dispatchEvent(new Event('input'));
@@ -488,7 +643,7 @@ describe('SellerSubscriptionPageComponent', () => {
     });
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain('Escaneie o QR Code');
+    expect(text).toContain('aponte a câmera');
     expect(text).toContain('Abrir no Mercado Pago');
     expect(text).toContain(formatSaoPauloDateTime('2026-12-03T15:30:00Z'));
 
@@ -515,6 +670,9 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
     const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
     cpfInput.value = '123';
     cpfInput.dispatchEvent(new Event('input'));
@@ -547,10 +705,11 @@ describe('SellerSubscriptionPageComponent', () => {
       status: 'approved',
       statusDetail: 'accredited',
       isSimulated: false,
+      isSandbox: false,
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
@@ -558,27 +717,30 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(brickServiceMock.createPaymentBrick).toHaveBeenCalledTimes(1);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
+      brick: 'cardPayment';
       publicKey: string;
       containerId: string;
       amount: number;
       payerEmail?: string;
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      maxInstallments?: number;
+      callbacks: { onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
+    // O diálogo do cartão monta o Brick dedicado, já travado no crédito: não existe
+    // seletor de meio de pagamento dentro do formulário.
+    expect(options.brick).toBe('cardPayment');
     expect(options.publicKey).toBe('public-key');
     expect(options.containerId).toBe('mp-subscription-payment-brick');
     expect(options.amount).toBe(19.9);
     expect(options.payerEmail).toBe('loja@urbeat.com');
+    expect(options.maxInstallments).toBe(12);
 
     await options.callbacks.onSubmit({
-      selectedPaymentMethod: 'credit_card',
-      formData: {
-        token: 'card-token',
-        payment_method_id: 'master',
-        payment_type_id: 'credit_card',
-        installments: 3,
-        issuer_id: 'issuer-1',
-        payer: { identification: { type: 'CPF', number: '12345678901' } },
-      },
+      token: 'card-token',
+      payment_method_id: 'master',
+      payment_type_id: 'credit_card',
+      installments: 3,
+      issuer_id: 'issuer-1',
+      payer: { identification: { type: 'CPF', number: '12345678901' } },
     });
     fixture.detectChanges();
 
@@ -592,6 +754,7 @@ describe('SellerSubscriptionPageComponent', () => {
       payerCpf: '12345678901',
     });
     expect(unmountMock).toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('.urbeat-modal')).toBeNull();
     expect(fixture.nativeElement.textContent).toContain('Pagamento de');
   });
 
@@ -619,10 +782,11 @@ describe('SellerSubscriptionPageComponent', () => {
       payerFirstName: null,
       payerLastName: null,
       maxInstallments: 12,
+      isSandbox: false,
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
@@ -655,21 +819,18 @@ describe('SellerSubscriptionPageComponent', () => {
     subscriptionServiceMock.createChargePayment.mockReturnValue(inFlight.asObservable());
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onReady: () => void; onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onReady: () => void; onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
     options.callbacks.onReady();
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).not.toContain('Processando pagamento');
 
-    const submitted = options.callbacks.onSubmit({
-      selectedPaymentMethod: 'credit_card',
-      formData: { token: 'card-token' },
-    });
+    const submitted = options.callbacks.onSubmit({ token: 'card-token' });
     fixture.detectChanges();
 
     const status = fixture.nativeElement.querySelector('.brick-status') as HTMLElement | null;
@@ -677,12 +838,19 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(status?.getAttribute('role')).toBe('status');
     expect(status?.textContent).toContain('Processando pagamento');
 
+    // A escolha do método permanece bloqueada até a resposta do servidor,
+    // evitando desmontar o Brick no meio do processamento.
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect((fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).disabled).toBe(true);
+    expect((fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).disabled).toBe(true);
+
     inFlight.next({
       charge: charge({ status: SellerSubscriptionChargeStatus.Paid, statusLabel: 'Pago', isPayable: false }),
       paymentId: 'mp-2',
       status: 'approved',
       statusDetail: 'accredited',
       isSimulated: false,
+      isSandbox: false,
     });
     inFlight.complete();
     await submitted;
@@ -711,18 +879,15 @@ describe('SellerSubscriptionPageComponent', () => {
     })));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
 
-    await expect(options.callbacks.onSubmit({
-      selectedPaymentMethod: 'credit_card',
-      formData: { token: 'card-token' },
-    })).rejects.toBeDefined();
+    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(unmountMock).not.toHaveBeenCalled();
@@ -749,28 +914,27 @@ describe('SellerSubscriptionPageComponent', () => {
         status: SellerSubscriptionChargeStatus.Failed,
         statusLabel: 'Pagamento recusado',
         isPayable: true,
+        isSandbox: false,
       }),
       paymentId: 'mp-3',
       status: 'rejected',
       statusDetail: 'cc_rejected_insufficient_amount',
       isSimulated: false,
+      isSandbox: false,
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
 
     // Rejeitar mantém o Brick utilizável: promessa resolvida faria o SDK tratar a recusa
     // como submissão concluída e limpar o formulário.
-    await expect(options.callbacks.onSubmit({
-      selectedPaymentMethod: 'credit_card',
-      formData: { token: 'card-token' },
-    })).rejects.toBeDefined();
+    await expect(options.callbacks.onSubmit({ token: 'card-token' })).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(unmountMock).not.toHaveBeenCalled();
@@ -795,18 +959,15 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
 
-    await expect(options.callbacks.onSubmit({
-      selectedPaymentMethod: 'credit_card',
-      formData: {},
-    })).rejects.toBeDefined();
+    await expect(options.callbacks.onSubmit({})).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
@@ -816,7 +977,7 @@ describe('SellerSubscriptionPageComponent', () => {
     );
   });
 
-  it('does not call the backend when the Brick submits without formData', async () => {
+  it('does not call the backend when the Brick submits without a card payload', async () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -832,17 +993,17 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onSubmit: (card?: MercadoPagoCardFormData) => Promise<void> };
     };
 
-    // O SDK omite `formData` quando o meio não é cartão; sem o envelope o componente não
-    // pode confundir "formulário vazio" com "cartão recusado".
-    await expect(options.callbacks.onSubmit({ selectedPaymentMethod: 'credit_card' })).rejects.toBeDefined();
+    // O contrato do SDK declara o payload, mas o formulário de terceiro roda em runtime:
+    // um submit sem objeto não pode virar requisição nem derrubar a tela.
+    await expect(options.callbacks.onSubmit()).rejects.toBeDefined();
     fixture.detectChanges();
 
     expect(subscriptionServiceMock.createChargePayment).not.toHaveBeenCalled();
@@ -866,19 +1027,19 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
     fixture.detectChanges();
     await flush(fixture);
 
     const options = brickServiceMock.createPaymentBrick.mock.calls[0][0] as {
-      callbacks: { onSubmit: (data: MercadoPagoPaymentBrickSubmitData) => Promise<void> };
+      callbacks: { onSubmit: (card: MercadoPagoCardFormData) => Promise<void> };
     };
 
     // O backend recebe `paymentMethod: CreditCard` fixo; um token de débito viraria uma
     // cobrança de cartão de crédito e seria recusada no gateway.
     await expect(options.callbacks.onSubmit({
-      selectedPaymentMethod: 'debit_card',
-      formData: { token: 'card-token' },
+      token: 'card-token',
+      payment_type_id: 'debit_card',
     })).rejects.toBeDefined();
     fixture.detectChanges();
 
@@ -906,14 +1067,19 @@ describe('SellerSubscriptionPageComponent', () => {
         status: SellerSubscriptionChargeStatus.Failed,
         statusLabel: 'Pagamento recusado',
         isPayable: true,
+        isSandbox: false,
       }),
       paymentId: 'mp-4',
       status: 'rejected',
       statusDetail: 'payer_identification_error',
       isSimulated: false,
+      isSandbox: false,
     }));
 
     const fixture = create();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
     const cpfInput = fixture.nativeElement.querySelector('#pix-cpf') as HTMLInputElement;
     cpfInput.value = '12345678901';
     cpfInput.dispatchEvent(new Event('input'));
@@ -928,7 +1094,7 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(fixture.nativeElement.querySelector('#pix-cpf')?.getAttribute('aria-invalid')).toBe('true');
   });
 
-  it('keeps both tab panels in the DOM so each aria-controls resolves', () => {
+  it('keeps one inline payment panel and unmounts the Brick when switching methods', async () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -944,22 +1110,39 @@ describe('SellerSubscriptionPageComponent', () => {
     }));
 
     const fixture = create();
-    const pixPanel = fixture.nativeElement.querySelector('#payment-panel-pix') as HTMLElement | null;
-    const cardPanel = fixture.nativeElement.querySelector('#payment-panel-card') as HTMLElement | null;
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    await flush(fixture);
 
-    expect(pixPanel).not.toBeNull();
-    expect(cardPanel).not.toBeNull();
-    expect(pixPanel!.hidden).toBe(false);
-    expect(cardPanel!.hidden).toBe(true);
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).toBeNull();
 
-    (fixture.nativeElement.querySelector('#payment-tab-card') as HTMLButtonElement).click();
-    fixture.detectChanges();
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
+    await flush(fixture);
 
-    expect(pixPanel!.hidden).toBe(true);
-    expect(cardPanel!.hidden).toBe(false);
+    expect(fixture.nativeElement.querySelectorAll('.payment-method-content')).toHaveLength(1);
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).not.toBeNull();
+
+    // Alternar de método desmonta o Brick antes de retirar seu container.
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    await flush(fixture);
+
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).toBeNull();
+    expect(unmountMock).toHaveBeenCalledTimes(1);
+
+    // Voltar ao cartão cria uma instância nova no único container inline.
+    (fixture.nativeElement.querySelector('#payment-method-card') as HTMLButtonElement).click();
+    await flush(fixture);
+
+    expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).not.toBeNull();
+    expect(brickServiceMock.createPaymentBrick).toHaveBeenCalledTimes(2);
+
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    await flush(fixture);
+
+    expect(unmountMock).toHaveBeenCalledTimes(2);
   });
 
-  it('shows the QR code instead of the form while a PIX payment is pending', () => {
+  it('opens the generated QR code instead of the CPF form while a PIX payment is pending', async () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(of({
       hasSubscription: true,
       storeId: 'store-1',
@@ -987,12 +1170,72 @@ describe('SellerSubscriptionPageComponent', () => {
     })));
 
     const fixture = create();
-    const text = fixture.nativeElement.textContent as string;
+    // Fora do diálogo, a página sinaliza que o PIX já existe e pede para abri-lo.
+    expect(fixture.nativeElement.textContent).toContain('PIX gerado. Abra o PIX para acompanhar a confirmação');
 
-    expect(text).toContain('Escaneie o QR Code');
-    expect(text).toContain('Já paguei');
-    expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
-    expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+    (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('#pix-cpf')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
+    expect((fixture.nativeElement.querySelector('#pix-code-copy') as HTMLTextAreaElement).value).toBe('0002012658');
+    expect(fixture.nativeElement.textContent).toContain('Já paguei, verificar agora');
+    expect(fixture.nativeElement.textContent).toContain('PIX copia e cola');
+  });
+
+  it('greens the PIX copy hint only when the code was actually copied', async () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      currentCharge: charge({
+        status: SellerSubscriptionChargeStatus.Pending,
+        statusLabel: 'Aguardando pagamento',
+        isPayable: false,
+        qrCode: '0002012658',
+        qrCodeBase64: 'iVBORw0KGgo=',
+      }),
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.getCharge.mockReturnValue(of(charge({
+      status: SellerSubscriptionChargeStatus.Pending,
+      statusLabel: 'Aguardando pagamento',
+      isPayable: false,
+      qrCode: '0002012658',
+    })));
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+
+    try {
+      const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      // Sem Clipboard API o desfecho é uma instrução neutra, não uma confirmação de sucesso.
+      (buttonByText(fixture, 'Copiar código PIX') as HTMLButtonElement).click();
+      await settle(fixture);
+      const hint = fixture.nativeElement.querySelector('#pix-code-hint') as HTMLElement;
+      expect(hint.textContent).toContain('Selecione o código e copie manualmente.');
+      expect(hint.classList.contains('is-positive')).toBe(false);
+
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: jest.fn().mockResolvedValue(undefined) },
+      });
+      (buttonByText(fixture, 'Copiar código PIX') as HTMLButtonElement).click();
+      await settle(fixture);
+      expect(hint.textContent).toContain('Código PIX copiado.');
+      expect(hint.classList.contains('is-positive')).toBe(true);
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
   });
 
   describe('Cancelar PIX e pagar com cartão', () => {
@@ -1027,6 +1270,8 @@ describe('SellerSubscriptionPageComponent', () => {
       subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
 
@@ -1039,6 +1284,8 @@ describe('SellerSubscriptionPageComponent', () => {
       subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       (buttonByText(fixture, 'Manter PIX') as HTMLButtonElement).click();
@@ -1067,7 +1314,7 @@ describe('SellerSubscriptionPageComponent', () => {
       expect(component.cancelPixConfirmVisible()).toBe(true);
     });
 
-    it('cancels the PIX and drops the seller straight on the card tab', async () => {
+    it('cancels the PIX and opens the inline card payment panel', async () => {
       subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
       subscriptionServiceMock.cancelChargePix.mockReturnValue(of({
         charge: charge(),
@@ -1078,6 +1325,8 @@ describe('SellerSubscriptionPageComponent', () => {
       }));
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1086,7 +1335,39 @@ describe('SellerSubscriptionPageComponent', () => {
 
       expect(subscriptionServiceMock.cancelChargePix).toHaveBeenCalledWith('charge:1');
       expect(fixture.nativeElement.textContent).toContain('PIX cancelado');
-      expect(fixture.nativeElement.querySelector('#payment-tab-card')?.getAttribute('aria-selected')).toBe('true');
+      // O cancelamento confirmado é o único desfecho que recebe o verde de sucesso.
+      expect((fixture.nativeElement.querySelector('.pix-hint.is-positive') as HTMLElement | null)?.textContent)
+        .toContain('PIX cancelado');
+      expect(fixture.nativeElement.querySelector('#pix-dialog-title')).toBeNull();
+      expect(fixture.nativeElement.querySelector('#card-dialog-title')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('#mp-subscription-payment-brick')).not.toBeNull();
+      expect(brickServiceMock.createPaymentBrick).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the cancel notice neutral while the gateway is still processing', async () => {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(subscriptionWithPendingPix()));
+      subscriptionServiceMock.getCharge.mockReturnValue(of(pendingPixCharge()));
+      subscriptionServiceMock.cancelChargePix.mockReturnValue(of({
+        charge: pendingPixCharge(),
+        gatewayChecked: true,
+        cancelled: false,
+        paymentConfirmed: false,
+        notice: 'O Mercado Pago ainda está processando o cancelamento. A tela é atualizada sozinha.',
+      }));
+
+      const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
+      (Array.from(buttons).find((button) => button.textContent?.includes('pagar com cartão')) as HTMLButtonElement).click();
+      await settle(fixture);
+
+      const hint = Array.from(fixture.nativeElement.querySelectorAll('.pix-hint') as NodeListOf<HTMLElement>)
+        .find((element) => element.textContent?.includes('ainda está processando')) as HTMLElement | undefined;
+      expect(hint).toBeDefined();
+      expect(hint!.classList.contains('is-positive')).toBe(false);
     });
 
     it('announces a payment that was already confirmed instead of discarding it', () => {
@@ -1105,6 +1386,8 @@ describe('SellerSubscriptionPageComponent', () => {
       }));
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       subscriptionServiceMock.getMySubscription.mockClear();
@@ -1127,6 +1410,8 @@ describe('SellerSubscriptionPageComponent', () => {
       }));
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1135,7 +1420,7 @@ describe('SellerSubscriptionPageComponent', () => {
 
       expect(fixture.nativeElement.textContent).toContain('ainda está processando o cancelamento');
       expect(fixture.nativeElement.querySelector('.pix-qr')).not.toBeNull();
-      expect(fixture.nativeElement.querySelector('#payment-tab-card')).toBeNull();
+      expect(fixture.nativeElement.querySelector('#card-dialog-title')).toBeNull();
     });
 
     it('surfaces the gateway refusal as a real error', () => {
@@ -1148,6 +1433,8 @@ describe('SellerSubscriptionPageComponent', () => {
       );
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1174,6 +1461,8 @@ describe('SellerSubscriptionPageComponent', () => {
       );
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1199,6 +1488,8 @@ describe('SellerSubscriptionPageComponent', () => {
       );
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1222,6 +1513,8 @@ describe('SellerSubscriptionPageComponent', () => {
       subscriptionServiceMock.cancelChargePix.mockReturnValue(cancel$);
 
       const fixture = create();
+      (fixture.nativeElement.querySelector('#payment-method-pix') as HTMLButtonElement).click();
+      fixture.detectChanges();
       (buttonByText(fixture, 'Cancelar PIX e pagar com cartão') as HTMLButtonElement).click();
       fixture.detectChanges();
       const buttons = fixture.nativeElement.querySelectorAll('.contract-actions button') as NodeListOf<HTMLButtonElement>;
@@ -1276,7 +1569,8 @@ describe('SellerSubscriptionPageComponent', () => {
     const text = fixture.nativeElement.textContent as string;
 
     expect(text).toContain('já foi paga');
-    expect(fixture.nativeElement.querySelector('#payment-tab-pix')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-method-pix')).toBeNull();
+    expect(fixture.nativeElement.querySelector('#payment-method-card')).toBeNull();
   });
 
   it('does not offer plan administration or a switch when there is only one active plan', () => {
@@ -1452,6 +1746,9 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(badges).toHaveLength(2);
     expect(badges[0]).toBe('Aguardando pagamento');
     expect(badges[1]).toContain('Pago em');
+    expect((fixture.nativeElement.querySelector('.charges-range') as HTMLElement).textContent?.trim())
+      .toBe('Mostrando 1 a 2 de 2');
+    expect(fixture.nativeElement.querySelector('#charges-prev')).toBeNull();
     const text = fixture.nativeElement.textContent as string;
     expect(text).not.toContain('Boleto');
     expect(text).not.toContain('Regularização em breve');
@@ -1520,5 +1817,130 @@ describe('SellerSubscriptionPageComponent', () => {
 
     expect(fixture.nativeElement.textContent).toContain('Não foi possível carregar a mensalidade');
     expect(fixture.nativeElement.querySelector('.seller-state-card.is-error button').textContent).toContain('Tentar novamente');
+  });
+
+  describe('Paginação do histórico de cobranças', () => {
+    function historyItems(count: number): SellerSubscriptionChargeHistoryItem[] {
+      return Array.from({ length: count }, (_, index) => ({
+        gatewayChargeId: `charge:${count - index}`,
+        gatewayStatus: 'approved',
+        billingStatus: SellerSubscriptionBillingStatus.Active,
+        dueDateUtc: '2026-11-03T00:00:00Z',
+        amount: 19.9,
+        paidAtUtc: '2026-11-02T12:00:00Z',
+      }));
+    }
+
+    function openWithHistory(items: SellerSubscriptionChargeHistoryItem[]) {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+        hasSubscription: true,
+        storeId: 'store-1',
+        planId: 'plan-base',
+        planName: 'Começar',
+        planAmount: 19.9,
+        billingPeriod: SubscriptionBillingPeriod.Monthly,
+        billingStatus: SellerSubscriptionBillingStatus.Active,
+        hasGatewaySubscription: false,
+        storeBlocked: false,
+        regularizationMessage: '',
+      }));
+      subscriptionServiceMock.listMyCharges.mockReturnValue(of(items));
+      return create();
+    }
+
+    function rows(fixture: ReturnType<typeof create>): NodeListOf<HTMLTableRowElement> {
+      return fixture.nativeElement.querySelectorAll('table tbody tr') as NodeListOf<HTMLTableRowElement>;
+    }
+
+    function rangeLabel(fixture: ReturnType<typeof create>): string | undefined {
+      return (fixture.nativeElement.querySelector('.charges-range') as HTMLElement | null)?.textContent?.trim();
+    }
+
+    function pageLabel(fixture: ReturnType<typeof create>): string | undefined {
+      return (fixture.nativeElement.querySelector('.charges-page') as HTMLElement | null)?.textContent?.trim();
+    }
+
+    it('shows 15 rows per page and moves through the history', () => {
+      const fixture = openWithHistory(historyItems(43));
+
+      expect(rows(fixture)).toHaveLength(15);
+      expect(rangeLabel(fixture)).toBe('Mostrando 1 a 15 de 43');
+      expect(pageLabel(fixture)).toBe('Página 1 de 3');
+
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(rows(fixture)).toHaveLength(15);
+      expect(rangeLabel(fixture)).toBe('Mostrando 16 a 30 de 43');
+      expect(pageLabel(fixture)).toBe('Página 2 de 3');
+
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(rows(fixture)).toHaveLength(13);
+      expect(rangeLabel(fixture)).toBe('Mostrando 31 a 43 de 43');
+      expect(pageLabel(fixture)).toBe('Página 3 de 3');
+    });
+
+    it('disables the pager at both ends of the history', () => {
+      const fixture = openWithHistory(historyItems(43));
+
+      expect((fixture.nativeElement.querySelector('#charges-prev') as HTMLButtonElement).disabled).toBe(true);
+      expect((fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).disabled).toBe(false);
+
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect((fixture.nativeElement.querySelector('#charges-prev') as HTMLButtonElement).disabled).toBe(false);
+      expect((fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).disabled).toBe(true);
+
+      (fixture.nativeElement.querySelector('#charges-prev') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(pageLabel(fixture)).toBe('Página 2 de 3');
+    });
+
+    it('returns to the first page when the seller refreshes explicitly', () => {
+      const fixture = openWithHistory(historyItems(43));
+
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(pageLabel(fixture)).toBe('Página 2 de 3');
+
+      (fixture.nativeElement.querySelector('.top-actions button') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(rangeLabel(fixture)).toBe('Mostrando 1 a 15 de 43');
+      expect(pageLabel(fixture)).toBe('Página 1 de 3');
+    });
+
+    it('clamps the page when a background reload returns fewer charges', () => {
+      const fixture = openWithHistory(historyItems(43));
+
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      (fixture.nativeElement.querySelector('#charges-next') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(pageLabel(fixture)).toBe('Página 3 de 3');
+
+      subscriptionServiceMock.listMyCharges.mockReturnValue(of(historyItems(20)));
+      fixture.componentInstance.load();
+      fixture.detectChanges();
+
+      expect(rangeLabel(fixture)).toBe('Mostrando 16 a 20 de 20');
+      expect(pageLabel(fixture)).toBe('Página 2 de 2');
+      expect(rows(fixture)).toHaveLength(5);
+    });
+
+    it('hides the pager when there is no charge history', () => {
+      const fixture = openWithHistory([]);
+
+      expect(fixture.nativeElement.textContent).toContain('Nenhuma cobrança registrada ainda.');
+      expect(fixture.nativeElement.querySelector('.charges-footer')).toBeNull();
+      expect(fixture.nativeElement.querySelector('#charges-prev')).toBeNull();
+      expect(fixture.nativeElement.querySelector('#charges-next')).toBeNull();
+    });
   });
 });

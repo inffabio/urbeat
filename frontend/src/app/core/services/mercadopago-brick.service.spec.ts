@@ -1,6 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { MercadoPagoBrickService } from './mercadopago-brick.service';
-import type { MercadoPagoBrickCallbacks, MercadoPagoConstructor } from './mercadopago-sdk.types';
+import type {
+  MercadoPagoBrickCallbacks,
+  MercadoPagoCardPaymentBrickCallbacks,
+  MercadoPagoConstructor,
+} from './mercadopago-sdk.types';
 
 function createConstructor() {
   const unmount = jest.fn().mockResolvedValue(undefined);
@@ -27,9 +31,9 @@ describe('MercadoPagoBrickService', () => {
     const { ctor } = createConstructor();
     window.MercadoPago = ctor;
 
-    await expect(service.createPaymentBrick({ publicKey: '  ', containerId: 'mp-brick', amount: 10 }))
+    await expect(service.createPaymentBrick({ brick: 'payment', publicKey: '  ', containerId: 'mp-brick', amount: 10 }))
       .resolves.toBeNull();
-    await expect(service.createPaymentBrick({ publicKey: 'pk', containerId: '', amount: 10 }))
+    await expect(service.createPaymentBrick({ brick: 'payment', publicKey: 'pk', containerId: '', amount: 10 }))
       .resolves.toBeNull();
     expect(ctor).not.toHaveBeenCalled();
   });
@@ -40,6 +44,7 @@ describe('MercadoPagoBrickService', () => {
     const callbacks: MercadoPagoBrickCallbacks = { onReady: jest.fn() };
 
     const controller = await service.createPaymentBrick({
+      brick: 'payment',
       publicKey: 'pk-1',
       containerId: 'mp-brick',
       amount: 49.9,
@@ -60,11 +65,55 @@ describe('MercadoPagoBrickService', () => {
     });
   });
 
+  it('creates a dedicated card payment brick locked to credit card', async () => {
+    const { ctor, create, unmount } = createConstructor();
+    window.MercadoPago = ctor;
+    const callbacks: MercadoPagoCardPaymentBrickCallbacks = { onReady: jest.fn() };
+
+    const controller = await service.createPaymentBrick({
+      brick: 'cardPayment',
+      publicKey: 'pk-1',
+      containerId: 'mp-brick',
+      amount: 19.9,
+      payerEmail: 'loja@urbeat.com',
+      maxInstallments: 6,
+      callbacks,
+    });
+
+    expect(controller).toEqual({ unmount });
+    expect(create).toHaveBeenCalledWith('cardPayment', 'mp-brick', {
+      initialization: { amount: 19.9, payer: { email: 'loja@urbeat.com' } },
+      customization: {
+        paymentMethods: {
+          maxInstallments: 6,
+          types: { excluded: ['debit_card', 'prepaid_card'] },
+        },
+        visual: { hideFormTitle: true, style: { theme: 'default' } },
+      },
+      locale: 'pt-BR',
+      callbacks,
+    });
+  });
+
+  it('defaults the card payment brick to 12 installments', async () => {
+    const { ctor, create } = createConstructor();
+    window.MercadoPago = ctor;
+
+    await service.createPaymentBrick({
+      brick: 'cardPayment',
+      publicKey: 'pk-1',
+      containerId: 'mp-brick',
+      amount: 10,
+    });
+
+    expect(create.mock.calls[0][2].customization.paymentMethods.maxInstallments).toBe(12);
+  });
+
   it('omits the payer when the server does not send an email', async () => {
     const { ctor, create } = createConstructor();
     window.MercadoPago = ctor;
 
-    await service.createPaymentBrick({ publicKey: 'pk-1', containerId: 'mp-brick', amount: 10 });
+    await service.createPaymentBrick({ brick: 'payment', publicKey: 'pk-1', containerId: 'mp-brick', amount: 10 });
 
     expect(create.mock.calls[0][2].initialization).toEqual({ amount: 10 });
   });
@@ -74,6 +123,7 @@ describe('MercadoPagoBrickService', () => {
     jest.useFakeTimers();
     try {
       const pending = service.createPaymentBrick({
+        brick: 'payment',
         publicKey: 'pk-1',
         containerId: 'mp-brick',
         amount: 10,
@@ -96,6 +146,7 @@ describe('MercadoPagoBrickService', () => {
     window.MercadoPago = ctor;
 
     await expect(service.createPaymentBrick({
+      brick: 'payment',
       publicKey: 'pk-1',
       containerId: 'missing',
       amount: 10,

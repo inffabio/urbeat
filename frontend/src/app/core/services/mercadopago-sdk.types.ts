@@ -31,10 +31,10 @@ export interface MercadoPagoBrickError {
 }
 
 /**
- * Envelope entregue ao `onSubmit` do **Payment** Brick. É o Brick de pagamento
- * (`bricks().create('payment', …)`) que a tela monta — o formato plano de
- * `MercadoPagoCardFormData` pertence ao Brick legado `cardPayment` e foi a causa
- * de o token nunca chegar ao backend.
+ * Envelope entregue ao `onSubmit` do **Payment** Brick (`bricks().create('payment', …)`).
+ * O formulário de cartão dedicado (`bricks().create('cardPayment', …)`) entrega
+ * `MercadoPagoCardFormData` direto, sem envelope — são contratos diferentes e a
+ * tela usa o `cardPayment` quando quer o cartão de crédito já fixado.
  */
 export interface MercadoPagoPaymentBrickSubmitData {
   /** Meio escolhido pelo lojista; a tela habilita apenas cartão de crédito. */
@@ -63,6 +63,39 @@ export interface MercadoPagoPaymentBrickSettings {
   readonly locale?: string;
 }
 
+/**
+ * Callbacks do **Card Payment** Brick. O `onSubmit` recebe o payload plano do
+ * cartão (já tokenizado pelo SDK), sem o envelope `selectedPaymentMethod`/`formData`.
+ */
+export interface MercadoPagoCardPaymentBrickCallbacks {
+  readonly onReady?: () => void;
+  /** Return a rejected promise to keep the Brick mounted after a failed payment. */
+  readonly onSubmit?: (card: MercadoPagoCardFormData) => Promise<void> | void;
+  readonly onError?: (error: MercadoPagoBrickError) => void;
+  readonly onBinChange?: (bin: string) => void;
+}
+
+export interface MercadoPagoCardPaymentBrickCustomization {
+  readonly paymentMethods?: {
+    readonly maxInstallments?: number;
+    readonly types?: {
+      readonly excluded?: readonly ('credit_card' | 'debit_card' | 'prepaid_card')[];
+    };
+  };
+  readonly visual?: {
+    /** Esconde o título nativo do Brick: a tela já tem o cabeçalho do diálogo. */
+    readonly hideFormTitle?: boolean;
+    readonly style?: { readonly theme?: 'default' | 'dark' | 'flat' };
+  };
+}
+
+export interface MercadoPagoCardPaymentBrickSettings {
+  readonly initialization: MercadoPagoPaymentBrickInitialization;
+  readonly customization?: MercadoPagoCardPaymentBrickCustomization;
+  readonly callbacks?: MercadoPagoCardPaymentBrickCallbacks;
+  readonly locale?: string;
+}
+
 /** Handle returned by `bricks().create`; `unmount` removes the Brick from the DOM. */
 export interface MercadoPagoBrickController {
   unmount(): Promise<void> | void;
@@ -73,6 +106,11 @@ export interface MercadoPagoBricksBuilder {
     brick: 'payment',
     containerId: string,
     settings: MercadoPagoPaymentBrickSettings,
+  ): Promise<MercadoPagoBrickController>;
+  create(
+    brick: 'cardPayment',
+    containerId: string,
+    settings: MercadoPagoCardPaymentBrickSettings,
   ): Promise<MercadoPagoBrickController>;
 }
 

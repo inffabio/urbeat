@@ -375,6 +375,63 @@
   font-size: 11px;
 }
 
+.charges-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.charges-range {
+  color: var(--dash-muted, #7d8298);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.charges-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.charges-page {
+  min-width: 92px;
+  color: var(--dash-muted-strong, #565b70);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.pager-button {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--dash-muted-strong, #565b70);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.pager-button:hover:not(:disabled) {
+  border-color: var(--dash-primary, #6d5df2);
+  color: var(--dash-primary, #6d5df2);
+}
+
+.pager-button:focus-visible {
+  outline: 3px solid rgba(109, 93, 242, 0.35);
+  outline-offset: 2px;
+}
+
+.pager-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 @media (max-width: 767.98px) {
   .subscription-skeleton {
     grid-template-columns: 1fr;
@@ -382,6 +439,10 @@
 
   .content-card {
     padding: 16px;
+  }
+
+  .charges-footer {
+    justify-content: center;
   }
 
   .subscription-state-banner {
@@ -590,58 +651,224 @@
   color: #b91c1c;
 }
 
-.payment-tabs {
+.payment-outcome.is-sandbox {
+  margin-bottom: 16px;
+  background: #fff8ec;
+  border: 1px solid #f6d9a8;
+  color: #92400e;
+}
+
+/* Métodos de pagamento: escolha o meio e mantenha o conteúdo na própria página */
+.payment-methods {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.payment-method {
+  --method-accent: var(--dash-primary, #6d5df2);
+  --method-soft: var(--dash-primary-soft, #eeebff);
   display: flex;
-  gap: 8px;
-  padding: 4px;
-  border: 1px solid var(--dash-line, #e7e9f3);
-  border-radius: 14px;
-  background: #f7f7fb;
-}
-
-.payment-tab {
-  flex: 1 1 0;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid transparent;
-  border-radius: 11px;
-  background: transparent;
-  color: var(--dash-muted-strong, #565b70);
-  font-size: 13px;
-  font-weight: 800;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.payment-tab:hover {
-  color: var(--dash-text, #111426);
-}
-
-.payment-tab.is-active {
+  gap: 12px;
+  min-height: 96px;
+  padding: 16px;
+  border: 1px solid var(--dash-line, #e7e9f3);
+  border-radius: 18px;
   background: #fff;
-  border-color: var(--dash-line, #e7e9f3);
-  color: var(--dash-primary, #6d5df2);
-  box-shadow: 0 6px 16px rgba(40, 44, 80, 0.08);
+  color: var(--dash-text, #111426);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
-.payment-tab:focus-visible {
+/* O PIX não tem token no tema do dashboard: o acento local é declarado aqui e não
+   substitui o verde de status (`--dash-green`), reservado a estados positivos. */
+.payment-method.is-pix {
+  --method-accent: #0f9d84;
+  --method-soft: #e6f7f2;
+}
+
+.payment-method:hover:not(:disabled) {
+  border-color: var(--method-accent);
+  box-shadow: 0 14px 30px rgba(40, 44, 80, 0.1);
+  transform: translateY(-1px);
+}
+
+.payment-method:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.payment-method[aria-pressed='true'] {
+  border-color: var(--method-accent);
+  box-shadow: 0 0 0 2px var(--method-soft);
+}
+
+.payment-method:focus-visible {
   outline: 3px solid rgba(109, 93, 242, 0.35);
   outline-offset: 2px;
 }
 
-.payment-panel-body {
-  display: grid;
-  gap: 10px;
-  padding-top: 4px;
+.payment-method:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  box-shadow: none;
+  transform: none;
 }
 
-/* `display: grid` vence o estilo do UA para `[hidden]`; a aba inativa precisa sumir de fato. */
-.payment-panel-body[hidden] {
-  display: none;
+.payment-method-icon {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--method-soft);
+  color: var(--method-accent);
+}
+
+.payment-method-icon svg {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+
+.payment-method-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.payment-method-title {
+  color: var(--dash-text, #111426);
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.payment-method-subtitle {
+  color: var(--dash-muted, #7d8298);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.payment-method-copy app-card-brand-strip {
+  display: block;
+  margin-top: 6px;
+}
+
+.payment-method-meta {
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  color: var(--dash-text, #111426);
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.payment-method-meta small {
+  color: var(--dash-muted, #7d8298);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.payment-method-chevron {
+  flex: 0 0 auto;
+  color: var(--dash-muted, #7d8298);
+  font-size: 14px;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.payment-method:hover:not(:disabled) .payment-method-chevron {
+  color: var(--method-accent);
+  transform: translateX(2px);
+}
+
+/* Área de pagamento inline: respira entre a escolha do método e os dados do pagamento. */
+.payment-method-content {
+  min-width: 0;
+  margin-top: 4px;
+}
+
+.dialog-panel {
+  display: grid;
+  gap: 16px;
+}
+
+.dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dialog-medallion {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--dash-primary-soft, #eeebff);
+  color: var(--dash-primary, #6d5df2);
+}
+
+.dialog-medallion.is-pix {
+  background: #e6f7f2;
+  color: #0f9d84;
+}
+
+.dialog-medallion svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.dialog-head-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dialog-head-copy h2 {
+  margin: 0;
+  color: var(--dash-text, #111426);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.dialog-head-copy p {
+  margin: 2px 0 0;
+  color: var(--dash-muted, #7d8298);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dialog-head app-card-brand-strip {
+  flex: 0 0 auto;
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dialog-actions > .seller-primary-button,
+.dialog-actions > .seller-secondary-button {
+  min-height: 44px;
+}
+
+.pix-form,
+.pix-analysis {
+  display: grid;
+  gap: 10px;
 }
 
 .field-label {
@@ -651,6 +878,7 @@
 }
 
 .field-input {
+  width: 100%;
   min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--dash-line, #e7e9f3);
@@ -703,20 +931,17 @@
   font-weight: 600;
 }
 
-.pix-pending {
+.pix-qrcode {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  gap: 18px;
+  gap: 20px;
   align-items: start;
-  padding: 18px;
-  border: 1px solid var(--dash-line, #e7e9f3);
-  border-radius: 16px;
-  background: #fff;
 }
 
 .pix-media {
-  display: flex;
-  justify-content: center;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
 }
 
 .pix-qr {
@@ -733,12 +958,6 @@
   display: grid;
   gap: 10px;
   min-width: 0;
-}
-
-.pix-title {
-  color: var(--dash-text, #111426);
-  font-size: 14px;
-  font-weight: 800;
 }
 
 .pix-copy {
@@ -771,23 +990,17 @@
   word-break: break-all;
 }
 
-.pix-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pix-actions > .seller-primary-button,
-.pix-actions > .seller-secondary-button {
-  min-height: 44px;
-}
-
 .pix-hint {
   min-height: 16px;
   margin: 0;
-  color: var(--dash-green, #19b86a);
+  color: var(--dash-muted, #7d8298);
   font-size: 11px;
   font-weight: 700;
+}
+
+/* Verde só para confirmação positiva real (ex.: código PIX copiado). */
+.pix-hint.is-positive {
+  color: var(--dash-green, #19b86a);
 }
 
 .pix-expiry {
@@ -805,25 +1018,221 @@
   min-height: 44px;
 }
 
+/*
+ * Mobile: o conteúdo de PIX/cartão usa a largura da página (sem shell modal). O QR se adapta,
+ * o texto ganha escala e as ações empilham sem alterar a composição do desktop (≥768px).
+ */
 @media (max-width: 767.98px) {
   .payment-summary {
     grid-template-columns: 1fr;
   }
 
-  .pix-pending {
+  /*
+   * Precisa vir depois da regra base (mesma especificidade) para vencer a cascata.
+   * Em uma coluna os cartões de escolha PIX/cartão deixam de espremer ícone, texto,
+   * bandeiras e valor no mesmo espaço.
+   */
+  .payment-methods {
     grid-template-columns: 1fr;
+  }
+
+  .payment-method {
+    gap: 14px;
+    padding: 16px;
+  }
+
+  .payment-method-title {
+    font-size: 16px;
+  }
+
+  .payment-method-subtitle {
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .payment-method-copy app-card-brand-strip {
+    margin-top: 8px;
+  }
+
+  .payment-method-meta {
+    font-size: 15px;
+  }
+
+  .dialog-panel {
+    gap: 20px;
+  }
+
+  .payment-method-content,
+  .dialog-panel,
+  .pix-qrcode,
+  .pix-body {
+    min-width: 0;
+  }
+
+  .dialog-head {
+    align-items: flex-start;
+  }
+
+  .dialog-head-copy h2 {
+    font-size: 19px;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog-head-copy p {
+    margin-top: 4px;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog-head app-card-brand-strip {
+    max-width: 100%;
+  }
+
+  .payment-outcome {
+    font-size: 13px;
+    line-height: 1.55;
+  }
+
+  .dialog-actions {
+    width: 100%;
+    gap: 12px;
+  }
+
+  .contract-actions {
+    gap: 12px;
+  }
+
+  /*
+   * Os botões globais do dashboard usam `white-space: nowrap` e 12px; no pagamento inline,
+   * os rótulos longos precisam quebrar e acompanhar a escala de leitura mobile.
+   */
+  .dialog-panel .dialog-actions > .seller-primary-button,
+  .dialog-panel .dialog-actions > .seller-secondary-button,
+  .dialog-panel .contract-actions > .seller-primary-button,
+  .dialog-panel .contract-actions > .seller-secondary-button,
+  .dialog-panel .pix-check,
+  .dialog-panel .payment-submit {
+    width: 100%;
+    white-space: normal;
+    text-align: center;
+    font-size: 13px !important;
+    line-height: 1.3 !important;
   }
 
   .payment-submit,
   .pix-check {
-    width: 100%;
     justify-self: stretch;
   }
 
-  .pix-actions > .seller-primary-button,
-  .pix-actions > .seller-secondary-button {
-    flex: 1 1 100%;
+  .pix-qrcode {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .pix-media {
+    width: 100%;
+    gap: 12px;
+  }
+
+  /* O QR acompanha a largura disponível e nunca ultrapassa o conteúdo em 320px. */
+  .pix-qr {
+    width: min(220px, 100%);
+    max-width: 100%;
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  .pix-expiry {
+    flex-wrap: wrap;
     justify-content: center;
+    max-width: 100%;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .pix-body {
+    gap: 16px;
+  }
+
+  .pix-copy {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .pix-code-label {
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .pix-code {
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .pix-hint,
+  .field-hint,
+  .brick-status {
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .field-label {
+    font-size: 14px;
+  }
+
+  /* 16px evita o zoom automático do iOS ao focar o campo. */
+  .field-input {
+    font-size: 16px;
+  }
+
+  .field-error,
+  .dialog-panel .payment-outcome {
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .pix-form,
+  .pix-analysis {
+    gap: 12px;
+  }
+
+  .contract-confirmation {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .contract-confirmation strong {
+    font-size: 14px;
+  }
+
+  .contract-confirmation p {
+    font-size: 13px;
+  }
+
+  /* O `margin-bottom` do aviso de sandbox duplicava o `gap` do grid dentro do diálogo. */
+  .dialog-panel .payment-outcome.is-sandbox {
+    margin-bottom: 0;
+  }
+
+  .card-brick-container {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  /*
+   * Em tela estreita, a faixa de bandeiras ganha uma linha própria abaixo do título e se
+   * alinha com o texto (medalhão de 44px + gap de 12px).
+   */
+  @media (max-width: 640px) {
+    .dialog-head app-card-brand-strip {
+      flex: 0 0 calc(100% - 56px);
+      margin-left: 56px;
+    }
   }
 }
 
@@ -834,7 +1243,10 @@
     transform: none;
   }
 
-  .payment-tab {
+  .payment-method,
+  .payment-method:hover,
+  .payment-method-chevron {
     transition: none;
+    transform: none;
   }
 }

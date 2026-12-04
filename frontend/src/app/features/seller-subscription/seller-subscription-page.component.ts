@@ -16,12 +16,12 @@ import { SubscriptionService } from '../../core/services/subscription.service';
 import type {
   MercadoPagoBrickController,
   MercadoPagoCardFormData,
-  MercadoPagoPaymentBrickSubmitData,
 } from '../../core/services/mercadopago-sdk.types';
 import {
   formatSaoPauloDate,
   formatSaoPauloDateTime,
 } from '../../core/utils/sao-paulo-date.helper';
+import { CardBrandStripComponent } from '../../shared/components/card-brand-strip/card-brand-strip.component';
 import {
   BILLING_PERIOD_LABELS,
   BillingPeriodOption,
@@ -46,7 +46,7 @@ export type SellerSubscriptionDisplayState =
   | 'blocked'
   | 'cancelled';
 
-export type SubscriptionPaymentTab = 'pix' | 'card';
+export type SubscriptionPaymentDialog = 'pix' | 'card';
 
 /** Id fixo do container: o Brick é montado dentro do elemento que já está no DOM. */
 const CARD_BRICK_CONTAINER_ID = 'mp-subscription-payment-brick';
@@ -71,13 +71,14 @@ class CardPaymentDeclinedError extends Error {
  * um plano, oferece somente upgrade para um nível superior.
  *
  * O pagamento do ciclo é feito aqui com PIX (QR gerado pelo servidor) ou cartão
- * de crédito (Payment Brick do Mercado Pago). O servidor é a única autoridade
- * sobre valor, vencimento e se a cobrança ainda aceita pagamento.
+ * de crédito (Card Payment Brick do Mercado Pago), cada um em seu próprio diálogo.
+ * O servidor é a única autoridade sobre valor, vencimento e se a cobrança ainda
+ * aceita pagamento.
  */
 @Component({
   selector: 'app-seller-subscription-page',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, CardBrandStripComponent],
   templateUrl: './seller-subscription-page.component.html',
   styleUrl: './seller-subscription-page.component.scss',
 })
@@ -105,11 +106,20 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   /** Cobrança do ciclo em exibição; o polling sobrescreve o snapshot de `my`. */
   readonly liveCharge = signal<CurrentSubscriptionCharge | null>(null);
-  readonly paymentTab = signal<SubscriptionPaymentTab>('pix');
+  /** Diálogo de pagamento aberto (`null` com a página em repouso): um único shell por vez. */
+  readonly paymentDialog = signal<SubscriptionPaymentDialog | null>(null);
+  /** Página corrente do histórico; 15 linhas por página. */
+  readonly pageSize = 15;
+  readonly chargesPage = signal(1);
   readonly pixCpf = signal('');
   readonly pixSubmitting = signal(false);
   readonly pixError = signal<string | null>(null);
   readonly copyFeedback = signal<string | null>(null);
+  /**
+   * `true` só quando o código foi de fato copiado. O fallback "copie manualmente" é uma
+   * instrução neutra, não uma confirmação, e não deve herdar o verde de sucesso.
+   */
+  readonly copyFeedbackPositive = signal(false);
   readonly cardSubmitting = signal(false);
   readonly cardError = signal<string | null>(null);
   readonly brickLoading = signal(false);
@@ -118,7 +128,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
   readonly paymentSuccess = signal<string | null>(null);
   /**
    * Falha da checagem manual do pagamento. Tem sinal próprio porque os botões
-   * "Verificar agora" aparecem também fora das abas, onde `cardError` não é renderizado.
+   * "Verificar agora" aparecem também fora dos diálogos, onde `cardError` não é renderizado.
    */
   readonly checkError = signal<string | null>(null);
   /** Consulta em andamento no botão "Já paguei, verificar agora". */
@@ -139,15 +149,87 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    * verificação, é `role="status"` e nunca um erro de formulário.
    */
   readonly cancelPixNotice = signal<string | null>(null);
+  /**
+   * `true` quando o PIX foi realmente cancelado nesta requisição. O aviso em análise ou o
+   * fallback de falha continuam neutros.
+   */
+  readonly cancelPixNoticePositive = signal(false);
+
+  /**
+   * Sandbox do ambiente de teste do Mercado Pago. A cobrança carrega o próprio flag (`isSandbox`)
+   * depois de qualquer tentativa de pagamento; a configuração do Brick antecipa o aviso para o
+   * lojista antes mesmo de ele preencher o cartão.
+   */
+  private readonly sandboxConfig = signal(false);
 
   private pollSubscription: Subscription | null = null;
   private cardController: MercadoPagoBrickController | null = null;
   private brickTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Token da montagem corrente do Brick. Cada `destroyBrick()` o incrementa; o
+   * `mountCardForm` captura o valor e aborta (desmontando o controller órfão) se o
+   * diálogo foi fechado, trocado ou a página destruída enquanto ele carregava.
+   */
+  private cardMountSession = 0;
   private lastChargeId: string | null = null;
   private destroyed = false;
 
   readonly charge = computed<CurrentSubscriptionCharge | null>(
     () => this.liveCharge() ?? this.subscription()?.currentCharge ?? null,
+  );
+
+  /** Quando verdadeiro, a tela avisa que o pagamento ocorre no ambiente de teste, sem dinheiro real. */
+  readonly isSandbox = computed(() => this.sandboxConfig() || this.charge()?.isSandbox === true);
+
+  /**
+   * Conteúdo do diálogo PIX: uma cobrança sem QR e não pagável está em análise no
+   * gateway; com QR, o lojista paga o código existente; pagável e sem QR pede o CPF.
+   */
+  readonly pixDialogMode = computed<'qrcode' | 'form' | 'analysis'>(() => {
+    const charge = this.charge();
+    if (!charge) return 'analysis';
+    if (charge.qrCodeBase64 || charge.qrCode) return 'qrcode';
+    return charge.isPayable ? 'form' : 'analysis';
+  });
+
+  /** O cartão só abre quando o servidor permite um novo pagamento naquela cobrança. */
+  readonly canOpenCardDialog = computed(() => this.charge()?.isPayable === true);
+
+  readonly pixMethodSubtitle = computed(() => {
+    const charge = this.charge();
+    if (!charge) return 'Pague na hora pelo aplicativo do banco';
+    if (charge.qrCodeBase64 || charge.qrCode) return 'QR Code gerado · aguardando pagamento';
+    return charge.isPayable ? 'Pague na hora pelo aplicativo do banco' : 'Pagamento em análise';
+  });
+
+  readonly cardMethodSubtitle = computed(() => {
+    const charge = this.charge();
+    if (charge && !charge.isPayable && (charge.qrCodeBase64 || charge.qrCode)) {
+      return 'Cancele o PIX em aberto para pagar no cartão';
+    }
+    return 'Parcele em até 12x';
+  });
+
+  /** Faixa do histórico exibida agora: "Mostrando X a Y de Z". */
+  readonly chargesRangeLabel = computed(() => {
+    const total = this.charges().length;
+    if (!total) return 'Nenhuma cobrança';
+    const start = (this.chargesPage() - 1) * this.pageSize + 1;
+    const end = Math.min(this.chargesPage() * this.pageSize, total);
+    return `Mostrando ${start} a ${end} de ${total}`;
+  });
+
+  readonly chargesTotalPages = computed(() =>
+    Math.max(1, Math.ceil(this.charges().length / this.pageSize)),
+  );
+
+  readonly pagedCharges = computed(() => {
+    const start = (this.chargesPage() - 1) * this.pageSize;
+    return this.charges().slice(start, start + this.pageSize);
+  });
+
+  readonly chargesPageLabel = computed(
+    () => `Página ${this.chargesPage()} de ${this.chargesTotalPages()}`,
   );
 
   readonly pixCpfLabel = computed(() => formatCpfDigits(this.pixCpf()));
@@ -286,7 +368,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       case 'overdue':
         return 'A mensalidade está atrasada. Pague com PIX ou cartão abaixo para regularizar a assinatura e liberar o bloqueio da loja.';
       case 'blocked':
-        return 'A loja está bloqueada por inadimplência. Pague a mensalidade abaixo para liberar o bloqueio; a loja volta a abrir quando você publicá-la novamente.';
+        return 'A loja está bloqueada por inadimplência. Pague a mensalidade abaixo para liberar o bloqueio; a loja volta a abrir sozinha nos horários de funcionamento.';
       case 'cancelled':
         return 'A assinatura foi cancelada. Fale com o suporte para contratar um novo plano.';
       default:
@@ -334,6 +416,10 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       next: ({ subscription, charges }) => {
         this.subscription.set(subscription);
         this.charges.set(charges);
+        // Reload de background (polling/verificação) não pode deixar o lojista numa
+        // página que deixou de existir; o reload explícito volta para a página 1.
+        const lastPage = Math.max(1, Math.ceil(charges.length / this.pageSize));
+        this.chargesPage.set(Math.min(this.chargesPage(), lastPage));
         this.syncPaymentState(subscription.currentCharge ?? null);
         this.loading.set(false);
       },
@@ -376,8 +462,14 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.cardError.set(null);
     this.brickError.set(null);
     this.resetCancelPixState();
+    // Reload explícito do lojista: recomeça o histórico na primeira página.
+    this.chargesPage.set(1);
     this.load();
     this.loadPlans();
+  }
+
+  goToChargesPage(page: number): void {
+    this.chargesPage.set(Math.min(Math.max(1, page), this.chargesTotalPages()));
   }
 
   selectPlan(plan: SellerSubscriptionPlan): void {
@@ -451,53 +543,43 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     });
   }
 
-  selectPaymentTab(tab: SubscriptionPaymentTab): void {
-    if (this.paymentTab() === tab) return;
-    this.paymentTab.set(tab);
-    this.pixError.set(null);
-    this.cardError.set(null);
-    this.brickError.set(null);
-    this.copyFeedback.set(null);
-    this.checkNotice.set(null);
-    this.resetCancelPixState();
-    if (tab === 'card') {
+  /**
+   * Abre o diálogo da forma de pagamento. O mesmo shell é reaproveitado na troca PIX →
+   * cartão, então o foco permanece no diálogo e nenhum container do Brick é recriado
+   * fora da árvore de diálogos.
+   */
+  openPaymentDialog(dialog: SubscriptionPaymentDialog): void {
+    if (this.paymentDialog() === dialog) return;
+    if (dialog === 'card' && !this.canOpenCardDialog()) return;
+
+    if (dialog === 'card') {
+      this.paymentDialog.set(dialog);
       this.scheduleBrickMount();
     } else {
       this.destroyBrick();
+      this.paymentDialog.set(dialog);
     }
+    this.resetTransientPaymentState();
   }
 
-  /**
-   * Navegação por setas do padrão ARIA de abas: só a aba ativa fica no tab order
-   * (roving tabindex) e as setas, Home e End movem o foco entre elas.
-   */
-  onPaymentTabKeydown(event: KeyboardEvent, tab: SubscriptionPaymentTab): void {
-    let target: SubscriptionPaymentTab | null = null;
-
-    switch (event.key) {
-      case 'ArrowLeft':
-      case 'ArrowRight':
-        target = tab === 'pix' ? 'card' : 'pix';
-        break;
-      case 'Home':
-        target = 'pix';
-        break;
-      case 'End':
-        target = 'card';
-        break;
-      default:
-        return;
+  /** Escape, backdrop e botão Fechar passam por aqui antes de fechar de fato. */
+  requestDismissPaymentDialog(): void {
+    if (this.cardSubmitting() || this.pixSubmitting() || this.cancelPixSubmitting()) return;
+    if (this.paymentDialog() === 'pix' && this.cancelPixConfirmVisible()) {
+      this.dismissCancelPix();
+      return;
     }
+    this.closePaymentDialog();
+  }
 
-    event.preventDefault();
-
-    if (target === tab) return;
-
-    this.selectPaymentTab(target);
-
-    const container = (event.currentTarget as HTMLElement | null)?.parentElement;
-    const tabId = target === 'pix' ? 'payment-tab-pix' : 'payment-tab-card';
-    container?.querySelector<HTMLElement>(`#${tabId}`)?.focus();
+  closePaymentDialog(): void {
+    if (this.cardSubmitting() || this.pixSubmitting()) return;
+    // O `unmount` acontece antes de o Angular remover o container do Brick do DOM.
+    this.destroyBrick();
+    this.paymentDialog.set(null);
+    this.copyFeedback.set(null);
+    this.copyFeedbackPositive.set(false);
+    this.resetCancelPixState();
   }
 
   onPixCpfInput(event: Event): void {
@@ -556,13 +638,16 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     const value = typeof code === 'string' ? code.trim() : '';
     if (!value) return;
     if (!navigator.clipboard) {
+      this.copyFeedbackPositive.set(false);
       this.copyFeedback.set('Selecione o código e copie manualmente.');
       return;
     }
     try {
       await navigator.clipboard.writeText(value);
+      this.copyFeedbackPositive.set(true);
       this.copyFeedback.set('Código PIX copiado.');
     } catch {
+      this.copyFeedbackPositive.set(false);
       this.copyFeedback.set('Selecione o código e copie manualmente.');
     }
   }
@@ -619,6 +704,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     if (this.cancelPixSubmitting()) return;
     this.cancelPixError.set(null);
     this.cancelPixNotice.set(null);
+    this.cancelPixNoticePositive.set(false);
     // O desfecho do cancelamento substitui qualquer aviso anterior de "verificar agora":
     // sem isso os dois sinais convivem, porque o cancelamento preserva o mesmo chargeId.
     this.checkNotice.set(null);
@@ -638,6 +724,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.cancelPixSubmitting.set(true);
     this.cancelPixError.set(null);
     this.cancelPixNotice.set(null);
+    this.cancelPixNoticePositive.set(false);
 
     this.subscriptions.cancelChargePix(charge.chargeId).subscribe({
       next: (result) => {
@@ -655,15 +742,17 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
           return;
         }
 
+        this.cancelPixNoticePositive.set(result.cancelled);
         this.cancelPixNotice.set(
           result.notice?.trim() ||
             'Não foi possível cancelar o PIX agora. Tente novamente em instantes.',
         );
 
         if (result.charge.isPayable) {
-          // O servidor já liberou a cobrança: o lojista cai direto na aba de cartão.
+          // O servidor liberou a cobrança: o mesmo diálogo troca o corpo para o cartão
+          // e o Brick monta assim que o container renderizar.
           this.destroyBrick();
-          this.paymentTab.set('card');
+          this.paymentDialog.set('card');
           this.scheduleBrickMount();
         }
       },
@@ -887,11 +976,11 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   /**
    * O Brick nunca é montado com a cobrança já paga ou aguardando o gateway: ou
-   * existe um container no DOM (aba do cartão), ou o formulário nem aparece.
+   * existe um container no DOM (diálogo do cartão aberto), ou o formulário nem aparece.
    */
   private scheduleBrickMount(): void {
     this.clearBrickTimer();
-    // Dá um tick para o `@if` da aba renderizar o container antes do Brick.
+    // Dá um tick para o `@if` do diálogo renderizar o container antes do Brick.
     this.brickTimer = setTimeout(() => {
       this.brickTimer = null;
       void this.mountCardForm();
@@ -902,21 +991,28 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     const charge = this.charge();
     if (!charge?.isPayable || this.cardController || this.brickLoading()) return;
 
+    // Cada tentativa de montagem carrega o token da sessão corrente: se o diálogo
+    // fechar/trocar (ou a tela morrer) enquanto o SDK carrega, a montagem que chega
+    // tarde desmonta o controller órfão em vez de prendê-lo num container que sumiu.
+    const session = this.cardMountSession;
+
     this.brickLoading.set(true);
     this.brickError.set(null);
     this.brickReady.set(false);
+
+    const isStale = (): boolean =>
+      this.destroyed || session !== this.cardMountSession || this.paymentDialog() !== 'card';
 
     try {
       const config = await lastValueFrom(
         this.subscriptions.getPaymentBrickConfiguration(charge.chargeId),
       );
 
-      // A tela pode ter sido destruída (navegação, troca de rota) enquanto as duas
-      // chamadas assíncronas estavam em andamento: montar o Brick depois disso deixaria
-      // um formulário órfão no DOM e callbacks escrevendo em signals mortas.
-      if (this.destroyed) {
-        return;
-      }
+      if (isStale()) return;
+
+      // O aviso de ambiente de teste não pode depender de já existir uma tentativa de pagamento:
+      // a configuração do Brick já sabe que a credencial usada é a de sandbox.
+      this.sandboxConfig.set(config.isSandbox);
 
       // O backend devolve a chave vazia quando a credencial de plataforma não está
       // configurada. O SDK não tem como montar o Brick nesse caso, e a mensagem de
@@ -928,17 +1024,24 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       }
 
       const controller = await this.bricks.createPaymentBrick({
+        brick: 'cardPayment',
         publicKey: config.publicKey,
         containerId: CARD_BRICK_CONTAINER_ID,
         amount: config.amount,
         payerEmail: config.payerEmail,
+        maxInstallments: config.maxInstallments,
         callbacks: {
           onReady: () => {
+            if (isStale()) return;
             this.brickLoading.set(false);
             this.brickReady.set(true);
           },
-          onSubmit: (submission) => this.handleCardBrickSubmit(charge.chargeId, submission),
+          onSubmit: (card) => {
+            if (isStale()) return Promise.reject(new Error('card-dialog-closed'));
+            return this.handleCardBrickSubmit(charge.chargeId, card);
+          },
           onError: (brickError) => {
+            if (isStale()) return;
             this.brickLoading.set(false);
             this.brickError.set(
               brickError?.message?.trim()
@@ -948,11 +1051,11 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
         },
       });
 
-      if (this.destroyed) {
+      if (isStale()) {
         try {
           void controller?.unmount();
         } catch {
-          // A tela já não existe; nada a limpar no DOM.
+          // O diálogo já saiu da árvore; nada a limpar no DOM.
         }
         return;
       }
@@ -965,38 +1068,36 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
       this.cardController = controller;
     } catch {
-      if (this.destroyed) return;
+      if (isStale()) return;
       this.brickLoading.set(false);
       this.brickError.set('O formulário de cartão não carregou. Verifique sua conexão ou pague com PIX.');
     }
   }
 
   /**
-   * O `onSubmit` do Payment Brick entrega um envelope `{ selectedPaymentMethod, formData }`,
-   * não o payload do cartão direto. Ler o envelope aqui evita que o token seja descartado e
-   * a tela acuse "não foi possível tokenizar" mesmo com o cartão já tokenizado pelo Mercado Pago.
+   * O `onSubmit` do Card Payment Brick recebe o payload plano do cartão já tokenizado
+   * pelo SDK (sem o envelope `selectedPaymentMethod`/`formData` do Payment Brick).
    *
    * Rejeitar a promessa mantém o Brick montado, então o lojista corrige os dados no lugar.
    */
   private handleCardBrickSubmit(
     chargeId: string,
-    submission: MercadoPagoPaymentBrickSubmitData,
+    card: MercadoPagoCardFormData,
   ): Promise<void> {
-    const formData = submission?.formData;
-    if (!formData || typeof formData !== 'object') {
+    if (!card || typeof card !== 'object') {
       this.cardError.set('Não foi possível ler os dados do cartão. Preencha novamente e tente outra vez.');
       return Promise.reject(new Error('card-form-missing'));
     }
 
     // A tela envia `paymentMethod: CreditCard` incondicionalmente ao backend; um token de
     // outro meio chegaria como cobrança de cartão de crédito e seria recusado no gateway.
-    const method = submission?.selectedPaymentMethod;
-    if (typeof method === 'string' && method.trim() && method.trim() !== 'credit_card') {
+    const method = typeof card.payment_type_id === 'string' ? card.payment_type_id.trim() : '';
+    if (method && method !== 'credit_card') {
       this.cardError.set('Este formulário aceita apenas cartão de crédito. Use o PIX para pagar de outra forma.');
       return Promise.reject(new Error('card-method-unsupported'));
     }
 
-    return this.submitCardPayment(chargeId, formData);
+    return this.submitCardPayment(chargeId, card);
   }
 
   private async submitCardPayment(
@@ -1063,9 +1164,19 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
         `Pagamento de ${this.formatCurrency(response.charge.amount)} confirmado. Sua assinatura está em dia.`,
       );
       this.stopPolling();
+      // Fechar antes de `load()` evita que o ponto de restauração de foco aponte para
+      // um nó que o skeleton da recarga já removeu.
       this.destroyBrick();
+      this.paymentDialog.set(null);
       this.load();
       return;
+    }
+
+    // Cartão enviado para análise: a cobrança deixa de aceitar novo pagamento e o
+    // formulário precisa sair do ar para não permitir uma segunda submissão.
+    if (this.paymentDialog() === 'card' && !response.charge.isPayable) {
+      this.destroyBrick();
+      this.paymentDialog.set(null);
     }
 
     if (response.charge.status === SellerSubscriptionChargeStatus.Pending) {
@@ -1081,22 +1192,31 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     const chargeId = charge?.chargeId ?? null;
     if (chargeId !== this.lastChargeId) {
       this.lastChargeId = chargeId;
-      this.paymentTab.set('pix');
+      this.paymentDialog.set(null);
       this.checkError.set(null);
       this.checkNotice.set(null);
       this.pixError.set(null);
       this.cardError.set(null);
       this.brickError.set(null);
       this.copyFeedback.set(null);
+    this.copyFeedbackPositive.set(false);
       this.resetCancelPixState();
+      this.sandboxConfig.set(false);
       this.destroyBrick();
     }
 
     this.liveCharge.set(charge);
     this.stopPolling();
 
-    if (!charge?.isPayable) {
+    // Cobrança paga ou ausente encerra a jornada de pagamento. Uma cobrança apenas
+    // não pagável (PIX em aberto, pagamento em análise) mantém o diálogo PIX aberto
+    // para o lojista ver o QR e o resultado da verificação.
+    if (!charge || charge.status === SellerSubscriptionChargeStatus.Paid) {
       this.destroyBrick();
+      this.paymentDialog.set(null);
+    } else if (!charge.isPayable) {
+      this.destroyBrick();
+      if (this.paymentDialog() === 'card') this.paymentDialog.set(null);
     }
 
     if (charge && charge.status === SellerSubscriptionChargeStatus.Pending && !charge.isPayable) {
@@ -1119,6 +1239,8 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
             this.stopPolling();
             this.paymentSuccess.set('Pagamento confirmado. Sua assinatura está em dia.');
             this.resetCancelPixState();
+            this.destroyBrick();
+            this.paymentDialog.set(null);
             this.load();
             return;
           }
@@ -1137,6 +1259,9 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   private destroyBrick(): void {
     this.clearBrickTimer();
+    // Invalida qualquer montagem em andamento: o controller que chegar depois será
+    // desmontado por `mountCardForm` em vez de ficar preso ao container antigo.
+    this.cardMountSession += 1;
     const controller = this.cardController;
     this.cardController = null;
     this.brickReady.set(false);
@@ -1145,7 +1270,7 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     try {
       void controller.unmount();
     } catch {
-      // O Brick já saiu do DOM (troca de aba durante o unmount).
+      // O Brick já saiu do DOM (fechamento do diálogo durante o unmount).
     }
   }
 
@@ -1155,10 +1280,23 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.brickTimer = null;
   }
 
+  /** Abrir um diálogo recomeça a jornada: erros e avisos da tentativa anterior não valem mais. */
+  private resetTransientPaymentState(): void {
+    this.pixError.set(null);
+    this.cardError.set(null);
+    this.brickError.set(null);
+    this.copyFeedback.set(null);
+    this.copyFeedbackPositive.set(false);
+    this.checkNotice.set(null);
+    this.checkError.set(null);
+    this.resetCancelPixState();
+  }
+
   /** Zera a jornada de cancelamento do PIX: um novo pagamento/troca de aba a invalida. */
   private resetCancelPixState(): void {
     this.cancelPixConfirmVisible.set(false);
     this.cancelPixNotice.set(null);
+    this.cancelPixNoticePositive.set(false);
     this.cancelPixError.set(null);
   }
 

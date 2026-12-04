@@ -105,6 +105,8 @@ export interface CurrentSubscriptionCharge {
   ticketUrl?: string | null;
   paymentExpiresAtUtc?: string | null;
   paidAtUtc?: string | null;
+  /** Cobrança enviada ao ambiente de teste do Mercado Pago: nenhum dinheiro real. */
+  isSandbox: boolean;
 }
 
 export interface SellerSubscriptionMyResponse {
@@ -214,6 +216,8 @@ export interface SubscriptionPaymentBrickConfiguration {
   payerFirstName: string | null;
   payerLastName: string | null;
   maxInstallments: number;
+  /** A tela exibe o aviso de ambiente de teste para que o lojista não ache que foi cobrado. */
+  isSandbox: boolean;
 }
 
 /** Corpo de `POST /api/subscriptions/charges/{chargeId}/payments`. */
@@ -233,6 +237,8 @@ export interface CreateSubscriptionChargePaymentResponse {
   status: string;
   statusDetail?: string | null;
   isSimulated: boolean;
+  /** Verdadeiro quando o pagamento foi criado no sandbox: nenhuma cobrança real. */
+  isSandbox: boolean;
 }
 
 /**

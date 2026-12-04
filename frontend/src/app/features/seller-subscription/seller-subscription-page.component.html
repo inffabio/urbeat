@@ -96,11 +96,18 @@
           <div>
             <h2 id="payment-heading">Pagar mensalidade</h2>
             <p class="section-copy">
-              Pague com PIX ou cartão de crédito pelo Mercado Pago. A baixa é automática assim que o pagamento é confirmado.
+              Escolha PIX ou cartão de crédito. O pagamento é processado pelo Mercado Pago e a baixa é automática.
             </p>
           </div>
           <span class="seller-status-badge" [ngClass]="chargeBadgeClass(bill)">{{ bill.statusLabel }}</span>
         </div>
+
+        @if (isSandbox()) {
+          <div class="payment-outcome is-sandbox" role="status">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            <span>AMBIENTE DE TESTE — nenhuma cobrança real será feita.</span>
+          </div>
+        }
 
         <dl class="payment-summary">
           <div>
@@ -128,137 +135,74 @@
             <i class="bi bi-check-circle" aria-hidden="true"></i>
             <span>Esta cobrança já foi paga. A próxima mensalidade aparece aqui quando o ciclo virar.</span>
           </div>
-        } @else if (!bill.isPayable) {
-          @if (bill.qrCodeBase64 || bill.qrCode) {
-            <div class="pix-pending">
-              <div class="pix-media">
-                @if (qrImageSrc(bill); as src) {
-                  <img
-                    class="pix-qr"
-                    [src]="src"
-                    width="220"
-                    height="220"
-                    alt="QR Code PIX para pagar a mensalidade"
-                  />
-                }
-              </div>
-              <div class="pix-body">
-                <strong class="pix-title">Escaneie o QR Code para concluir o pagamento</strong>
-                <p class="pix-copy">
-                  Abra o aplicativo do seu banco, escolha PIX e aponte a câmera. O pagamento pode levar alguns segundos para ser reconhecido.
-                </p>
-                @if (bill.qrCode) {
-                  <label class="pix-code-label" for="pix-code-copy">PIX copia e cola</label>
-                  <textarea
-                    id="pix-code-copy"
-                    class="pix-code"
-                    rows="3"
-                    readonly
-                    [value]="bill.qrCode"
-                    aria-describedby="pix-code-hint"
-                  ></textarea>
-                  <div class="pix-actions">
-                    <button type="button" class="seller-primary-button" (click)="copyPixCode(bill.qrCode)">
-                      Copiar código PIX
-                    </button>
-                    @if (bill.ticketUrl) {
-                      <a
-                        class="seller-secondary-button"
-                        [href]="bill.ticketUrl"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        Abrir no Mercado Pago
-                      </a>
-                    }
-                  </div>
-                  <p id="pix-code-hint" class="pix-hint" role="status" aria-live="polite">{{ copyFeedback() }}</p>
-                }
-                @if (bill.paymentExpiresAtUtc) {
-                  <p class="pix-expiry">
-                    <i class="bi bi-clock" aria-hidden="true"></i>
-                    Código válido até {{ formatDateTime(bill.paymentExpiresAtUtc) }}
-                  </p>
-                }
-                <button
-                  type="button"
-                  class="seller-secondary-button pix-check"
-                  (click)="checkChargeNow()"
-                  [disabled]="verifySubmitting()"
-                  [attr.aria-busy]="verifySubmitting()"
-                >
-                  {{ verifySubmitting() ? 'Verificando…' : 'Já paguei, verificar agora' }}
-                </button>
-                @if (checkNotice(); as notice) {
-                  <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
-                }
-                @if (checkError(); as message) {
-                  <p class="field-error" role="alert">{{ message }}</p>
-                }
-                @if (!cancelPixConfirmVisible()) {
-                  <button
-                    type="button"
-                    class="seller-secondary-button pix-check"
-                    (click)="requestCancelPix()"
-                    [disabled]="cancelPixSubmitting()"
-                  >
-                    Cancelar PIX e pagar com cartão
-                  </button>
-                } @else {
-                  <div
-                    class="contract-confirmation"
-                    role="group"
-                    aria-labelledby="cancel-pix-title"
-                    aria-live="polite"
-                  >
-                    <strong id="cancel-pix-title">Cancelar o PIX em aberto?</strong>
-                    <p>
-                      O QR Code deixa de valer imediatamente e a cobrança volta a aceitar um novo
-                      pagamento. Em seguida você vai direto para a aba de cartão.
-                    </p>
-                    <div class="contract-actions">
-                      <button
-                        type="button"
-                        class="seller-secondary-button"
-                        [disabled]="cancelPixSubmitting()"
-                        (click)="dismissCancelPix()"
-                      >
-                        Manter PIX
-                      </button>
-                      <button
-                        type="button"
-                        class="seller-primary-button"
-                        [disabled]="cancelPixSubmitting()"
-                        [attr.aria-busy]="cancelPixSubmitting()"
-                        (click)="confirmCancelPix()"
-                      >
-                        {{ cancelPixSubmitting() ? 'Cancelando...' : 'Cancelar PIX e pagar com cartão' }}
-                      </button>
-                    </div>
-                  </div>
-                }
-                @if (cancelPixNotice(); as notice) {
-                  <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
-                }
-                @if (cancelPixError(); as message) {
-                  <p class="field-error" role="alert">{{ message }}</p>
-                }
-              </div>
-            </div>
-          } @else {
-            <div class="payment-outcome is-warning" role="status">
-              <i class="bi bi-hourglass-split" aria-hidden="true"></i>
-              <span>Pagamento em análise pelo Mercado Pago. Esta tela é atualizada automaticamente.</span>
-            </div>
+        } @else {
+          <div class="payment-methods" role="group" aria-label="Forma de pagamento">
             <button
               type="button"
-              class="seller-secondary-button pix-check"
-              (click)="checkChargeNow()"
-              [disabled]="verifySubmitting()"
-              [attr.aria-busy]="verifySubmitting()"
+              id="payment-method-pix"
+              class="payment-method is-pix"
+              [attr.aria-pressed]="paymentDialog() === 'pix'"
+              [disabled]="pixSubmitting() || cardSubmitting() || cancelPixSubmitting()"
+              (click)="openPaymentDialog('pix')"
             >
-              {{ verifySubmitting() ? 'Verificando…' : 'Verificar agora' }}
+              <span class="payment-method-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <path d="M12 3.1 20.9 12 12 20.9 3.1 12z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                  <path d="M8.1 12 12 8.1 15.9 12 12 15.9z" fill="currentColor" opacity=".28" />
+                </svg>
+              </span>
+              <span class="payment-method-copy">
+                <span class="payment-method-title">PIX</span>
+                <span class="payment-method-subtitle">{{ pixMethodSubtitle() }}</span>
+              </span>
+              <span class="payment-method-meta">
+                {{ formatCurrency(bill.amount) }}
+                <small>à vista</small>
+              </span>
+              <i class="bi bi-chevron-right payment-method-chevron" aria-hidden="true"></i>
             </button>
+
+            <button
+              type="button"
+              id="payment-method-card"
+              class="payment-method is-card"
+              [attr.aria-pressed]="paymentDialog() === 'card'"
+              [disabled]="!canOpenCardDialog() || pixSubmitting() || cardSubmitting() || cancelPixSubmitting()"
+              (click)="openPaymentDialog('card')"
+            >
+              <span class="payment-method-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" focusable="false">
+                  <rect x="2.6" y="5.2" width="18.8" height="13.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7" />
+                  <path d="M2.6 9.6h18.8" stroke="currentColor" stroke-width="1.7" />
+                  <rect x="5.8" y="13" width="4.2" height="3" rx="1" fill="currentColor" opacity=".35" />
+                </svg>
+              </span>
+              <span class="payment-method-copy">
+                <span class="payment-method-title">Cartão de crédito</span>
+                <span class="payment-method-subtitle">{{ cardMethodSubtitle() }}</span>
+                <app-card-brand-strip size="sm" aria-hidden="true" />
+              </span>
+              <span class="payment-method-meta">
+                {{ formatCurrency(bill.amount) }}
+                <small>em até 12x</small>
+              </span>
+              <i class="bi bi-chevron-right payment-method-chevron" aria-hidden="true"></i>
+            </button>
+          </div>
+
+          @if (!bill.isPayable && !paymentDialog()) {
+            <div class="payment-outcome is-warning" role="status">
+              <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+              <span>
+                @if (bill.qrCodeBase64 || bill.qrCode) {
+                  PIX gerado. Abra o PIX para acompanhar a confirmação do Mercado Pago.
+                } @else {
+                  Pagamento em análise pelo Mercado Pago. Abra o PIX para verificar o andamento.
+                }
+              </span>
+            </div>
+          }
+          @if (!paymentDialog()) {
             @if (checkNotice(); as notice) {
               <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
             }
@@ -266,122 +210,360 @@
               <p class="field-error" role="alert">{{ message }}</p>
             }
             @if (cancelPixNotice(); as notice) {
-              <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+              <p class="pix-hint" [class.is-positive]="cancelPixNoticePositive()" role="status" aria-live="polite">{{ notice }}</p>
             }
             @if (cancelPixError(); as message) {
               <p class="field-error" role="alert">{{ message }}</p>
             }
           }
-        } @else {
-          <div class="payment-tabs" role="tablist" aria-label="Forma de pagamento">
-            <button
-              type="button"
-              id="payment-tab-pix"
-              class="payment-tab"
-              role="tab"
-              [class.is-active]="paymentTab() === 'pix'"
-              [attr.aria-selected]="paymentTab() === 'pix'"
-              [attr.tabindex]="paymentTab() === 'pix' ? 0 : -1"
-              aria-controls="payment-panel-pix"
-              (click)="selectPaymentTab('pix')"
-              (keydown)="onPaymentTabKeydown($event, 'pix')"
+
+          @if (paymentDialog(); as dialog) {
+            <section
+              class="payment-method-content"
+              role="region"
+              [attr.aria-labelledby]="dialog === 'pix' ? 'pix-dialog-title' : 'card-dialog-title'"
             >
-              <i class="bi bi-qr-code" aria-hidden="true"></i> PIX
-            </button>
-            <button
-              type="button"
-              id="payment-tab-card"
-              class="payment-tab"
-              role="tab"
-              [class.is-active]="paymentTab() === 'card'"
-              [attr.aria-selected]="paymentTab() === 'card'"
-              [attr.tabindex]="paymentTab() === 'card' ? 0 : -1"
-              aria-controls="payment-panel-card"
-              (click)="selectPaymentTab('card')"
-              (keydown)="onPaymentTabKeydown($event, 'card')"
-            >
-              <i class="bi bi-credit-card" aria-hidden="true"></i> Cartão de crédito
-            </button>
-          </div>
-          @if (cancelPixNotice(); as notice) {
-            <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+              @if (dialog === 'pix') {
+                <div class="dialog-panel">
+                  <header class="dialog-head">
+                    <span class="dialog-medallion is-pix" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" focusable="false">
+                        <path d="M12 3.1 20.9 12 12 20.9 3.1 12z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                        <path d="M8.1 12 12 8.1 15.9 12 12 15.9z" fill="currentColor" opacity=".28" />
+                      </svg>
+                    </span>
+                    <div class="dialog-head-copy">
+                      <h2 id="pix-dialog-title">Pagar com PIX</h2>
+                      <p>{{ formatCurrency(bill.amount) }} · vence em {{ formatDate(bill.dueDateUtc) }}</p>
+                    </div>
+                  </header>
+
+                  @if (isSandbox()) {
+                    <div class="payment-outcome is-sandbox" role="status">
+                      <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                      <span>AMBIENTE DE TESTE — nenhuma cobrança real será feita.</span>
+                    </div>
+                  }
+
+                  @switch (pixDialogMode()) {
+                    @case ('qrcode') {
+                      <div class="pix-qrcode">
+                        <div class="pix-media">
+                          @if (qrImageSrc(bill); as src) {
+                            <img
+                              class="pix-qr"
+                              [src]="src"
+                              width="220"
+                              height="220"
+                              alt="QR Code PIX para pagar a mensalidade"
+                            />
+                          }
+                          @if (bill.paymentExpiresAtUtc) {
+                            <p class="pix-expiry">
+                              <i class="bi bi-clock" aria-hidden="true"></i>
+                              Código válido até {{ formatDateTime(bill.paymentExpiresAtUtc) }}
+                            </p>
+                          }
+                        </div>
+                        <div class="pix-body">
+                          <p class="pix-copy">
+                            Abra o aplicativo do seu banco, escolha PIX e aponte a câmera. O pagamento pode levar alguns segundos para ser reconhecido.
+                          </p>
+                          @if (bill.qrCode) {
+                            <label class="pix-code-label" for="pix-code-copy">PIX copia e cola</label>
+                            <textarea
+                              id="pix-code-copy"
+                              class="pix-code"
+                              rows="3"
+                              readonly
+                              [value]="bill.qrCode"
+                              aria-describedby="pix-code-hint"
+                            ></textarea>
+                            <div class="dialog-actions">
+                              <button type="button" class="seller-primary-button" (click)="copyPixCode(bill.qrCode)">
+                                Copiar código PIX
+                              </button>
+                              @if (bill.ticketUrl) {
+                                <a
+                                  class="seller-secondary-button"
+                                  [href]="bill.ticketUrl"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  Abrir no Mercado Pago
+                                </a>
+                              }
+                            </div>
+                            <p id="pix-code-hint" class="pix-hint" [class.is-positive]="copyFeedbackPositive()" role="status" aria-live="polite">{{ copyFeedback() }}</p>
+                          }
+                          <button
+                            type="button"
+                            class="seller-secondary-button pix-check"
+                            (click)="checkChargeNow()"
+                            [disabled]="verifySubmitting()"
+                            [attr.aria-busy]="verifySubmitting()"
+                          >
+                            {{ verifySubmitting() ? 'Verificando…' : 'Já paguei, verificar agora' }}
+                          </button>
+                          @if (checkNotice(); as notice) {
+                            <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+                          }
+                          @if (checkError(); as message) {
+                            <p class="field-error" role="alert">{{ message }}</p>
+                          }
+                          @if (!cancelPixConfirmVisible()) {
+                            <button
+                              type="button"
+                              class="seller-secondary-button pix-check"
+                              (click)="requestCancelPix()"
+                              [disabled]="cancelPixSubmitting()"
+                            >
+                              Cancelar PIX e pagar com cartão
+                            </button>
+                          } @else {
+                            <div
+                              class="contract-confirmation"
+                              role="group"
+                              aria-labelledby="cancel-pix-title"
+                              aria-live="polite"
+                            >
+                              <strong id="cancel-pix-title">Cancelar o PIX em aberto?</strong>
+                              <p>
+                                O QR Code deixa de valer imediatamente e a cobrança volta a aceitar um novo
+                                pagamento. Em seguida, o pagamento com cartão de crédito abre automaticamente.
+                              </p>
+                              <div class="contract-actions">
+                                <button
+                                  type="button"
+                                  class="seller-secondary-button"
+                                  [disabled]="cancelPixSubmitting()"
+                                  (click)="dismissCancelPix()"
+                                >
+                                  Manter PIX
+                                </button>
+                                <button
+                                  type="button"
+                                  class="seller-primary-button"
+                                  [disabled]="cancelPixSubmitting()"
+                                  [attr.aria-busy]="cancelPixSubmitting()"
+                                  (click)="confirmCancelPix()"
+                                >
+                                  {{ cancelPixSubmitting() ? 'Cancelando...' : 'Cancelar PIX e pagar com cartão' }}
+                                </button>
+                              </div>
+                            </div>
+                          }
+                          @if (cancelPixNotice(); as notice) {
+                            <p class="pix-hint" [class.is-positive]="cancelPixNoticePositive()" role="status" aria-live="polite">{{ notice }}</p>
+                          }
+                          @if (cancelPixError(); as message) {
+                            <p class="field-error" role="alert">{{ message }}</p>
+                          }
+                        </div>
+                      </div>
+                    }
+                    @case ('form') {
+                      <div class="pix-form">
+                        <label class="field-label" for="pix-cpf">CPF do titular</label>
+                        <input
+                          id="pix-cpf"
+                          type="text"
+                          class="field-input"
+                          inputmode="numeric"
+                          autocomplete="off"
+                          placeholder="000.000.000-00"
+                          maxlength="14"
+                          [value]="pixCpfLabel()"
+                          [attr.aria-invalid]="pixError() ? 'true' : null"
+                          [attr.aria-describedby]="pixError() ? 'pix-cpf-error' : 'pix-cpf-hint'"
+                          (input)="onPixCpfInput($event)"
+                        />
+                        <p id="pix-cpf-hint" class="field-hint">O CPF é exigido pelo Mercado Pago para gerar o PIX da titularidade.</p>
+                        @if (pixError(); as message) {
+                          <p id="pix-cpf-error" class="field-error" role="alert">{{ message }}</p>
+                        }
+                        <button
+                          type="button"
+                          class="seller-primary-button payment-submit"
+                          [disabled]="pixSubmitting()"
+                          [attr.aria-busy]="pixSubmitting()"
+                          (click)="startPixPayment()"
+                        >
+                          {{ pixSubmitting() ? 'Gerando PIX...' : 'Gerar QR Code PIX de ' + formatCurrency(bill.amount) }}
+                        </button>
+                      </div>
+                    }
+                    @default {
+                      <div class="pix-analysis">
+                        <div class="payment-outcome is-warning" role="status">
+                          <i class="bi bi-hourglass-split" aria-hidden="true"></i>
+                          <span>Pagamento em análise pelo Mercado Pago. Esta tela é atualizada automaticamente.</span>
+                        </div>
+                        <button
+                          type="button"
+                          class="seller-secondary-button pix-check"
+                          (click)="checkChargeNow()"
+                          [disabled]="verifySubmitting()"
+                          [attr.aria-busy]="verifySubmitting()"
+                        >
+                          {{ verifySubmitting() ? 'Verificando…' : 'Verificar agora' }}
+                        </button>
+                        @if (checkNotice(); as notice) {
+                          <p class="pix-hint" role="status" aria-live="polite">{{ notice }}</p>
+                        }
+                        @if (checkError(); as message) {
+                          <p class="field-error" role="alert">{{ message }}</p>
+                        }
+                        @if (cancelPixNotice(); as notice) {
+                          <p class="pix-hint" [class.is-positive]="cancelPixNoticePositive()" role="status" aria-live="polite">{{ notice }}</p>
+                        }
+                        @if (cancelPixError(); as message) {
+                          <p class="field-error" role="alert">{{ message }}</p>
+                        }
+                      </div>
+                    }
+                  }
+                </div>
+              } @else {
+                <div class="dialog-panel">
+                  <header class="dialog-head">
+                    <span class="dialog-medallion is-card" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" focusable="false">
+                        <rect x="2.6" y="5.2" width="18.8" height="13.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7" />
+                        <path d="M2.6 9.6h18.8" stroke="currentColor" stroke-width="1.7" />
+                        <rect x="5.8" y="13" width="4.2" height="3" rx="1" fill="currentColor" opacity=".35" />
+                      </svg>
+                    </span>
+                    <div class="dialog-head-copy">
+                      <h2 id="card-dialog-title">Pagar com cartão de crédito</h2>
+                      <p>{{ formatCurrency(bill.amount) }} · vence em {{ formatDate(bill.dueDateUtc) }}</p>
+                    </div>
+                    <app-card-brand-strip size="md" />
+                  </header>
+
+                  @if (isSandbox()) {
+                    <div class="payment-outcome is-sandbox" role="status">
+                      <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                      <span>AMBIENTE DE TESTE — nenhuma cobrança real será feita.</span>
+                    </div>
+                  }
+
+                  @if (cancelPixNotice(); as notice) {
+                    <p class="pix-hint" [class.is-positive]="cancelPixNoticePositive()" role="status" aria-live="polite">{{ notice }}</p>
+                  }
+
+                  <div
+                    id="mp-subscription-payment-brick"
+                    class="card-brick-container"
+                    role="group"
+                    [attr.aria-busy]="brickLoading() || cardSubmitting()"
+                    aria-label="Formulário de cartão de crédito do Mercado Pago"
+                  ></div>
+                  @if (!brickError() && (brickLoading() || !brickReady() || cardSubmitting())) {
+                    <div class="brick-status" role="status" aria-live="polite">
+                      {{ cardSubmitting() ? 'Processando pagamento...' : 'Carregando o formulário seguro do Mercado Pago.' }}
+                    </div>
+                  }
+                  @if (brickError(); as message) {
+                    <div class="payment-outcome is-danger" role="alert">
+                      <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                      <span>{{ message }}</span>
+                    </div>
+                    <button type="button" class="seller-secondary-button pix-check" (click)="retryBrick()">
+                      Tentar novamente
+                    </button>
+                  }
+                  @if (cardError(); as message) {
+                    <p class="field-error" role="alert">{{ message }}</p>
+                  }
+                  <p class="field-hint">
+                    Os dados do cartão são preenchidos no ambiente do Mercado Pago e não passam pelos servidores da urbeat.
+                  </p>
+                </div>
+              }
+            </section>
           }
-
-          <!-- Os dois painéis existem sempre para que o aria-controls de cada aba resolva
-               no DOM; o [hidden] é que escolhe o visível. -->
-          <div
-            id="payment-panel-pix"
-            class="payment-panel-body"
-            role="tabpanel"
-            aria-labelledby="payment-tab-pix"
-            [hidden]="paymentTab() !== 'pix'"
-          >
-            <label class="field-label" for="pix-cpf">CPF do titular</label>
-            <input
-              id="pix-cpf"
-              type="text"
-              class="field-input"
-              inputmode="numeric"
-              autocomplete="off"
-              placeholder="000.000.000-00"
-              maxlength="14"
-              [value]="pixCpfLabel()"
-              [attr.aria-invalid]="pixError() ? 'true' : null"
-              [attr.aria-describedby]="pixError() ? 'pix-cpf-error' : 'pix-cpf-hint'"
-              (input)="onPixCpfInput($event)"
-            />
-            <p id="pix-cpf-hint" class="field-hint">O CPF é exigido pelo Mercado Pago para gerar o PIX da titularidade.</p>
-            @if (pixError(); as message) {
-              <p id="pix-cpf-error" class="field-error" role="alert">{{ message }}</p>
-            }
-            <button
-              type="button"
-              class="seller-primary-button payment-submit"
-              [disabled]="pixSubmitting()"
-              [attr.aria-busy]="pixSubmitting()"
-              (click)="startPixPayment()"
-            >
-              {{ pixSubmitting() ? 'Gerando PIX...' : 'Gerar QR Code PIX de ' + formatCurrency(bill.amount) }}
-            </button>
-          </div>
-
-          <div
-            id="payment-panel-card"
-            class="payment-panel-body"
-            role="tabpanel"
-            aria-labelledby="payment-tab-card"
-            [hidden]="paymentTab() !== 'card'"
-          >
-            <div
-              id="mp-subscription-payment-brick"
-              class="card-brick-container"
-              [attr.aria-busy]="brickLoading() || cardSubmitting()"
-              aria-label="Formulário de cartão de crédito do Mercado Pago"
-            ></div>
-            @if (!brickError() && (brickLoading() || !brickReady() || cardSubmitting())) {
-              <div class="brick-status" role="status" aria-live="polite">
-                {{ cardSubmitting() ? 'Processando pagamento...' : 'Carregando o formulário seguro do Mercado Pago.' }}
-              </div>
-            }
-            @if (brickError(); as message) {
-              <div class="payment-outcome is-danger" role="alert">
-                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                <span>{{ message }}</span>
-              </div>
-              <button type="button" class="seller-secondary-button pix-check" (click)="retryBrick()">
-                Tentar novamente
-              </button>
-            }
-            @if (cardError(); as message) {
-              <p class="field-error" role="alert">{{ message }}</p>
-            }
-            <p class="field-hint">
-              Os dados do cartão são preenchidos no ambiente do Mercado Pago e não passam pelos servidores da urbeat.
-            </p>
-          </div>
         }
       </div>
     }
+
+    <div class="content-card seller-panel" aria-labelledby="charges-heading">
+      <div class="content-head seller-panel-header">
+        <div>
+          <h2 id="charges-heading">Cobranças</h2>
+          <p class="section-copy">Acompanhe período, vencimento, valor e status de cada cobrança da loja.</p>
+        </div>
+        <span
+          class="seller-status-badge"
+          [class.is-success]="displayState() === 'active'"
+          [class.is-warning]="displayState() === 'due-soon' || displayState() === 'overdue'"
+          [class.is-neutral]="displayState() === 'none' || displayState() === 'cancelled'"
+          [class.is-danger]="displayState() === 'blocked'"
+        >{{ stateStatusLabel() }}</span>
+      </div>
+
+      @if (charges().length === 0) {
+        <div class="seller-state-card is-empty">
+          <strong class="seller-state-title">Nenhuma cobrança registrada ainda.</strong>
+          <p class="seller-state-copy">Assim que a assinatura gerar cobranças, o histórico aparece aqui.</p>
+        </div>
+      } @else {
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Período</th>
+                <th>Vencimento</th>
+                <th>Valor</th>
+                <th class="text-end">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (charge of pagedCharges(); track charge.gatewayChargeId) {
+                <tr>
+                  <td data-label="Período">{{ formatPeriod(charge) }}</td>
+                  <td data-label="Vencimento">{{ formatDate(charge.dueDateUtc) }}</td>
+                  <td data-label="Valor">{{ formatCurrency(charge.amount) }}</td>
+                  <td class="text-end" data-label="Status">
+                    <span class="seller-status-badge" [ngClass]="chargeStatusClass(charge)">
+                      {{ chargeStatusLabel(charge) }}
+                    </span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <div class="seller-table-footer charges-footer">
+          <span class="charges-range" aria-live="polite">{{ chargesRangeLabel() }}</span>
+          @if (chargesTotalPages() > 1) {
+            <nav class="charges-pager" aria-label="Paginação das cobranças">
+              <button
+                id="charges-prev"
+                type="button"
+                class="pager-button"
+                aria-label="Página anterior"
+                [disabled]="chargesPage() === 1"
+                (click)="goToChargesPage(chargesPage() - 1)"
+              >
+                <i class="bi bi-chevron-left" aria-hidden="true"></i>
+              </button>
+              <span class="charges-page">{{ chargesPageLabel() }}</span>
+              <button
+                id="charges-next"
+                type="button"
+                class="pager-button"
+                aria-label="Próxima página"
+                [disabled]="chargesPage() === chargesTotalPages()"
+                (click)="goToChargesPage(chargesPage() + 1)"
+              >
+                <i class="bi bi-chevron-right" aria-hidden="true"></i>
+              </button>
+            </nav>
+          }
+        </div>
+      }
+    </div>
 
     <div class="content-card seller-panel plans-panel" aria-labelledby="plans-heading">
       <div class="content-head seller-panel-header">
@@ -523,59 +705,6 @@
             </div>
           }
         }
-      }
-    </div>
-
-    <div class="content-card seller-panel">
-      <div class="content-head seller-panel-header">
-        <div>
-          <h2>Cobranças</h2>
-          <p class="section-copy">Acompanhe período, vencimento, valor e status de cada cobrança da loja.</p>
-        </div>
-        <span
-          class="seller-status-badge"
-          [class.is-success]="displayState() === 'active'"
-          [class.is-warning]="displayState() === 'due-soon' || displayState() === 'overdue'"
-          [class.is-neutral]="displayState() === 'none' || displayState() === 'cancelled'"
-          [class.is-danger]="displayState() === 'blocked'"
-        >{{ stateStatusLabel() }}</span>
-      </div>
-
-      @if (charges().length === 0) {
-        <div class="seller-state-card is-empty">
-          <strong class="seller-state-title">Nenhuma cobrança registrada ainda.</strong>
-          <p class="seller-state-copy">Assim que a assinatura gerar cobranças, o histórico aparece aqui.</p>
-        </div>
-      } @else {
-        <div class="table-responsive">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>Período</th>
-                <th>Vencimento</th>
-                <th>Valor</th>
-                <th class="text-end">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (charge of charges(); track charge.gatewayChargeId) {
-                <tr>
-                  <td data-label="Período">{{ formatPeriod(charge) }}</td>
-                  <td data-label="Vencimento">{{ formatDate(charge.dueDateUtc) }}</td>
-                  <td data-label="Valor">{{ formatCurrency(charge.amount) }}</td>
-                  <td class="text-end" data-label="Status">
-                    <span class="seller-status-badge" [ngClass]="chargeStatusClass(charge)">
-                      {{ chargeStatusLabel(charge) }}
-                    </span>
-                  </td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        </div>
-        <div class="seller-table-footer">
-          <span class="seller-table-footer-copy">{{ charges().length }} cobrança(s) listada(s)</span>
-        </div>
       }
     </div>
   }
