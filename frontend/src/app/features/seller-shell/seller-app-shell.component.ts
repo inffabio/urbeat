@@ -87,9 +87,13 @@ export class SellerAppShellComponent implements OnInit, OnDestroy {
   readonly isDetachedOrdersRoute = signal(
     SellerAppShellComponent.matchesDetachedOrdersUrl(this.router.url),
   );
-  readonly storeIsOpenNow = computed(() => {
+  readonly storeStatus = computed(() => {
     const store = this.facade.store();
-    return store?.isOpenNow ?? store?.isOpen ?? false;
+    if (store?.isSubscriptionBlocked) return { title: 'Loja fechada', detail: 'Assinatura bloqueada', open: false };
+    if (store?.isOpen === false) return { title: 'Loja fechada', detail: 'Operação pausada', open: false };
+    if (store?.isOpenNow === true) return { title: 'Loja aberta', detail: 'Recebendo pedidos', open: true };
+    if (store?.isOpenNow === false) return { title: 'Loja fechada', detail: 'Fora do horário de atendimento', open: false };
+    return { title: 'Status da loja', detail: 'Disponibilidade não confirmada', open: false };
   });
 
   constructor() {

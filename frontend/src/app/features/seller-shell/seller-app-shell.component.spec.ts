@@ -89,6 +89,18 @@ describe('SellerAppShellComponent', () => {
     expect(facadeMock.init).toHaveBeenCalled();
   });
 
+  it.each([
+    [true, false, 'Fora do horário de atendimento'],
+    [false, false, 'Operação pausada'],
+    [true, undefined, 'Disponibilidade não confirmada'],
+  ])('describes availability separately from the operation flag (%s, %s)', (isOpen, isOpenNow, message) => {
+    facadeMock.store.mockReturnValue({ isOpen, isOpenNow, slug: 'loja-teste' });
+    fixture.detectChanges();
+    const status = fixture.nativeElement.querySelector('.store-card');
+    expect(status.textContent).toContain(message);
+    expect(status.textContent).not.toContain('Loja aberta');
+  });
+
   it('keeps the sound control in the sidebar instead of a dashboard shortcut', () => {
     fixture.detectChanges();
 

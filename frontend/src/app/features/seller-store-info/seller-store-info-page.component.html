@@ -64,7 +64,7 @@
           @else if (saveStatus() === 'error') { Não foi possível salvar. }
           @else { Salve as alterações antes de sair. }
         </span>
-        <button type="button" class="btn btn-primary btn-primary-app btn-orange" (click)="saveDraft()" [disabled]="loading()">
+        <button type="button" class="btn btn-primary btn-primary-app btn-orange" (click)="saveDraft()" [disabled]="loading() || operationPending() || deleting()">
           @if (loading()) { <ion-spinner name="crescent"></ion-spinner> Salvando... }
           @else { Salvar informações }
         </button>
@@ -119,10 +119,33 @@
 
       <div class="content-card info-card mt-3">
         <h2 class="h5 fw-bold mb-3">Informações da loja</h2>
-        <div class="info-row"><span>Status da loja</span><span class="badge-soft" [class.badge-green]="storeIsOpen()" [class.badge-gray]="!storeIsOpen()">{{ storeIsOpen() ? 'Loja aberta' : 'Loja fechada' }}</span></div>
+        <div class="info-row"><span>Operação da loja</span><strong>{{ operationLabel() }}</strong></div>
+        <div class="info-row"><span>Disponibilidade agora</span><strong>{{ availabilityLabel() }}</strong></div>
         <div class="info-row"><span>Categoria</span><strong>{{ cuisineType() || 'Não definida' }}</strong></div>
         <div class="info-row"><span>Endereço público</span><strong>{{ previewAddressLine() || 'Não informado' }}</strong></div>
         <div class="info-row"><span>Status do envio</span><strong>{{ saveStatus() === 'saving' ? 'Salvando agora' : saveStatus() === 'saved' ? 'Último envio concluído' : saveStatus() === 'error' ? 'Pendência ao salvar' : 'Sem envio em andamento' }}</strong></div>
+        @if (!isAdminDelegated()) {
+          @if (operationStore(); as store) {
+            <div class="store-operation">
+              <button
+                type="button"
+                class="btn btn-outline-app store-operation-action"
+                [disabled]="!canChangeOperation()"
+                aria-describedby="store-operation-hint"
+                (click)="changeOperation()">
+                @if (operationPending()) { <ion-spinner name="crescent" aria-hidden="true"></ion-spinner> }
+                {{ store.isOpen ? 'Pausar operação' : 'Retomar operação' }}
+              </button>
+              <p class="store-operation-hint" id="store-operation-hint">
+                @if (!store.isOpen && store.isSubscriptionBlocked) { Regularize a assinatura para retomar a operação. }
+                @else { A loja só recebe pedidos durante os horários de atendimento. }
+              </p>
+              <p class="store-operation-feedback" role="status" aria-atomic="true" [class.is-error]="operationFeedback()?.error">
+                {{ operationPending() ? 'Atualizando operação…' : operationFeedback()?.message }}
+              </p>
+            </div>
+          }
+        }
       </div>
     </div>
   </section>
@@ -143,7 +166,7 @@
         <button
           type="button"
           class="btn btn-danger-app"
-          [disabled]="loading() || saving() || deleting()"
+          [disabled]="loading() || saving() || deleting() || operationPending()"
           (click)="openDeletePanel()">
           Excluir loja
         </button>

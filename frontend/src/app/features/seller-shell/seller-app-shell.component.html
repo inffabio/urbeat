@@ -49,17 +49,17 @@
 
   <section
     class="store-card"
-    [class.open]="storeIsOpenNow()"
+    [class.open]="storeStatus().open"
     role="status"
     aria-live="polite"
-    [attr.aria-label]="'Status da loja: ' + (storeIsOpenNow() ? 'aberta' : 'fechada')"
+    [attr.aria-label]="storeStatus().title + ': ' + storeStatus().detail"
   >
     <div class="store-card-main">
       <span class="status-dot" aria-hidden="true"></span>
       @if (!sidebarCollapsed() || mobile) {
         <div>
-          <strong>{{ storeIsOpenNow() ? 'Loja aberta' : 'Loja fechada' }}</strong>
-          <span>{{ storeIsOpenNow() ? 'Recebendo pedidos' : 'Operação pausada' }}</span>
+          <strong>{{ storeStatus().title }}</strong>
+          <span>{{ storeStatus().detail }}</span>
         </div>
       }
     </div>

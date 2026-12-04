@@ -59,7 +59,7 @@ export class StoreConfigPageComponent implements OnInit {
   protected readonly authService = inject(AuthService);
   protected readonly router = inject(Router);
   protected readonly toast = inject(ToastService);
-  private readonly sellerShell = inject(SellerShellFacade);
+  protected readonly sellerShell = inject(SellerShellFacade);
   private readonly adminStoreSession = inject(AdminStoreSessionService);
   readonly stepperSteps = createStepperSteps(0);
   readonly isDashboardView = computed(() => (this.router.url ?? '').startsWith('/app/'));
@@ -368,13 +368,17 @@ export class StoreConfigPageComponent implements OnInit {
       });
     }
 
-    this.storeService.getMyStore().subscribe({
+    this.readExistingStore().subscribe({
       next: (store) => {
         this.storeLoaded = true;
         this.populateFromExisting(store);
       },
       error: () => {},
     });
+  }
+
+  protected readExistingStore() {
+    return this.storeService.getMyStore();
   }
 
   private applySellerProfile(profile: SellerProfileResponse): void {
@@ -392,7 +396,7 @@ export class StoreConfigPageComponent implements OnInit {
     }
   }
 
-  private populateFromExisting(store: import('../../shared/models/store.model').StoreResponse): void {
+  protected populateFromExisting(store: import('../../shared/models/store.model').StoreResponse): void {
     this.existingStoreId.set(store.id);
     this.storeIsOpen.set(store.isOpen);
     this.existingFreeShippingThreshold = store.freeShippingThreshold ?? undefined;

@@ -109,6 +109,18 @@ describe('StoreService', () => {
     });
   });
 
+  it.each([true, false])('sends the operational flag %s without scheduling fields', (isOpen) => {
+    const result = { ...mockStore, isOpen };
+    const received = jest.fn();
+    service.updateStoreStatus('store-123', isOpen).subscribe(received);
+
+    const req = httpMock.expectOne('/api/stores/store-123/status');
+    expect(req.request.method).toBe('PATCH');
+    expect(req.request.body).toEqual({ isOpen });
+    req.flush(result);
+    expect(received).toHaveBeenCalledWith(result);
+  });
+
   describe('createStore', () => {
     it('should create a new store', () => {
       const createReq = {

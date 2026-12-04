@@ -274,6 +274,59 @@ describe('SellerShellFacade', () => {
     expect(signalRServiceMock.removeSellerListener).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a newer status when an earlier scheduled read completes', () => {
+    jest.useFakeTimers();
+    const staleRead = new Subject<Parameters<SellerShellFacade['mergeStore']>[0]>();
+    const active = {
+      id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+    } as Parameters<SellerShellFacade['mergeStore']>[0];
+    const paused = { ...active, isOpen: false, nextStatusChangeAt: undefined };
+    storeServiceMock.getMyStore.mockReturnValue(staleRead);
+    facade.mergeStore(active);
+    jest.advanceTimersByTime(1_000);
+    expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+
+    facade.mergeStore(paused);
+    staleRead.next(active);
+    staleRead.complete();
+    expect(facade.store()).toEqual(paused);
+    facade.reset();
+  });
+
+  it('does not apply an in-flight scheduled read after reset', () => {
+    jest.useFakeTimers();
+    const read = new Subject<Parameters<SellerShellFacade['mergeStore']>[0]>();
+    const active = {
+      id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+    } as Parameters<SellerShellFacade['mergeStore']>[0];
+    storeServiceMock.getMyStore.mockReturnValue(read);
+    facade.mergeStore(active);
+    jest.advanceTimersByTime(1_000);
+    expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+
+    facade.reset();
+    read.next(active);
+    read.complete();
+    expect(facade.store()).toBeNull();
+  });
+
+  it('preserves a newer store snapshot while bootstrap is waiting for notifications', async () => {
+    const active = { id: 'store1', name: 'Loja', isOpen: true } as Parameters<SellerShellFacade['mergeStore']>[0];
+    const paused = { ...active, isOpen: false };
+    const notifications = new Subject<{ items: SellerNotification[]; unreadCount: number }>();
+    storeServiceMock.getMyStore.mockReturnValue(of(active));
+    notificationServiceMock.list.mockReturnValue(notifications);
+    const init = facade.init();
+
+    facade.mergeStore(paused);
+    notifications.next({ items: [], unreadCount: 0 });
+    notifications.complete();
+    await init;
+
+    expect(facade.store()).toBe(paused);
+    facade.reset();
+  });
+
   it('should ignore pending init results after reset', async () => {
     const storeSubject = new Subject<any>();
     const notificationsSubject = new Subject<any>();

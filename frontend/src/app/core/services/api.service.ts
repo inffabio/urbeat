@@ -22,8 +22,8 @@ export class ApiService {
     return this.http.put<T>(`${this.baseUrl}${path}`, body);
   }
 
-  patch<T>(path: string, body: unknown): Observable<T> {
-    return this.http.patch<T>(`${this.baseUrl}${path}`, body);
+  patch<T>(path: string, body: unknown, context?: HttpContext): Observable<T> {
+    return this.http.patch<T>(`${this.baseUrl}${path}`, body, { context });
   }
 
   delete<T>(path: string): Observable<T> {

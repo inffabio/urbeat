@@ -1,6 +1,8 @@
 import { DOCUMENT } from '@angular/common';
+import { HttpContext } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { firstValueFrom, timeout } from 'rxjs';
+import { EMPTY, Subject, catchError, defer, finalize, firstValueFrom, map, of, switchMap, takeUntil, timeout } from 'rxjs';
+import { SKIP_GLOBAL_ERROR_TOAST } from '../../core/interceptors/server-access.context';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
@@ -48,6 +50,9 @@ export class SellerShellFacade {
   readonly isAdminDelegated = computed(() => this.adminStoreSession.isAdminMode());
 
   readonly store = signal<StoreResponse | null>(null);
+  private readonly changingStoreOperation = signal(false);
+  private readonly sessionEnded = new Subject<void>();
+  readonly storeOperationPending = this.changingStoreOperation.asReadonly();
   readonly notifications = signal<SellerNotification[]>([]);
   readonly unreadCount = signal(0);
   readonly ordersCount = signal(0);
@@ -91,6 +96,7 @@ export class SellerShellFacade {
 
   private initialized = false;
   private initVersion = 0;
+  private storeRevision = 0;
   private statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
@@ -101,6 +107,7 @@ export class SellerShellFacade {
     if (this.initialized) return;
     this.initialized = true;
     const currentVersion = ++this.initVersion;
+    const storeRevision = this.storeRevision;
     this.loading.set(true);
     this.error.set(null);
 
@@ -112,10 +119,9 @@ export class SellerShellFacade {
         const delegatedStore = await firstValueFrom(
           this.storeService.getMyStore().pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS)),
         );
-        if (currentVersion !== this.initVersion) return;
-        this.store.set(delegatedStore);
-        this.scheduleStoreStatusRefresh(delegatedStore);
-        this.printing.setStoreName(delegatedStore.name);
+        if (currentVersion === this.initVersion && storeRevision === this.storeRevision) {
+          this.mergeStore(delegatedStore);
+        }
         return;
       }
 
@@ -127,13 +133,12 @@ export class SellerShellFacade {
       ]);
       if (currentVersion !== this.initVersion) return;
 
-      if (storeResult.status === 'fulfilled') {
-        this.store.set(storeResult.value);
-        this.scheduleStoreStatusRefresh(storeResult.value);
-        this.printing.setStoreName(storeResult.value.name);
-        if (storeResult.value.logoUrl) this.printing.setLogoUrl(storeResult.value.logoUrl);
-      } else {
-        this.error.set('Nao foi possivel carregar o painel do lojista.');
+      if (storeRevision === this.storeRevision) {
+        if (storeResult.status === 'fulfilled') {
+          this.mergeStore(storeResult.value);
+        } else {
+          this.error.set('Nao foi possivel carregar o painel do lojista.');
+        }
       }
 
       if (notificationsResult.status === 'fulfilled') {
@@ -256,11 +261,58 @@ export class SellerShellFacade {
     this.clearAgentStatusTimer();
   }
 
+  loadStoreForSettings() {
+    return defer(() => {
+      const revision = this.storeRevision;
+      return this.storeService.getMyStore().pipe(
+        takeUntil(this.sessionEnded),
+        switchMap((loaded) => {
+          if (revision === this.storeRevision) {
+            this.mergeStore(loaded);
+            return of(loaded);
+          }
+          // A newer snapshot arrived while the settings page was loading.
+          const current = this.store();
+          return current?.id === loaded.id ? of(current) : EMPTY;
+        }),
+      );
+    });
+  }
+
   mergeStore(store: StoreResponse): void {
+    this.storeRevision++;
     this.store.set(store);
     this.scheduleStoreStatusRefresh(store);
     this.printing.setStoreName(store.name);
     if (store.logoUrl && !this.isAdminDelegated()) this.printing.setLogoUrl(store.logoUrl);
+  }
+
+  changeStoreOperation(storeId: string, open: boolean) {
+    // Keep the lock across child-route changes, but discard replies when the shell session ends.
+    return defer(() => {
+      const current = this.store();
+      if (current?.id !== storeId || this.isAdminDelegated() || this.storeOperationPending()) return EMPTY;
+      this.changingStoreOperation.set(true);
+      const context = new HttpContext().set(SKIP_GLOBAL_ERROR_TOAST, true);
+      const isCurrentStore = () => this.store()?.id === storeId && !this.isAdminDelegated();
+
+      return this.storeService.updateStoreStatus(storeId, open).pipe(
+        switchMap(({ isOpen }) => isCurrentStore() ? this.storeService.getMyStore(context).pipe(
+          timeout(PANEL_BOOTSTRAP_TIMEOUT_MS),
+          map((latest) => ({ latest: latest.id === storeId ? latest : null, isOpen })),
+          catchError(() => of({ latest: null, isOpen })),
+        ) : EMPTY),
+        switchMap(({ latest, isOpen }) => {
+          const store = this.store();
+          if (store?.id !== storeId || this.isAdminDelegated()) return EMPTY;
+          const confirmed = latest ?? { ...store, isOpen, isOpenNow: undefined, nextStatusChangeAt: undefined };
+          this.mergeStore(confirmed);
+          return of({ confirmed, isOpen, availabilityConfirmed: latest !== null });
+        }),
+        takeUntil(this.sessionEnded),
+        finalize(() => this.changingStoreOperation.set(false)),
+      );
+    });
   }
 
   async enableSound(): Promise<void> {
@@ -280,6 +332,7 @@ export class SellerShellFacade {
   }
 
   reset(): void {
+    this.sessionEnded.next();
     // Unsubscribe before stopping the hub so the teardown notification cannot schedule a
     // retry against the session that is being discarded.
     if (this.sellerStateUnsubscribe) {
@@ -318,14 +371,16 @@ export class SellerShellFacade {
   }
 
   private refreshStoreStatus(): void {
-    this.storeService.getMyStore().subscribe({
+    this.statusRefreshTimer = null;
+    const revision = this.storeRevision;
+    this.storeService.getMyStore().pipe(takeUntil(this.sessionEnded)).subscribe({
       next: (store) => {
-        this.store.set(store);
-        this.scheduleStoreStatusRefresh(store);
-        this.printing.setStoreName(store.name);
+        if (revision === this.storeRevision) this.mergeStore(store);
       },
       error: () => {
-        this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(), 30_000);
+        if (revision === this.storeRevision) {
+          this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(), 30_000);
+        }
       },
     });
   }

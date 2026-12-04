@@ -1,11 +1,10 @@
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, computed, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import {
-  IonIcon,
-  IonSpinner,
-} from '@ionic/angular/standalone';
+import { IonIcon, IonSpinner } from '@ionic/angular/standalone';
+import { StoreResponse } from '../../shared/models/store.model';
 import { ConfigSubnavComponent } from '../seller-shell/config-subnav.component';
 import { StoreConfigPageComponent } from '../store-config/store-config-page.component';
 
@@ -42,6 +41,76 @@ export class SellerStoreInfoPageComponent extends StoreConfigPageComponent {
     }
   });
 
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly loadedStore = signal<StoreResponse | null>(null);
+  readonly operationPending = this.sellerShell.storeOperationPending;
+  readonly operationFeedback = signal<{ message: string; error?: boolean } | null>(null);
+  readonly operationStore = computed(() => {
+    const loaded = this.loadedStore();
+    const current = this.sellerShell.store();
+    return loaded && current?.id === loaded.id ? current : loaded;
+  });
+  readonly operationLabel = computed(() => {
+    const store = this.operationStore();
+    if (!store) return 'Status não confirmado';
+    if (store.isSubscriptionBlocked) return 'Assinatura bloqueada';
+    return store.isOpen ? 'Operação ativa' : 'Operação pausada';
+  });
+  readonly availabilityLabel = computed(() => {
+    const store = this.operationStore();
+    if (!store) return 'Não confirmada';
+    if (store.isSubscriptionBlocked || !store.isOpen) return 'Não está recebendo pedidos';
+    if (store.isOpenNow === true) return 'Recebendo pedidos';
+    if (store.isOpenNow === false) return 'Fora do horário de atendimento';
+    return 'Não confirmada';
+  });
+  readonly canChangeOperation = computed(() => {
+    const store = this.operationStore();
+    return !!store && !this.isAdminDelegated() && !this.loading() && !this.saving() &&
+      !this.operationPending() && !this.deletePanelOpen() && !this.deleting() &&
+      (store.isOpen || !store.isSubscriptionBlocked);
+  });
+
+  protected override readExistingStore() {
+    return this.sellerShell.loadStoreForSettings().pipe(takeUntilDestroyed(this.destroyRef));
+  }
+
+  protected override populateFromExisting(store: StoreResponse): void {
+    super.populateFromExisting(store);
+    this.loadedStore.set(store);
+  }
+
+  override async submit(): Promise<boolean> {
+    if (this.operationPending() || this.loading() || this.deleting()) return false;
+    return super.submit();
+  }
+
+  changeOperation(): void {
+    const store = this.operationStore();
+    if (!store || !this.canChangeOperation()) return;
+
+    this.operationFeedback.set(null);
+    this.sellerShell.changeStoreOperation(store.id, !store.isOpen).subscribe({
+      next: ({ confirmed, isOpen, availabilityConfirmed }) => {
+        if (this.destroyRef.destroyed) return;
+        this.loadedStore.set(confirmed);
+        this.storeIsOpen.set(confirmed.isOpen);
+        const message = isOpen ? 'Operação retomada.' : 'Operação pausada.';
+        this.operationFeedback.set({ message: !availabilityConfirmed
+          ? `${message} Recarregue a página para confirmar a disponibilidade.`
+          : confirmed.isOpen !== isOpen ? 'A operação mudou novamente. Confira o estado atual acima.' : message });
+      },
+      error: (error: HttpErrorResponse) => {
+        if (this.destroyRef.destroyed || error.status === 401) return;
+        const message = error.status === 403 ? 'Você não tem permissão para alterar a operação desta loja.'
+          : error.status === 404 ? 'Loja não encontrada. Recarregue a página.'
+            : error.status === 409 ? 'Regularize a assinatura antes de retomar a operação.'
+              : 'Não foi possível confirmar a alteração da operação. Tente novamente.';
+        this.operationFeedback.set({ message, error: true });
+      },
+    });
+  }
+
   // ─── Zona destrutiva ──────────────────────────────────────
   readonly deletePanelOpen = signal(false);
   readonly deleting = signal(false);
@@ -51,9 +120,10 @@ export class SellerStoreInfoPageComponent extends StoreConfigPageComponent {
   readonly deleteConfirmed = computed(
     () => this.deleteConfirmation().trim().toLowerCase() === DELETE_CONFIRMATION_WORD,
   );
-  readonly canSubmitDeletion = computed(() => this.deleteConfirmed() && !this.deleting());
+  readonly canSubmitDeletion = computed(() => this.deleteConfirmed() && !this.deleting() && !this.operationPending());
 
   openDeletePanel(): void {
+    if (this.operationPending()) return;
     if (!this.existingStoreId()) {
       this.toast.showWarning('Nenhuma loja encontrada para excluir.');
       return;
@@ -70,7 +140,7 @@ export class SellerStoreInfoPageComponent extends StoreConfigPageComponent {
 
   confirmDeletion(): void {
     const storeId = this.existingStoreId();
-    if (!storeId || this.deleting()) return;
+    if (!storeId || this.deleting() || this.operationPending()) return;
 
     if (!this.deleteConfirmed()) {
       this.deleteError.set('Digite "excluir" para confirmar a exclusão da loja.');

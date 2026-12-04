@@ -1,4 +1,6 @@
+import { HttpContext } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
+import { SKIP_GLOBAL_ERROR_TOAST } from '../interceptors/server-access.context';
 import { StorePublishSummary } from '../../shared/models/store.model';
 import { Observable } from 'rxjs';
 import { ApiService } from './api.service';
@@ -95,8 +97,13 @@ export class StoreService {
     return this.api.get<CityDto[]>('/api/neighborhoods/cities');
   }
 
-  getMyStore(): Observable<StoreResponse> {
-    return this.api.get<StoreResponse>('/api/stores/my-store');
+  getMyStore(context?: HttpContext): Observable<StoreResponse> {
+    return this.api.get<StoreResponse>('/api/stores/my-store', undefined, context);
+  }
+
+  updateStoreStatus(storeId: string, isOpen: boolean): Observable<StoreResponse> {
+    const context = new HttpContext().set(SKIP_GLOBAL_ERROR_TOAST, true);
+    return this.api.patch<StoreResponse>(`/api/stores/${storeId}/status`, { isOpen }, context);
   }
 
   createStore(req: CreateStoreRequest): Observable<StoreResponse> {

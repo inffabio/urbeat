@@ -1,13 +1,17 @@
 import { ComponentFixture, TestBed, NO_ERRORS_SCHEMA } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { provideRouter, Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { SellerStoreInfoPageComponent } from './seller-store-info-page.component';
 import { StoreService } from '../../core/services/store.service';
 import { AddressService } from '../../core/services/address.service';
 import { AuthService } from '../../core/services/auth.service';
 import { ToastService } from '../../core/services/toast.service';
 import { SellerShellFacade } from '../seller-shell/seller-shell.facade';
+import { OrderSoundAlertService } from '../seller-shell/order-sound-alert.service';
+import { SellerPrintingService } from '../seller-printing/seller-printing.service';
+import { SellerNotificationService } from '../../core/services/seller-notification.service';
+import { SignalRService } from '../../core/services/signalr.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
 import { StoreResponse, StoreAddressResponse } from '../../shared/models/store.model';
 
@@ -23,6 +27,7 @@ describe('SellerStoreInfoPageComponent', () => {
     getMyStore: jest.fn(),
     getStoreAddress: jest.fn(),
     updateStore: jest.fn(),
+    updateStoreStatus: jest.fn(),
     upsertStoreAddress: jest.fn(),
     updateDeliveryConfig: jest.fn(),
     deleteStore: jest.fn(),
@@ -45,9 +50,8 @@ describe('SellerStoreInfoPageComponent', () => {
     showInfo: jest.fn(),
   };
 
-  const mockSellerShellFacade = {
-    mergeStore: jest.fn(),
-  };
+  let mergeStore: jest.SpiedFunction<SellerShellFacade['mergeStore']>;
+  let sellerShell: SellerShellFacade;
 
   const mockAdminStoreSession = {
     session: jest.fn(() => null),
@@ -140,15 +144,249 @@ describe('SellerStoreInfoPageComponent', () => {
         { provide: AddressService, useValue: mockAddressService },
         { provide: AuthService, useValue: mockAuthService },
         { provide: ToastService, useValue: mockToastService },
-        { provide: SellerShellFacade, useValue: mockSellerShellFacade },
+        { provide: OrderSoundAlertService, useValue: {} },
+        { provide: SellerPrintingService, useValue: { setStoreName: jest.fn(), setLogoUrl: jest.fn() } },
+        { provide: SellerNotificationService, useValue: {} },
+        { provide: SignalRService, useValue: { stopSellerHub: jest.fn() } },
         { provide: AdminStoreSessionService, useValue: mockAdminStoreSession },
       ],
     }).compileComponents();
+    sellerShell = TestBed.inject(SellerShellFacade);
+    mergeStore = jest.spyOn(sellerShell, 'mergeStore');
   });
+
+  afterEach(() => sellerShell.reset());
 
   it('should create', () => {
     render();
     expect(component).toBeTruthy();
+  });
+
+  describe('operação da loja', () => {
+    const action = (): HTMLButtonElement => fixture.nativeElement.querySelector('.store-operation-action');
+    const feedback = (): string => fixture.nativeElement.querySelector('.store-operation-feedback').textContent;
+
+    function renderOperation(store: StoreResponse): void {
+      mockStoreService.getMyStore.mockReturnValue(of(store));
+      render();
+      mergeStore.mockClear();
+    }
+
+    it('retoma a operação sem perder o rascunho e usa a disponibilidade calculada pelo GET', () => {
+      renderOperation(buildStore({ isOpen: false, isOpenNow: false }));
+      component.storeName.set('Nome ainda não salvo');
+      const resumed = buildStore({ isOpen: true, isOpenNow: false, nextStatusChangeAt: '2026-12-04T12:00:00Z' });
+      mockStoreService.updateStoreStatus.mockReturnValue(of(buildStore({ isOpen: true, isOpenNow: false })));
+      mockStoreService.getMyStore.mockReturnValue(of(resumed));
+
+      expect(action()?.textContent).toContain('Retomar operação');
+      action().click();
+      fixture.detectChanges();
+
+      expect(mockStoreService.updateStoreStatus).toHaveBeenCalledWith('store-123', true);
+      expect(mergeStore).toHaveBeenCalledTimes(1);
+      expect(mergeStore).toHaveBeenCalledWith(resumed);
+      expect(action().textContent).toContain('Pausar operação');
+      expect(component.storeName()).toBe('Nome ainda não salvo');
+    });
+
+    it('espera a resposta antes de atualizar e impede cliques repetidos', () => {
+      const active = buildStore({ isOpen: true, isOpenNow: false });
+      renderOperation(active);
+      const patch = new Subject<StoreResponse>();
+      const refresh = new Subject<StoreResponse>();
+      mockStoreService.updateStoreStatus.mockReturnValue(patch);
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+
+      expect(action()?.textContent).toContain('Pausar operação');
+      action().click();
+      action().click();
+      fixture.detectChanges();
+      expect(action().disabled).toBe(true);
+      expect(component.storeIsOpen()).toBe(true);
+      expect(mockStoreService.updateStoreStatus).toHaveBeenCalledTimes(1);
+      expect(mockStoreService.updateStoreStatus).toHaveBeenCalledWith('store-123', false);
+
+      const paused = buildStore({ isOpen: false, isOpenNow: false });
+      patch.next(paused);
+      patch.complete();
+      fixture.detectChanges();
+      expect(action().disabled).toBe(true);
+
+      refresh.next(paused);
+      refresh.complete();
+      fixture.detectChanges();
+      expect(action().disabled).toBe(false);
+      expect(action().textContent).toContain('Retomar operação');
+    });
+
+    it('impede a exclusão enquanto a mudança de operação aguarda o PATCH e a confirmação', () => {
+      const active = buildStore({ isOpen: true });
+      const paused = buildStore({ isOpen: false });
+      renderOperation(active);
+      const patch = new Subject<StoreResponse>();
+      const refresh = new Subject<StoreResponse>();
+      mockStoreService.updateStoreStatus.mockReturnValue(patch);
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+      mockStoreService.deleteStore.mockReturnValue(of(undefined));
+      const deleteButton = (): HTMLButtonElement => fixture.nativeElement.querySelector('.danger-zone > button');
+
+      action().click();
+      fixture.detectChanges();
+      expect(deleteButton().disabled).toBe(true);
+      component.openDeletePanel();
+      expect(component.deletePanelOpen()).toBe(false);
+
+      patch.next(paused);
+      patch.complete();
+      fixture.detectChanges();
+      expect(deleteButton().disabled).toBe(true);
+      component.deleteConfirmation.set('excluir');
+      component.confirmDeletion();
+      expect(mockStoreService.deleteStore).not.toHaveBeenCalled();
+
+      refresh.next(paused);
+      refresh.complete();
+      fixture.detectChanges();
+      expect(deleteButton().disabled).toBe(false);
+    });
+
+    it.each(['PATCH', 'GET'])('mantém as ações bloqueadas ao reabrir a página durante o %s', async (phase) => {
+      const active = buildStore({ isOpen: true, isOpenNow: true });
+      const paused = buildStore({ isOpen: false, isOpenNow: false });
+      renderOperation(active);
+      const patch = new Subject<StoreResponse>();
+      const refresh = new Subject<StoreResponse>();
+      mockStoreService.updateStoreStatus.mockReturnValue(patch);
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+      action().click();
+      const completePatch = () => { patch.next(paused); patch.complete(); };
+      if (phase === 'GET') completePatch();
+
+      fixture.destroy();
+      mockStoreService.getMyStore.mockReturnValue(of(active));
+      render();
+      const deleteButton: HTMLButtonElement = fixture.nativeElement.querySelector('.danger-zone > button');
+      expect(action().disabled).toBe(true);
+      expect((saveButton() as HTMLButtonElement).disabled).toBe(true);
+      expect(deleteButton.disabled).toBe(true);
+      component.changeOperation();
+      component.openDeletePanel();
+      expect(await component.submit()).toBe(false);
+      expect(component.deletePanelOpen()).toBe(false);
+      expect(mockStoreService.updateStoreStatus).toHaveBeenCalledTimes(1);
+      expect(mockStoreService.updateStore).not.toHaveBeenCalled();
+
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+      if (phase === 'PATCH') completePatch();
+      refresh.next(paused);
+      refresh.complete();
+      fixture.detectChanges();
+      expect(action().disabled).toBe(false);
+      expect(action().textContent).toContain('Retomar operação');
+    });
+
+    it.each(['PATCH', 'GET'])('ignora o %s de uma sessão anterior mesmo para a mesma loja', (phase) => {
+      const active = buildStore({ isOpen: true, isOpenNow: true });
+      const paused = buildStore({ isOpen: false, isOpenNow: false });
+      const patch = new Subject<StoreResponse>();
+      const refresh = new Subject<StoreResponse>();
+      renderOperation(active);
+      mockStoreService.updateStoreStatus.mockReturnValue(patch);
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+      action().click();
+      if (phase === 'GET') {
+        patch.next(paused);
+        patch.complete();
+      }
+      fixture.destroy();
+      TestBed.inject(SellerShellFacade).reset();
+      renderOperation(active);
+      mockStoreService.getMyStore.mockClear();
+
+      if (phase === 'PATCH') {
+        patch.next(paused);
+        patch.complete();
+        expect(mockStoreService.getMyStore).not.toHaveBeenCalled();
+      } else {
+        refresh.next(paused);
+        refresh.complete();
+      }
+      fixture.detectChanges();
+      expect(action().disabled).toBe(false);
+      expect(action().textContent).toContain('Pausar operação');
+      expect(TestBed.inject(SellerShellFacade).store()).toBe(active);
+    });
+
+    it('não sobrescreve a pausa confirmada quando a leitura de reentrada chega atrasada', () => {
+      const active = buildStore({ isOpen: true, isOpenNow: true });
+      const paused = buildStore({ isOpen: false, isOpenNow: false });
+      const refresh = new Subject<StoreResponse>();
+      const stalePageRead = new Subject<StoreResponse>();
+      renderOperation(active);
+      mockStoreService.updateStoreStatus.mockReturnValue(of(paused));
+      mockStoreService.getMyStore.mockReturnValue(refresh);
+      action().click();
+
+      fixture.destroy();
+      mockStoreService.getMyStore.mockReturnValue(stalePageRead);
+      render();
+      refresh.next(paused);
+      refresh.complete();
+      stalePageRead.next(active);
+      stalePageRead.complete();
+      fixture.detectChanges();
+
+      expect(action().textContent).toContain('Retomar operação');
+      expect(sellerShell.store()).toBe(paused);
+    });
+
+    it('desabilita a retomada de uma loja com assinatura bloqueada', () => {
+      renderOperation(buildStore({ isOpen: false, isSubscriptionBlocked: true }));
+      expect(action()?.disabled).toBe(true);
+      expect(fixture.nativeElement.textContent).toContain('Regularize a assinatura');
+      action().click();
+      expect(mockStoreService.updateStoreStatus).not.toHaveBeenCalled();
+    });
+
+    it('não oferece a ação em sessão administrativa delegada', () => {
+      mockAdminStoreSession.isAdminMode.mockReturnValue(true);
+      renderOperation(buildStore());
+      expect(action()).toBeNull();
+    });
+
+    it.each([
+      [403, 'permissão'],
+      [404, 'não encontrada'],
+      [409, 'assinatura'],
+      [500, 'Tente novamente'],
+    ])('informa a falha %s do PATCH sem mudar a operação', (status, message) => {
+      renderOperation(buildStore({ isOpen: false }));
+      mockStoreService.updateStoreStatus.mockReturnValue(throwError(() => ({ status })));
+      expect(action()).not.toBeNull();
+      action().click();
+      fixture.detectChanges();
+
+      expect(feedback()).toContain(message);
+      expect(action().textContent).toContain('Retomar operação');
+      expect(mockStoreService.getMyStore).toHaveBeenCalledTimes(1);
+      expect(mergeStore).not.toHaveBeenCalled();
+    });
+
+    it('preserva a retomada gravada quando a leitura da disponibilidade falha', () => {
+      const paused = buildStore({ isOpen: false, isOpenNow: false });
+      renderOperation(paused);
+      mockStoreService.updateStoreStatus.mockReturnValue(of(buildStore({ isOpen: true, isOpenNow: false })));
+      mockStoreService.getMyStore.mockReturnValue(throwError(() => ({ status: 503 })));
+      expect(action()).not.toBeNull();
+      action().click();
+      fixture.detectChanges();
+
+      expect(feedback()).toContain('Operação retomada');
+      expect(feedback()).toContain('Recarregue');
+      expect(action().textContent).toContain('Pausar operação');
+      expect(mergeStore).toHaveBeenCalledWith({ ...paused, isOpen: true, isOpenNow: undefined, nextStatusChangeAt: undefined });
+    });
   });
 
   describe('estado persistido', () => {
