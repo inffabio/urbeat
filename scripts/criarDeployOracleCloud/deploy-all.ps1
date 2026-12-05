@@ -37,8 +37,9 @@ param(
     [int]$PixExpirationMinutes = 0,
 
     # Forwarded to the environment step only. Sandbox do Mercado Pago para as cobranças de
-    # ASSINATURA: usa apenas as credenciais Sandbox* do Vault (falha fechada se faltar alguma) e o
-    # pagador de teste informado, que precisa ser uma conta @testuser.com.
+    # ASSINATURA: usa as credenciais Sandbox* do Vault ou, quando dedicadas não existem, reaproveita
+    # as já cadastradas (Public Key só junto com o Access Token); falha fechada se alguma não
+    # resolver. O pagador de teste informado precisa ser uma conta @testuser.com.
     [Parameter(Mandatory=$false)]
     [bool]$SandboxEnabled = $false,
 

@@ -198,6 +198,22 @@ if (Test-Path -LiteralPath $environmentScriptPath -PathType Leaf) {
     if ($environmentContent -notmatch '(?ms)if \(\$SandboxEnabled\)[\s\S]*?exit 1') {
         $errors.Add("03-setup-environment.ps1 must fail closed when sandbox is enabled with an incomplete configuration.")
     }
+    # Reuso de credenciais: sem o segredo dedicado, o script reaproveita a credencial já cadastrada.
+    # Access Token e segredo de webhook podem vir sempre; a Public Key só quando o token também veio,
+    # porque o Payment Brick precisa da chave do mesmo ambiente do token e o prefixo APP_USR não
+    # distingue teste de produção.
+    if ($environmentContent -notmatch 'ConvertTo-SandboxSecretValue') {
+        $errors.Add("03-setup-environment.ps1 must reuse the already-provisioned credential for the sandbox when no Sandbox* display name exists.")
+    }
+    if ($environmentContent -notmatch '\$sandboxAccessTokenReused') {
+        $errors.Add("03-setup-environment.ps1 must track whether the sandbox access token was reused before reusing the public key.")
+    }
+    if ($environmentContent -notmatch 'Test-SandboxSecretReuseAllowed\s+-ConfigKey\s+\$secretName\s+-AccessTokenReused\s+\$sandboxAccessTokenReused') {
+        $errors.Add("03-setup-environment.ps1 must tie the sandbox public key reuse to the access token reuse (same source only).")
+    }
+    if ($environmentContent -notmatch 'sandboxAccessTokenReused\s*=\s*\$true') {
+        $errors.Add("03-setup-environment.ps1 must record when the sandbox access token was reused from MercadoPago__AccessToken.")
+    }
 } else {
     $errors.Add("03-setup-environment.ps1 is missing.")
 }

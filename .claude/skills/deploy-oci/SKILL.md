@@ -28,6 +28,8 @@ Existing OCI Vault secrets are protected configuration. Do not rotate, delete, r
 
 The Vault setup script requires `OCI_COMPARTMENT_OCID`, loaded automatically from the ignored `configs/oci.local.json` when present. Copy `configs/oci.local.json.example` once and fill the local file; `URBEAT_OCI_CONTEXT_FILE` can point to a file outside the repository. Session environment variables take precedence. The optional local secrets JSON is supplied with `-SecretsFile` or `URBEAT_VAULT_SECRETS_FILE` only when mapped secrets are missing. Vault display names `urbeat`, `Urbeat`, and `UrBeat` are matched case-insensitively, and the management endpoint is derived from the matched Vault when available. Values are never printed. Do not use `01-cleanup-secrets.ps1` during normal deployment because it schedules secrets for deletion.
 
+Mercado Pago sandbox credentials: the environment step prefers dedicated `MercadoPago__SandboxAccessToken` / `__SandboxPublicKey` / `__SandboxWebhooksSecret` display names. When a dedicated name is absent it reuses the already-provisioned credential (`MercadoPago__AccessToken`, `MercadoPago__WebhooksSecret`) with a warning and never prints the value. The public key may reuse `MercadoPago__PublicKey` only when the access token was also reused, so token and key always come from the same application; with a dedicated `SandboxAccessToken` the key must be dedicated too, because the browser Brick cannot tell test and production keys apart. Do not create or overwrite Vault secrets to satisfy the sandbox — the operator decides that.
+
 Example local invocation with a path outside version control:
 
 ```powershell

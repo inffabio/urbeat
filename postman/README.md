@@ -465,6 +465,12 @@ repositório.
   configurados a rota falha fechada: só aceita em
   `Development` (com aviso no log); em qualquer outro ambiente responde `401` e
   registra erro. Isso evita que uma requisição forjada aprove um pagamento.
+  Quando o Vault só tem as credenciais já cadastradas, o deploy reusa
+  `MercadoPago__AccessToken` como token de teste e `MercadoPago__WebhooksSecret`
+  como `SandboxWebhooksSecret`, então não é preciso duplicar segredo. A
+  `SandboxPublicKey` também pode vir de `MercadoPago__PublicKey`, mas só quando o
+  token também foi reaproveitado — token e chave ficam sempre da mesma aplicação;
+  com um `SandboxAccessToken` dedicado, a chave precisa ser a dedicada.
 - O roteamento para o gateway é DB-first: primeiro a cobrança de assinatura por
   `GatewayPaymentId`, depois o pedido por `Payments.GatewayTransactionId`. Quando
   nenhum dos dois é dono do id, o formato decide: id alfanumérico (`ORD…`) é lido

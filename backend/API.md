@@ -1346,12 +1346,24 @@ log.
 | `PublicKey` | `MercadoPago__PublicKey` | Vault `MercadoPago__PublicKey` (chave pública do Payment Brick; não é segredo) |
 | `WebhooksSecret` | `MercadoPago__WebhooksSecret` | Vault `MercadoPago__WebhooksSecret` |
 | `SandboxEnabled` | `MercadoPago__SandboxEnabled` | `true` envia as cobranças de assinatura ao ambiente de teste; padrão `false` |
-| `SandboxAccessToken` / `SandboxPublicKey` / `SandboxWebhooksSecret` | `MercadoPago__Sandbox*` | Vault, credenciais do ambiente **Teste** da aplicação (Access Token e Public Key começam com `APP_USR`, como as de produção) |
+| `SandboxAccessToken` / `SandboxPublicKey` / `SandboxWebhooksSecret` | `MercadoPago__Sandbox*` | Vault, credenciais do ambiente **Teste** da aplicação (Access Token e Public Key começam com `APP_USR`, como as de produção). Ver a regra de reuso abaixo |
 | `SandboxPayerEmail` / `SandboxPayerFirstName` / `SandboxPayerLastName` / `SandboxPayerCpf` | `MercadoPago__Sandbox*` | conta **compradora de teste** usada como payer; o Mercado Pago recusa misturar parte real e parte de teste |
 | `BaseUrl` | `MercadoPago__BaseUrl` | `https://api.mercadopago.com` |
 | `NotificationUrl` | `MercadoPago__NotificationUrl` | derivada de `URBEAT_API_URL` no deploy (`…/api/webhooks/mercadopago`) |
 | `AllowSimulation` | `MercadoPago__AllowSimulation` | fixado em `false` pelo deploy; só existe no Compose local |
 | `PixExpirationMinutes` | `MercadoPago__PixExpirationMinutes` | Apenas o **valor inicial** semeado em `Payment.MercadoPagoPixExpirationMinutes`; depois disso o dashboard prevalece |
+
+**Reuso de credencial no sandbox:** os nomes `MercadoPago__Sandbox*` são os preferidos no Vault.
+Quando eles não existem, `03-setup-environment.ps1` reaproveita a credencial já cadastrada —
+`MercadoPago__AccessToken` para `SandboxAccessToken` e `MercadoPago__WebhooksSecret` para
+`SandboxWebhooksSecret` — com aviso no log do deploy e sem imprimir o valor. Isso atende ambientes
+em que os segredos cadastrados já são os do sandbox. A `SandboxPublicKey` também pode ser
+reaproveitada (`MercadoPago__PublicKey`), mas **somente quando o Access Token também foi
+reaproveitado**: nesse caso token e chave são da mesma aplicação por construção. Com um
+`SandboxAccessToken` dedicado, a chave precisa ser a dedicada, porque o Payment Brick no navegador
+precisa da chave do mesmo ambiente do token e o prefixo `APP_USR` não distingue teste de produção;
+sem ela o deploy para e pede `MercadoPago__SandboxPublicKey`. O backend continua fail-closed: nunca
+cai no token de produção quando `SandboxEnabled` está ligado.
 
 A validade do PIX da assinatura é o parâmetro de negócio
 `Payment.MercadoPagoPixExpirationMinutes` (dashboard → Configurações → Pagamentos), editável sem

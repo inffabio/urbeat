@@ -37,9 +37,10 @@ param(
     [int]$PixExpirationMinutes = 0,
 
     # Ambiente de teste (sandbox) do Mercado Pago para as cobranças de ASSINATURA. Ligado, o backend
-    # usa exclusivamente as credenciais Sandbox* (Vault) e falha fechada se alguma faltar; os
-    # pagamentos de pedido das lojas continuam na credencial de produção. O pagador precisa ser uma
-    # conta de teste do Mercado Pago (@testuser.com): misturar conta real e de teste é rejeitado.
+    # usa exclusivamente as credenciais Sandbox* (Vault ou reuso da credencial comum — ver bloco de
+    # resolução) e falha fechada se alguma faltar; os pagamentos de pedido das lojas continuam na
+    # credencial de produção. O pagador precisa ser uma conta de teste do Mercado Pago
+    # (@testuser.com): misturar conta real e de teste é rejeitado.
     [Parameter(Mandatory=$false)]
     [bool]$SandboxEnabled = $false,
 
@@ -286,9 +287,17 @@ if ($mercadoPagoApiBase) {
 # ─────────────────────────────────────────
 # Ambiente de teste (sandbox) das cobranças de assinatura. Ligado explicitamente pelo operador e
 # sempre escrito — inclusive "false" — para que desligar o sandbox valha no próximo deploy. Aqui a
-# configuração falha FECHADA: sem os três segredos de teste resolvidos do Vault o deploy para, em
-# vez de subir um backend que recusaria toda cobrança de assinatura. As credenciais de produção
-# continuam servindo os pagamentos de pedido das lojas.
+# configuração falha FECHADA: sem as três credenciais o deploy para, em vez de subir um backend que
+# recusaria toda cobrança de assinatura.
+#
+# Nomes preferidos no Vault: MercadoPago__SandboxAccessToken, MercadoPago__SandboxPublicKey e
+# MercadoPago__SandboxWebhooksSecret. Quando um deles não existe, o script reaproveita a credencial
+# já cadastrada (MercadoPago__AccessToken / __PublicKey / __WebhooksSecret) — ambientes cujo único
+# jogo de credenciais é o de teste não precisam duplicar nada no Vault. O reuso é sempre da MESMA
+# origem: Access Token e segredo de webhook podem vir da credencial comum; a Public Key só vem junto
+# quando o token também veio, porque o Payment Brick no navegador precisa da chave do MESMO ambiente
+# do token e as chaves de teste e produção têm o mesmo prefixo APP_USR — a origem não é verificável
+# por código. Com um SandboxAccessToken dedicado, a Public Key tem de ser dedicada também.
 # ─────────────────────────────────────────
 if ($SandboxEnabled) {
     if ($SandboxPayerEmail -notmatch '^[^@\s]+@testuser\.com$') {
@@ -301,12 +310,15 @@ if ($SandboxEnabled) {
     }
 
     $sandboxSecretNames = @(
-        "MercadoPago__SandboxAccessToken",    # Access Token da aba "Teste" (APP_USR)
-        "MercadoPago__SandboxPublicKey",      # Public Key da mesma aba "Teste"
-        "MercadoPago__SandboxWebhooksSecret"  # assinatura secreta do webhook de teste
+        "MercadoPago__SandboxAccessToken",
+        "MercadoPago__SandboxPublicKey",
+        "MercadoPago__SandboxWebhooksSecret"
     )
     $missingSandboxSecrets = [System.Collections.Generic.List[string]]::new()
+    $sandboxAccessTokenReused = $false
+    $sandboxPublicKeyMissing = $false
 
+    # A ordem importa: o reuso da Public Key depende de saber se o Access Token foi reaproveitado.
     foreach ($secretName in $sandboxSecretNames) {
         $value = $envVars[$secretName]
         if ([string]::IsNullOrWhiteSpace($value)) {
@@ -316,8 +328,32 @@ if ($SandboxEnabled) {
             }
         }
 
+        # Sem o segredo dedicado, reaproveita a credencial comum (nome de display sem "Sandbox"). A
+        # Public Key sozinha não é reaproveitada: ela só pode vir da mesma origem do Access Token.
+        $mayReuse = Test-SandboxSecretReuseAllowed -ConfigKey $secretName -AccessTokenReused $sandboxAccessTokenReused
+        if ([string]::IsNullOrWhiteSpace($value) -and $mayReuse) {
+            $fallbackName = $secretName -replace 'MercadoPago__Sandbox', 'MercadoPago__'
+            $fallbackValue = $envVars[$fallbackName]
+            if ([string]::IsNullOrWhiteSpace($fallbackValue)) {
+                $fallbackValue = Resolve-VaultSecretByName -SecretName $fallbackName
+                if (-not [string]::IsNullOrWhiteSpace($fallbackValue)) {
+                    $envVars[$fallbackName] = $fallbackValue
+                }
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($fallbackValue)) {
+                $value = ConvertTo-SandboxSecretValue -Value $fallbackValue -ConsumedBy "MercadoPago:$secretName"
+                if ($secretName -eq "MercadoPago__SandboxAccessToken") {
+                    $sandboxAccessTokenReused = $true
+                }
+            }
+        }
+
         if ([string]::IsNullOrWhiteSpace($value)) {
             $missingSandboxSecrets.Add($secretName)
+            if ($secretName -eq "MercadoPago__SandboxPublicKey") {
+                $sandboxPublicKeyMissing = $true
+            }
             continue
         }
 
@@ -326,7 +362,16 @@ if ($SandboxEnabled) {
 
     if ($missingSandboxSecrets.Count -gt 0) {
         Write-Host "❌ Sandbox do Mercado Pago habilitado, mas segredos não resolvidos: $($missingSandboxSecrets -join ', ')" -ForegroundColor Red
-        Write-Host "   Crie-os no Vault com o próprio nome de display, copiados da aba 'Teste' da aplicação." -ForegroundColor Red
+        if ($sandboxPublicKeyMissing) {
+            if ($sandboxAccessTokenReused) {
+                Write-Host "   Não há Public Key disponível: cadastre MercadoPago__PublicKey no Vault (da mesma" -ForegroundColor Red
+                Write-Host "   aplicação do token reaproveitado) ou MercadoPago__SandboxPublicKey." -ForegroundColor Red
+            } else {
+                Write-Host "   Com um SandboxAccessToken dedicado, a Public Key precisa ser a da mesma aba 'Teste':" -ForegroundColor Red
+                Write-Host "   cadastre MercadoPago__SandboxPublicKey no Vault." -ForegroundColor Red
+            }
+        }
+        Write-Host "   Os nomes de display dedicados (MercadoPago__Sandbox*) sempre têm prioridade." -ForegroundColor Red
         exit 1
     }
 
