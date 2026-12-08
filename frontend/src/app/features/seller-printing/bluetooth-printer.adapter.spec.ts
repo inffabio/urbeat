@@ -100,10 +100,50 @@ describe('BluetoothPrinterAdapter', () => {
   });
 
   describe('unpaired discovery', () => {
-    it('sends the seller to the Android settings on 12+, where the Cordova check always fails', async () => {
-      androidSdkInt.mockResolvedValue(34);
+    it('keeps paired printers visible while discovering and after completion', async () => {
+      const paired = { name: 'Cozinha', address: 'AA:BB', paired: true };
+      adapter.state.update((state) => ({ ...state, devices: [paired] }));
+      let discovered!: (device: { name: string; address: string }) => void;
+      let finish!: () => void;
+      serial.setDeviceDiscoveredListener.mockImplementation((callback) => { discovered = callback; });
+      serial.discoverUnpaired.mockImplementation((ok) => { finish = ok; });
 
-      await expect(adapter.scanUnpaired()).rejects.toThrow(/Configuracoes > Bluetooth do Android/);
+      const scan = adapter.scanUnpaired();
+      await Promise.resolve();
+      expect(adapter.state().devices).toEqual([paired]);
+      discovered({ name: 'Outra', address: 'CC:DD' });
+      expect(adapter.state().devices).toEqual([paired, { name: 'Outra', address: 'CC:DD', paired: false }]);
+      finish();
+      await scan;
+      expect(adapter.state().devices).toEqual([paired, { name: 'Outra', address: 'CC:DD', paired: false }]);
+    });
+
+    it('keeps paired printers visible when discovery fails', async () => {
+      const paired = { name: 'Cozinha', address: 'AA:BB', paired: true };
+      adapter.state.update((state) => ({ ...state, devices: [paired] }));
+      serial.discoverUnpaired.mockImplementation((_ok, fail) => fail('erro'));
+
+      await expect(adapter.scanUnpaired()).rejects.toThrow(/erro/);
+      expect(adapter.state().devices).toEqual([paired]);
+    });
+
+    it('does not duplicate a paired printer reported during discovery', async () => {
+      adapter.state.update((state) => ({ ...state, devices: [{ name: 'Cozinha', address: 'AA:BB', paired: true }] }));
+      serial.setDeviceDiscoveredListener.mockImplementation((callback) => callback({ name: 'Cozinha', address: 'aa:bb' }));
+
+      await adapter.scanUnpaired();
+      expect(adapter.state().devices).toEqual([{ name: 'Cozinha', address: 'AA:BB', paired: true }]);
+    });
+
+    it('keeps paired printers without an error on Android 12 and newer', async () => {
+      androidSdkInt.mockResolvedValue(34);
+      adapter.state.update((state) => ({ ...state, status: 'error', lastError: 'anterior', devices: [{ name: 'Cozinha', address: 'AA:BB', paired: true }] }));
+
+      await expect(adapter.scanUnpaired()).resolves.toEqual([]);
+      expect(adapter.state()).toEqual(expect.objectContaining({
+        status: 'disconnected', lastError: null,
+        devices: [{ name: 'Cozinha', address: 'AA:BB', paired: true }],
+      }));
       expect(serial.discoverUnpaired).not.toHaveBeenCalled();
     });
 

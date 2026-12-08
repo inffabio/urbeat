@@ -26,8 +26,8 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
-- **APK publicado em 2026-12-05 é de release** (`com.urbeat.app`, versionCode 5, versão 1.0.167),
-  SHA-256 `be885f353bab97fa2b83d9f8292372339f8684d9e19ef089464f3c11dec8deb4`, assinado com
+- **APK de release preparado em 2026-12-08** (`com.urbeat.app`, versionCode 6, versão 1.0.168),
+  SHA-256 `04a8ad2e447a64a26d2a6f6dcea80224dfc6626dd44c799ecf3c013c7765d023`, assinado com
   `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
   `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
   `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave

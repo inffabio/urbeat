@@ -85,32 +85,33 @@ export class BluetoothPrinterAdapter {
     // requires anyway.
     const sdkInt = await this.permissions.androidSdkInt();
     if (sdkInt !== null && sdkInt >= ANDROID_BLUETOOTH_RUNTIME_SDK) {
-      throw new Error(
-        'A busca de impressoras nao pareadas nao funciona no Android 12 ou mais novo. '
-        + 'Pareie a impressora em Configuracoes > Bluetooth do Android e toque em "Buscar impressoras" de novo.',
-      );
+      this.state.update((state) => ({ ...state, status: state.connectedDevice ? 'connected' : 'disconnected', lastError: null }));
+      return [];
     }
 
+    const paired = this.state().devices.filter((device) => device.paired);
     const found: BluetoothDevice[] = [];
-    this.state.set({ ...this.state(), status: 'scanning', devices: [], lastError: null });
+    const addresses = new Set(paired.map((device) => device.address.toUpperCase()));
+    this.state.set({ ...this.state(), status: 'scanning', devices: [...paired], lastError: null });
 
     return new Promise((resolve, reject) => {
       bt.setDeviceDiscoveredListener((device) => {
-        if (device.name) {
+        if (device.name && !addresses.has(device.address.toUpperCase())) {
+          addresses.add(device.address.toUpperCase());
           found.push({ name: device.name, address: device.address, paired: false });
-          this.state.set({ ...this.state(), status: 'scanning', devices: [...found] });
+          this.state.set({ ...this.state(), status: 'scanning', devices: [...paired, ...found] });
         }
       });
 
       bt.discoverUnpaired(
         () => {
           bt.clearDeviceDiscoveredListener();
-          this.state.set({ ...this.state(), status: 'disconnected', devices: found });
+          this.state.set({ ...this.state(), status: 'disconnected', devices: [...paired, ...found] });
           resolve(found);
         },
         (err) => {
           bt.clearDeviceDiscoveredListener();
-          this.state.set({ ...this.state(), status: 'error', lastError: err, devices: found });
+          this.state.set({ ...this.state(), status: 'error', lastError: err, devices: [...paired, ...found] });
           reject(new Error(`Busca de dispositivos falhou: ${err}`));
         },
       );
