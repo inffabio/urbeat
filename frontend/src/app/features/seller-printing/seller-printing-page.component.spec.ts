@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { SellerPrintingPageComponent } from './seller-printing-page.component';
@@ -91,6 +91,128 @@ describe('SellerPrintingPageComponent', () => {
         { provide: AdminStoreSessionService, useValue: { session: () => null, isAdminMode: () => false } },
       ],
     }).compileComponents();
+  });
+
+  afterEach(() => {
+    // The autosave tests install fake timers; leaving them on would freeze the next fixture.
+    jest.useRealTimers();
+  });
+
+  it('connects when the seller taps the paired printer name', async () => {
+    Object.defineProperty(printingServiceMock, 'isCapacitorAndroid', { value: true, configurable: true });
+    printingServiceMock.bluetoothState.set({ status: 'disconnected', devices: [{ name: 'Impressora Bluetooth', address: 'AA:BB:CC:DD:EE:FF', paired: true }], connectedDevice: null, lastError: null });
+    const fixture = await openPage();
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+    fixture.detectChanges();
+    const nameButton = fixture.nativeElement.querySelector('.device-name') as HTMLButtonElement;
+    expect(nameButton).not.toBeNull();
+    nameButton.click();
+    await fixture.whenStable();
+    expect(printingServiceMock.connectToPrinter).toHaveBeenCalledWith('AA:BB:CC:DD:EE:FF');
+  });
+
+  it('shows the selected printer after the phone agent releases the socket', async () => {
+    Object.defineProperty(printingServiceMock, 'isCapacitorAndroid', { value: true, configurable: true });
+    printingServiceMock.bluetoothState.set({ status: 'disconnected', devices: [{ name: 'KA-1445', address: 'AA:BB:CC:DD:EE:FF', paired: true }], connectedDevice: null, lastError: null });
+    const fixture = await openPage();
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    await fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF');
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.device-card').textContent).toContain('Selecionada');
+    expect(printingServiceMock.disconnectPrinter).toHaveBeenCalled();
+  });
+
+  it('shows connection progress only on the target printer and clears it after failure', async () => {
+    Object.defineProperty(printingServiceMock, 'isCapacitorAndroid', { value: true, configurable: true });
+    printingServiceMock.bluetoothState.set({ status: 'disconnected', devices: [
+      { name: 'Primeira', address: 'AA:BB:CC:DD:EE:01', paired: true },
+      { name: 'Segunda', address: 'AA:BB:CC:DD:EE:02', paired: true },
+    ], connectedDevice: null, lastError: null });
+    let rejectConnection!: (error: Error) => void;
+    (printingServiceMock.connectToPrinter as jest.Mock).mockImplementation(() => new Promise((_, reject) => { rejectConnection = reject; }));
+    const fixture = await openPage();
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+    const pending = fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:01');
+    fixture.detectChanges();
+    const cards = fixture.nativeElement.querySelectorAll('.device-card');
+    expect(cards[0].textContent).toContain('Conectando');
+    expect(cards[1].textContent).not.toContain('Conectando');
+    rejectConnection(new Error('Falha Bluetooth'));
+    await pending;
+    fixture.detectChanges();
+    expect(cards[0].textContent).not.toContain('Conectando');
+    expect(fixture.nativeElement.textContent).toContain('Falha Bluetooth');
+  });
+
+  it('persists the connected Bluetooth address together with pending form edits', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const save = printingServiceMock.saveConfig as jest.Mock;
+    save.mockClear();
+    fixture.componentInstance.updateFooter('Novo rodape');
+
+    await fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF');
+
+    expect(fixture.componentInstance.form().savedMacAddress).toBe('AA:BB:CC:DD:EE:FF');
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][0]).toEqual(expect.objectContaining({
+      savedMacAddress: 'AA:BB:CC:DD:EE:FF', footerText: 'Novo rodape',
+    }));
+    jest.advanceTimersByTime(1000);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues the connected address behind an ongoing save', async () => {
+    const fixture = await openPage();
+    const save = printingServiceMock.saveConfig as jest.Mock;
+    save.mockClear();
+    let finishFirst!: (saved: boolean) => void;
+    save.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finishFirst = resolve; }));
+    fixture.componentInstance.updateCopies(2);
+    await fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF');
+    expect(save).toHaveBeenCalledTimes(1);
+    finishFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1][0]).toEqual(expect.objectContaining({
+      savedMacAddress: 'AA:BB:CC:DD:EE:FF', copies: 2,
+    }));
+  });
+
+  it('releases the Bluetooth connection after selecting a printer for the phone agent', async () => {
+    const fixture = await openPage();
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    expect(fixture.componentInstance.form().connectionType).toBe('android-bluetooth');
+    await fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF');
+    expect(printingServiceMock.disconnectPrinter).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.form().savedMacAddress).toBe('AA:BB:CC:DD:EE:FF');
+  });
+
+  it('does not save an address when Bluetooth connection fails', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+    const save = printingServiceMock.saveConfig as jest.Mock;
+    save.mockClear();
+    (printingServiceMock.connectToPrinter as jest.Mock).mockRejectedValueOnce(new Error('offline'));
+    await expect(fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF')).resolves.toBeUndefined();
+    expect(fixture.componentInstance.lastResult()).toEqual(expect.objectContaining({ ok: false, message: 'offline' }));
+    expect(fixture.componentInstance.form().savedMacAddress).toBe('');
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed disconnect without saving the selected address', async () => {
+    const fixture = await openPage();
+    fixture.componentInstance.updateConnectionType('android-bluetooth');
+    fixture.componentInstance.updateDeliveryMode('server-agent');
+    (printingServiceMock.saveConfig as jest.Mock).mockClear();
+    (printingServiceMock.disconnectPrinter as jest.Mock).mockRejectedValueOnce(new Error('socket ocupado'));
+    await expect(fixture.componentInstance.connectDevice('AA:BB:CC:DD:EE:FF')).resolves.toBeUndefined();
+    expect(fixture.componentInstance.form().savedMacAddress).toBe('');
+    expect(fixture.componentInstance.lastResult()).toEqual(expect.objectContaining({ ok: false, message: 'socket ocupado' }));
   });
 
   it('renders the printing configuration page', () => {
@@ -318,15 +440,305 @@ describe('SellerPrintingPageComponent', () => {
     expect(fixture.componentInstance.form()).toEqual(before);
   });
 
-  it('edits and persists the store name printed in the receipt header', () => {
+  /**
+   * The page persists on its own, and `ngOnInit` re-reads the stored config asynchronously. Angular
+   * does not track that init promise, so `whenStable` alone can resolve while the late merge is
+   * still pending. Waiting for its last step (`loadAgentStatus`) matters: a save issued before the
+   * merge would be followed by the init persisting the edited snapshot itself.
+   */
+  async function openPage(): Promise<ComponentFixture<SellerPrintingPageComponent>> {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
+    const loadAgentStatus = TestBed.inject(SellerPrintingService).loadAgentStatus as jest.Mock;
+    for (let i = 0; i < 20 && loadAgentStatus.mock.calls.length === 0; i += 1) {
+      await Promise.resolve();
+    }
+    await settlePromises();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function saveConfigMock(): jest.Mock {
+    return TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+  }
+
+  /** Runs the reactions of already-resolved promises without moving the fake clock. */
+  async function settlePromises(): Promise<void> {
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  }
+
+  it('persists the store name in the receipt header after the typing pause', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
 
     fixture.componentInstance.updateStoreName('  Pizzaria do Ze  ');
 
     // The form keeps what was typed; the service trims and caps it on save.
     expect(fixture.componentInstance.form().storeName).toBe('  Pizzaria do Ze  ');
-    expect(TestBed.inject(SellerPrintingService).saveConfig).toHaveBeenCalled();
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(700);
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0].storeName).toBe('  Pizzaria do Ze  ');
+  });
+
+  it('treats re-typing inside the pause as one edit, not one PUT per keystroke', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    fixture.componentInstance.updateStoreName('Pizzaria');
+    jest.advanceTimersByTime(400);
+    fixture.componentInstance.updateStoreName('Pizzaria do Ze');
+    jest.advanceTimersByTime(400);
+
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    jest.advanceTimersByTime(300);
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0].storeName).toBe('Pizzaria do Ze');
+  });
+
+  it('saves one snapshot when the seller moves between the free-text fields', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    fixture.componentInstance.updatePrinterName('POS-80 Balcao');
+    fixture.componentInstance.updateFooter('Obrigado e volte sempre!');
+    fixture.componentInstance.updateStoreName('Pizzaria do Ze');
+
+    jest.advanceTimersByTime(700);
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        printerName: 'POS-80 Balcao',
+        footerText: 'Obrigado e volte sempre!',
+        storeName: 'Pizzaria do Ze',
+      }),
+    );
+  });
+
+  it('cancels the pending text save when a discrete control saves right away', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    fixture.componentInstance.updateStoreName('Pizzaria Nova');
+    fixture.componentInstance.updateCopies(2);
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ storeName: 'Pizzaria Nova', copies: 2 }),
+    );
+
+    jest.advanceTimersByTime(700);
+
+    // The debounce was cancelled: the newest form already went out with the immediate save.
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a change made while the stored configuration is still loading', async () => {
+    const printing = TestBed.inject(SellerPrintingService);
+    let finishLoading: () => void = () => undefined;
+    (printing.loadStoreConfig as jest.Mock).mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        finishLoading = resolve;
+      }),
+    );
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    // The seller changes a setting before the server answers.
+    fixture.componentInstance.updateCopies(4);
+
+    // The stored configuration arrives late, still holding the value from before the edit.
+    printing.config.set({ ...printing.config(), copies: 1, storeName: 'Pizzaria Antiga' });
+    finishLoading();
+    await fixture.whenStable();
+    await settlePromises();
+
+    // The late load must not undo the edit...
+    expect(fixture.componentInstance.form().copies).toBe(4);
+    // ...while the fields the seller did not touch still come from the stored configuration.
+    expect(fixture.componentInstance.form().storeName).toBe('Pizzaria Antiga');
+    // And the restored edit is what the last save carries, not the stale copy.
+    expect(saveConfig.mock.calls.at(-1)![0]).toEqual(
+      expect.objectContaining({ copies: 4, storeName: 'Pizzaria Antiga' }),
+    );
+
+    fixture.destroy();
+  });
+
+  it('sends the saves in edit order, so the newest value is the last one stored', async () => {
+    const fixture = await openPage();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    const finishes: Array<(saved: boolean) => void> = [];
+    saveConfig.mockImplementation((config) => {
+      printingServiceMock.config.set(config);
+      return new Promise<boolean>((resolve) => finishes.push(resolve));
+    });
+
+    fixture.componentInstance.updateCopies(2);
+    fixture.componentInstance.updateFlag('autoPrint', false);
+
+    // Serialized: the newer snapshot cannot leave while the older one is still on the wire, so the
+    // server can never end up with the older value after the newer one.
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0].copies).toBe(2);
+
+    finishes[0](true);
+    await settlePromises();
+
+    expect(saveConfig).toHaveBeenCalledTimes(2);
+    expect(saveConfig.mock.calls[1][0]).toEqual(expect.objectContaining({ copies: 2, autoPrint: false }));
+
+    finishes[1](true);
+    await settlePromises();
+    fixture.detectChanges();
+
+    expect(printingServiceMock.config().autoPrint).toBe(false);
+    expect(fixture.componentInstance.saving()).toBe(false);
+    fixture.destroy();
+  });
+
+  it('flushes the pending text save when the page is left mid-typing', async () => {
+    const fixture = await openPage();
+    jest.useFakeTimers();
+    const saveConfig = saveConfigMock();
+    saveConfig.mockClear();
+
+    fixture.componentInstance.updateFooter('Novo rodape');
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    fixture.destroy();
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0].footerText).toBe('Novo rodape');
+
+    jest.advanceTimersByTime(700);
+
+    // No second save from a timer that should have been cleared with the page.
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the autosave status next to the page header', async () => {
+    const fixture = await openPage();
+    const pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+
+    expect(pill).not.toBeNull();
+    expect(pill.getAttribute('role')).toBe('status');
+    expect(pill.getAttribute('aria-live')).toBe('polite');
+    // Before any confirmation the badge may only promise the mode, not claim a save happened.
+    expect(pill.textContent).toContain('Salvamento automatico ativado');
+  });
+
+  it('reports saving and then the São Paulo time of the last sync', async () => {
+    const fixture = await openPage();
+    let finish: (saved: boolean) => void = () => undefined;
+    saveConfigMock().mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    fixture.componentInstance.updateCopies(2);
+    fixture.detectChanges();
+
+    let pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(pill.getAttribute('data-tone')).toBe('saving');
+    expect(pill.textContent).toContain('Salvando...');
+
+    finish(true);
+    await settlePromises();
+    fixture.detectChanges();
+
+    pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(pill.getAttribute('data-tone')).toBe('saved');
+    expect(pill.textContent).toContain('Salvo automaticamente · ');
+    expect(pill.textContent).toMatch(/\d{2}:\d{2}/);
+  });
+
+  it('keeps the badge in saving state until the newest in-flight save finishes', async () => {
+    const fixture = await openPage();
+    let finishFirst: (saved: boolean) => void = () => undefined;
+    let finishSecond: (saved: boolean) => void = () => undefined;
+    saveConfigMock()
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          finishFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          finishSecond = resolve;
+        }),
+      );
+
+    fixture.componentInstance.updateCopies(2);
+    fixture.componentInstance.updateFlag('autoPrint', false);
+    fixture.detectChanges();
+
+    // The first save succeeded, but the second one is still on the wire with a newer value.
+    finishFirst(true);
+    await settlePromises();
+    fixture.detectChanges();
+
+    let pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(pill.getAttribute('data-tone')).toBe('saving');
+
+    finishSecond(true);
+    await settlePromises();
+    fixture.detectChanges();
+
+    pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(pill.getAttribute('data-tone')).toBe('saved');
+  });
+
+  it('reports a rejected save instead of claiming the configuration is saved', async () => {
+    const fixture = await openPage();
+    saveConfigMock().mockRejectedValueOnce(new Error('offline'));
+
+    fixture.componentInstance.updateCopies(2);
+    await settlePromises();
+    fixture.detectChanges();
+
+    const pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(fixture.componentInstance.saving()).toBe(false);
+    expect(pill.getAttribute('data-tone')).toBe('error');
+    expect(pill.textContent).toContain('Falha ao salvar');
+  });
+
+  it('marks the badge as saved on this device only when the server rejects the config', async () => {
+    const fixture = await openPage();
+
+    (TestBed.inject(SellerPrintingService).saveError as ReturnType<typeof signal>).set(
+      'Configuracao salva neste dispositivo, mas nao sincronizada com o servidor.',
+    );
+    fixture.detectChanges();
+
+    const pill = fixture.nativeElement.querySelector('.autosave-pill') as HTMLElement;
+    expect(pill.getAttribute('data-tone')).toBe('error');
+    expect(pill.textContent).toContain('Salvo neste dispositivo');
+
+    // The reason stays in the existing alert banner.
+    const banner = fixture.nativeElement.querySelector('[role="alert"]') as HTMLElement;
+    expect(banner).not.toBeNull();
+    expect(banner.textContent).toContain('Configuracao nao sincronizada com o servidor');
   });
 
   it('exposes Wi-Fi address and port only for the Wi-Fi connection', () => {
@@ -394,11 +806,13 @@ describe('SellerPrintingPageComponent', () => {
     expect(fixture.nativeElement.querySelector('.receipt').classList).toContain('wide');
   });
 
-  it('does not save a half-typed Wi-Fi address the server would answer with 400', () => {
+  it('does not save a half-typed Wi-Fi address the server would answer with 400', async () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
 
     fixture.componentInstance.updateConnectionType('wifi');
+    // Writes are serialized: let the transport change settle before counting the next one.
+    await settlePromises();
     const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
     saveConfig.mockClear();
 
@@ -416,11 +830,13 @@ describe('SellerPrintingPageComponent', () => {
     expect(saveConfig.mock.calls[0][0].wifiIpAddress).toBe('192.168.0.100');
   });
 
-  it('saves an emptied Wi-Fi address so the seller can clear a mistyped one', () => {
+  it('saves an emptied Wi-Fi address so the seller can clear a mistyped one', async () => {
     const fixture = TestBed.createComponent(SellerPrintingPageComponent);
     fixture.detectChanges();
 
     fixture.componentInstance.updateConnectionType('wifi');
+    // Writes are serialized: let the transport change settle before counting the next one.
+    await settlePromises();
     const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
     saveConfig.mockClear();
 
@@ -450,6 +866,36 @@ describe('SellerPrintingPageComponent', () => {
 
     expect(fixture.componentInstance.wifiIpInvalid()).toBe(false);
     expect(input.classList).not.toContain('is-invalid');
+  });
+
+  it('still saves the other settings while the Wi-Fi address is half-typed', async () => {
+    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
+    fixture.detectChanges();
+
+    fixture.componentInstance.updateConnectionType('wifi');
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.100');
+    // Writes are serialized: let both saves land before counting the next one.
+    await settlePromises();
+
+    const saveConfig = TestBed.inject(SellerPrintingService).saveConfig as jest.Mock;
+    saveConfig.mockClear();
+
+    // Mid-edit the address itself is not sendable...
+    fixture.componentInstance.updateWifiIpAddress('192.168.0.');
+    await settlePromises();
+    expect(saveConfig).not.toHaveBeenCalled();
+
+    // ...but the rest of the screen keeps saving, and the last complete address rides along so the
+    // printer on the server is not blanked while the seller finishes typing.
+    fixture.componentInstance.updateCopies(3);
+    await settlePromises();
+
+    expect(saveConfig).toHaveBeenCalledTimes(1);
+    expect(saveConfig.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ copies: 3, wifiIpAddress: '192.168.0.100' }),
+    );
+    // What the seller typed stays on screen, untouched.
+    expect(fixture.componentInstance.form().wifiIpAddress).toBe('192.168.0.');
   });
 
   it('shows a sync failure banner when the server rejects the configuration', () => {
@@ -734,12 +1180,14 @@ describe('SellerPrintingPageComponent', () => {
     );
   });
 
-  it('sends accepted orders back to the panel when a transport the phone cannot drive is chosen', () => {
-    const fixture = TestBed.createComponent(SellerPrintingPageComponent);
-    fixture.detectChanges();
+  it('sends accepted orders back to the panel when a transport the phone cannot drive is chosen', async () => {
+    const fixture = await openPage();
 
     fixture.componentInstance.updateDeliveryMode('server-agent');
     fixture.componentInstance.updateConnectionType('local-agent');
+    // Writes are serialized: the transport change above is the newest snapshot, so wait for the
+    // queue to reach the wire before checking what was sent last.
+    await settlePromises();
 
     const config = fixture.componentInstance.form();
     expect(config.connectionType).toBe('local-agent');

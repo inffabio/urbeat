@@ -1,5 +1,6 @@
 import { Component, OnInit, OnDestroy, computed, inject, signal, HostListener } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { Capacitor } from '@capacitor/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { IonIcon } from '@ionic/angular/standalone';
@@ -88,6 +89,12 @@ type StoreResolutionError = 'not-found' | 'unavailable' | 'inaccessible';
               <router-outlet />
             }
          </section>
+         @if (storeResolved() && isStoreHome() && showInstallGuide()) {
+           <details class="store-install-guide" [attr.inert]="isCartSheetOpen() ? '' : null">
+             <summary>Como adicionar esta loja à tela inicial</summary>
+             <p>No menu do Chrome, toque em <strong>Instalar app</strong> ou <strong>Adicionar à tela inicial</strong>.</p>
+           </details>
+         }
          <app-cart-sheet [isOpen]="isCartSheetOpen()" (close)="closeCartSheet()" (next)="goToCart()" (cleared)="onCartCleared()" />
        </div>
        @if (showCartCheckoutAction()) {
@@ -306,6 +313,31 @@ type StoreResolutionError = 'not-found' | 'unavailable' | 'inaccessible';
        }
      }
 
+     .store-install-guide {
+       flex: none;
+       padding: 0 16px;
+       border-top: 1px solid var(--app-border-light);
+       color: var(--app-ink);
+       background: var(--app-surface);
+       font-size: 14px;
+     }
+     .store-install-guide summary {
+       display: flex;
+       align-items: center;
+       min-height: 44px;
+       color: var(--app-brand);
+       font-weight: 700;
+       cursor: pointer;
+     }
+     .store-install-guide summary:focus-visible {
+       outline: 2px solid var(--app-brand);
+       outline-offset: -2px;
+     }
+     .store-install-guide p {
+       margin: 0 0 12px;
+       line-height: 1.5;
+     }
+
      .account-menu-backdrop {
        position: fixed;
        inset: 0;
@@ -498,6 +530,13 @@ export class StoreShellComponent implements OnInit, OnDestroy {
     const slug = this.storeSlug();
     if (!slug) return false;
      return url === `/${slug}` || url === `/${slug}/`;
+  }
+
+  showInstallGuide(): boolean {
+    return !Capacitor.isNativePlatform()
+      && /Android/i.test(navigator.userAgent)
+      && /Chrome\//i.test(navigator.userAgent)
+      && !(window.matchMedia?.('(display-mode: standalone)').matches ?? false);
   }
 
   showFooterNav(): boolean {

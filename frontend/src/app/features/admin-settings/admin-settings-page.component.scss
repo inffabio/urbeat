@@ -2,8 +2,17 @@
   display: block;
 }
 
+/*
+ * The page adapts to the width the admin shell gives it, not to the window: the same page runs
+ * beside the docked 280px sidebar, full-bleed below 900px and inside the mobile topbar. A
+ * viewport breakpoint cannot see that difference; the parameter row keeps a 629px floor
+ * (240 + 220 + save button), and `.admin-group` clips whatever does not fit.
+ */
 .admin-page {
+  container-type: inline-size;
+  container-name: admin-settings-page;
   width: min(1180px, 100%);
+  max-width: 100%;
   margin: 0 auto;
   padding: 32px clamp(18px, 4vw, 44px) 64px;
 }
@@ -133,6 +142,10 @@ h1 {
   box-shadow: inset 3px 0 0 var(--admin-green-500, #3d9460);
 }
 
+.admin-param.is-invalid {
+  box-shadow: inset 3px 0 0 var(--app-error, #d32f2f);
+}
+
 .admin-param-title {
   display: flex;
   flex-wrap: wrap;
@@ -221,6 +234,15 @@ h1 {
   box-shadow: 0 0 0 3px rgba(47, 122, 78, 0.16);
 }
 
+.admin-input[aria-invalid='true'] {
+  border-color: var(--app-error, #d32f2f);
+}
+
+.admin-input[aria-invalid='true']:focus {
+  border-color: var(--app-error, #d32f2f);
+  box-shadow: 0 0 0 3px rgba(211, 47, 47, 0.16);
+}
+
 .admin-input:disabled {
   background: #f4f6f4;
   color: #6d7a71;
@@ -251,6 +273,18 @@ h1 {
   color: #5d6f63;
   font-size: 12px;
   font-weight: 600;
+}
+
+.admin-param-error {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--app-error-border, #fecaca);
+  border-radius: 10px;
+  background: var(--app-error-soft, #fef2f2);
+  color: var(--app-error, #d32f2f);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
 }
 
 .admin-param-action {
@@ -371,6 +405,10 @@ h1 {
   opacity: 0.55;
 }
 
+.admin-switch input[aria-invalid='true'] + .admin-switch-track {
+  border-color: var(--app-error, #d32f2f);
+}
+
 .admin-switch-label {
   color: #14211a;
   font-size: 13px;
@@ -470,7 +508,12 @@ h1 {
   }
 }
 
-@media (max-width: 860px) {
+/*
+ * Stack the parameter row before its three columns stop fitting: 740px of page width minus the
+ * page padding leaves the row just enough for label, field and button. The viewport fallback
+ * mirrors the two shell states for browsers without container queries.
+ */
+@container admin-settings-page (max-width: 740px) {
   .admin-param {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
@@ -486,6 +529,27 @@ h1 {
 
   .admin-param-action .admin-primary {
     width: 100%;
+  }
+}
+
+@supports not (container-type: inline-size) {
+  @media (max-width: 740px), (min-width: 900px) and (max-width: 1020px) {
+    .admin-param {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .admin-param-action {
+      justify-items: stretch;
+    }
+
+    .admin-param-action small {
+      text-align: left;
+    }
+
+    .admin-param-action .admin-primary {
+      width: 100%;
+    }
   }
 }
 

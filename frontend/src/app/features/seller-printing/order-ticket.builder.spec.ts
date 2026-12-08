@@ -58,10 +58,21 @@ describe('order-ticket.builder', () => {
   });
 
   describe('header', () => {
+    it('separates the order code and preserves long codes without cutting them', () => {
+      const code = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ12345678901234';
+      const lines = buildOrderTicketLines({ ...order, code }, config, '');
+      expect(lines[0].text).toBe('PEDIDO');
+      const codeLines = lines.slice(1, lines.findIndex((line) => line.text.startsWith('Cliente:')));
+      expect(codeLines.map((line) => line.text).join('')).toBe(`# ${code}`);
+      expect(codeLines.every((line) => line.text.length <= 32 && line.bold)).toBe(true);
+      const divider = lines.findIndex((line) => line.text === '-'.repeat(32));
+      expect(lines[divider - 1].text).toBe('');
+    });
+
     it('prints the customer, phone, driver, payment, fulfillment, address and order note', () => {
       const lines = texts(buildOrderTicketLines(order, config, ''));
 
-      expect(lines).toContain('PEDIDO #URB-1');
+      expect(lines).toContain('# URB-1');
       expect(lines).toContain('Cliente: Joao');
       expect(lines).toContain('Telefone: 11999998888');
       expect(lines).toContain('Entregador: Ana Motoboy');
@@ -74,8 +85,9 @@ describe('order-ticket.builder', () => {
     it('keeps the same field order as the local agent', () => {
       const lines = texts(buildOrderTicketLines(order, config, ''));
 
-      expect(lines.slice(0, 9)).toEqual([
-        'PEDIDO #URB-1',
+      expect(lines.slice(0, 10)).toEqual([
+        'PEDIDO',
+        '# URB-1',
         'Cliente: Joao',
         'Telefone: 11999998888',
         'Entregador: Ana Motoboy',
@@ -100,15 +112,14 @@ describe('order-ticket.builder', () => {
     it('keeps the title text and only drops the emphasis when the order number is not highlighted', () => {
       const lines = buildOrderTicketLines(order, { ...config, highlightOrderNumber: false }, '');
 
-      // `OrderTicketFormatter` always prints "PEDIDO #...": the flag may not change the content.
-      expect(texts(lines)).toContain('PEDIDO #URB-1');
-      expect(lines.find((line) => line.text === 'PEDIDO #URB-1')?.bold).toBe(false);
+      expect(texts(lines)).toContain('# URB-1');
+      expect(lines.find((line) => line.text === '# URB-1')?.bold).toBe(false);
     });
 
     it('prints the role header above the order code', () => {
       const lines = texts(buildOrderTicketLines(order, config, '*** COZINHA ***'));
 
-      expect(lines.slice(0, 2)).toEqual(['*** COZINHA ***', 'PEDIDO #URB-1']);
+      expect(lines.slice(0, 3)).toEqual(['*** COZINHA ***', 'PEDIDO', '# URB-1']);
     });
 
     it('prints the store name and a divider when the logo header is enabled', () => {
@@ -148,7 +159,7 @@ describe('order-ticket.builder', () => {
         ...config, printLogo: false, storeName: 'Pizzaria do Ze',
       }, ''));
 
-      expect(lines[0]).toBe('PEDIDO #URB-1');
+      expect(lines[0]).toBe('PEDIDO');
       expect(lines).not.toContain('Pizzaria do Ze');
     });
 
@@ -173,17 +184,20 @@ describe('order-ticket.builder', () => {
       expect(lines).toContain('X-Burger');
     });
 
-    it('wraps the address over at most three lines and marks the cut', () => {
-      const lines = texts(buildOrderTicketLines({
-        ...order,
-        addressSummary: 'Rua Muito Comprida Das Flores Numero Cento e Vinte e Tres Apartamento Dois Bloco B Bairro Jardim Primavera Cidade Sao Paulo Estado SP',
-      }, config, ''));
-
+    it.each(['58mm', '80mm'] as const)('preserves a long address and its complement on %s paper', (paperWidth) => {
+      const address = `${'Rua Exemplo '.repeat(15)}123, Apartamento 42 Bloco B, Bairro Centro, Cidade Final`;
+      const lines = texts(buildOrderTicketLines({ ...order, addressSummary: address }, { ...config, paperWidth }, ''));
       const start = lines.findIndex((line) => line.startsWith('Endereco:'));
-      expect(start).toBeGreaterThanOrEqual(0);
-      // Three lines then the note: nothing else may be swallowed into the address block.
-      expect(lines[start + 2].endsWith('...')).toBe(true);
-      expect(lines[start + 3]).toBe('Obs: Tocar a campainha');
+      const end = lines.findIndex((line) => line.startsWith('Obs:'));
+      expect(lines.slice(start, end).join(' ').replace('Endereco: ', '')).toBe(address);
+    });
+
+    it('wraps a long address before the order note', () => {
+      const address = 'Rua Muito Comprida Das Flores Numero Cento e Vinte e Tres Apartamento Dois Bloco B Bairro Jardim Primavera Cidade Sao Paulo Estado SP';
+      const lines = texts(buildOrderTicketLines({ ...order, addressSummary: address }, config, ''));
+      const start = lines.findIndex((line) => line.startsWith('Endereco:'));
+      const end = lines.findIndex((line) => line.startsWith('Obs:'));
+      expect(lines.slice(start, end).join(' ').replace('Endereco: ', '')).toBe(address);
       expect(lines.every((line) => line.length <= 32)).toBe(true);
     });
 
@@ -196,8 +210,9 @@ describe('order-ticket.builder', () => {
       const start = lines.findIndex((line) => line.startsWith('Obs:'));
       expect(start).toBeGreaterThanOrEqual(0);
       expect(lines[start + 5].endsWith('...')).toBe(true);
-      // Seven lines would have leaked past the cap; line 6 is the divider.
-      expect(lines[start + 6]).toBe('-'.repeat(32));
+      // A blank line separates the customer block from the divider.
+      expect(lines[start + 6]).toBe('');
+      expect(lines[start + 7]).toBe('-'.repeat(32));
       expect(lines.every((line) => line.length <= 32)).toBe(true);
     });
 

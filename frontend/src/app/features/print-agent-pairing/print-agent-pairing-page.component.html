@@ -7,19 +7,49 @@
       <p class="page-subtitle">Conecte este Android a loja para imprimir os pedidos aceitos mesmo com o painel fechado.</p>
     </div>
     <div class="top-actions">
-      <a class="pairing-secondary-button" routerLink="/app/configuracoes/impressao">Configuracoes de impressao</a>
+      @if (hasSellerSession) {
+        <a class="pairing-secondary-button" routerLink="/app/configuracoes/impressao">Configuracoes de impressao</a>
+      } @else if (supported) {
+        <a class="pairing-secondary-button" routerLink="/login-vendedor">Entrar para configurar impressora</a>
+      }
     </div>
   </header>
 
-  @if (!supported) {
+  @if (supportState === 'android-browser') {
     <div class="pairing-notice">
       <ion-icon name="phone-portrait-outline"></ion-icon>
       <div>
-        <strong>Este aparelho nao e um celular Android</strong>
-        <p>O agente de impressao so roda dentro do app Android. Abra esta tela no celular que vai ficar ao lado da impressora.</p>
+        <strong>Abra esta tela dentro do app Android</strong>
+        <p>
+          Este celular e Android, mas esta tela esta aberta no navegador. O agente de impressao so
+          roda dentro do app Android do urbeat, instalado neste mesmo aparelho.
+        </p>
       </div>
     </div>
     <a class="pairing-secondary-button pairing-back-link" routerLink="/app/instalar">Ver como instalar o app</a>
+  } @else if (supportState === 'plugin-missing') {
+    <div class="pairing-notice">
+      <ion-icon name="phone-portrait-outline"></ion-icon>
+      <div>
+        <strong>Atualize o app do urbeat</strong>
+        <p>
+          Esta versao instalada ainda nao tem o agente de impressao. Instale a versao mais recente
+          no aparelho que vai ficar ao lado da impressora.
+        </p>
+      </div>
+    </div>
+    <a class="pairing-secondary-button pairing-back-link" routerLink="/app/instalar">Ver como instalar o app</a>
+  } @else if (supportState === 'other-platform') {
+    <div class="pairing-notice">
+      <ion-icon name="phone-portrait-outline"></ion-icon>
+      <div>
+        <strong>A impressao pelo celular so funciona no celular Android da loja</strong>
+        <p>
+          O agente de impressao e um app Android. Neste aparelho voce pode parear o celular e
+          acompanhar o que ele imprimiu pelo painel da loja.
+        </p>
+      </div>
+    </div>
   } @else {
     <div class="pairing-shell">
       <div class="pairing-card">
@@ -100,6 +130,64 @@
             </button>
           </div>
         }
+
+        <section class="history-block" aria-live="polite">
+          <div class="history-head">
+            <div>
+              <h3>Impressoes deste celular</h3>
+              <p>A lista fica gravada no aparelho e continua aqui mesmo com o app fechado.</p>
+            </div>
+            @if (history().length) {
+              <span class="history-count">{{ history().length }}</span>
+            }
+          </div>
+
+          @if (historyError(); as message) {
+            <div class="pairing-warning">
+              <ion-icon name="alert-circle-outline"></ion-icon>
+              <div>
+                <p>{{ message }}</p>
+                <button type="button" (click)="refreshHistory()" [disabled]="historyBusy()">
+                  Tentar de novo
+                </button>
+              </div>
+            </div>
+          }
+
+          @if (history().length) {
+            <ol class="history-list">
+              @for (entry of history(); track entry.cursor) {
+                <li>
+                  <div class="history-row">
+                    <strong>{{ entry.orderCode }}</strong>
+                    <span
+                      class="history-outcome"
+                      [class.is-failed]="entry.outcome === 'failed'"
+                      [class.is-ambiguous]="entry.outcome === 'ambiguous'"
+                    >{{ historyOutcome(entry.outcome) }}</span>
+                  </div>
+                  @if (entry.message) {
+                    <p>{{ entry.message }}</p>
+                  }
+                  <time>{{ historyTime(entry.timestampUtc) }}</time>
+                </li>
+              }
+            </ol>
+          } @else if (!historyError()) {
+            <p class="history-empty">{{ historyBusy() ? 'Lendo as impressoes deste celular...' : 'Nenhuma impressao registrada neste celular. Assim que um pedido sair da impressora, ele aparece aqui.' }}</p>
+          }
+
+          @if (historyHasMore()) {
+            <button
+              type="button"
+              class="pairing-secondary-button history-more"
+              (click)="loadOlderHistory()"
+              [disabled]="historyBusy()"
+            >
+              {{ historyBusy() ? 'Carregando...' : 'Carregar mais' }}
+            </button>
+          }
+        </section>
 
         @if (notificationsDenied()) {
           <p class="helper-copy">

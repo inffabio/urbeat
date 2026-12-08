@@ -1872,9 +1872,6 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
-                        .IsUnique();
-
                     b.HasIndex("CustomerUserId");
 
                     b.HasIndex("DeliveryLinkTokenHash")
@@ -1882,6 +1879,9 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .HasFilter("\"DeliveryLinkTokenHash\" IS NOT NULL");
 
                     b.HasIndex("StoreId");
+
+                    b.HasIndex("StoreId", "Code")
+                        .IsUnique();
 
                     b.HasIndex("StoreId", "Status", "CreatedAtUtc");
 
@@ -4439,6 +4439,24 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.ToTable("StoreDeliveryDrivers");
                 });
 
+            modelBuilder.Entity("Urbeat.Domain.Entities.StoreOrderCodeCounter", b =>
+                {
+                    b.Property<Guid>("StoreId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("LastSequence")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.HasKey("StoreId");
+
+                    b.ToTable("StoreOrderCodeCounters", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_StoreOrderCodeCounters_LastSequence", "\"LastSequence\" >= 0 AND \"LastSequence\" <= 25999974");
+                        });
+                });
+
             modelBuilder.Entity("Urbeat.Domain.Entities.StorePaymentGatewayConfig", b =>
                 {
                     b.Property<Guid>("Id")
@@ -5465,6 +5483,15 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("DeliveryDriver");
+                });
+
+            modelBuilder.Entity("Urbeat.Domain.Entities.StoreOrderCodeCounter", b =>
+                {
+                    b.HasOne("Urbeat.Domain.Entities.Store", null)
+                        .WithMany()
+                        .HasForeignKey("StoreId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Urbeat.Domain.Entities.StorePaymentGatewayConfig", b =>

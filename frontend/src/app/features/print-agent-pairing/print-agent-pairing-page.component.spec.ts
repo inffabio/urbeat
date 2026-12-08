@@ -1,6 +1,14 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { NativePrintAgentClient, NativePrintAgentStatus } from '../seller-printing/native/native-print-agent.client';
+import {
+  NativePrintAgentClient,
+  NativePrintAgentHistoryEntry,
+  NativePrintAgentHistoryPage,
+  NativePrintAgentHistoryQuery,
+  NativePrintAgentStatus,
+  NativePrintAgentSupportState,
+} from '../seller-printing/native/native-print-agent.client';
+import { AuthService } from '../../core/services/auth.service';
 import { PrintAgentPairingPageComponent } from './print-agent-pairing-page.component';
 
 type Listener = (payload: unknown) => void;
@@ -20,9 +28,19 @@ const status = (overrides: Partial<NativePrintAgentStatus> = {}): NativePrintAge
   ...overrides,
 });
 
+const historyEntry = (overrides: Partial<NativePrintAgentHistoryEntry> = {}): NativePrintAgentHistoryEntry => ({
+  cursor: 42,
+  orderCode: 'URB-1042',
+  outcome: 'completed',
+  message: 'Impresso em 192.168.0.50:9100.',
+  timestampUtc: '2026-12-04T17:30:00.000Z',
+  ...overrides,
+});
+
 describe('PrintAgentPairingPageComponent', () => {
   let client: {
     isSupported: jest.Mock<boolean, []>;
+    supportState: jest.Mock<NativePrintAgentSupportState, []>;
     pair: jest.Mock<Promise<NativePrintAgentStatus>, [string, string]>;
     unpair: jest.Mock;
     start: jest.Mock<Promise<NativePrintAgentStatus>, [string]>;
@@ -33,11 +51,15 @@ describe('PrintAgentPairingPageComponent', () => {
     needsBluetoothPermission: jest.Mock<boolean, [NativePrintAgentStatus]>;
     checkBatteryExemption: jest.Mock;
     requestBatteryExemption: jest.Mock;
+    getHistory: jest.Mock<Promise<NativePrintAgentHistoryPage>, [NativePrintAgentHistoryQuery?]>;
     onStatusChanged: jest.Mock;
     onPrinted: jest.Mock;
     onAgentError: jest.Mock;
+    onHistoryChanged: jest.Mock;
   };
   let listeners: Map<string, Listener>;
+  /** The pairing phone usually has no seller session; each test says which side it wants. */
+  let auth: { isLoggedIn: jest.Mock<boolean, []>; identity: jest.Mock<string | null, []> };
   /** Assigned by every `create()`; the `!` is what lets `settle()` render without a null check. */
   let fixture!: ComponentFixture<PrintAgentPairingPageComponent>;
 
@@ -54,7 +76,11 @@ describe('PrintAgentPairingPageComponent', () => {
   const create = async (): Promise<PrintAgentPairingPageComponent> => {
     await TestBed.configureTestingModule({
       imports: [PrintAgentPairingPageComponent],
-      providers: [provideRouter([]), { provide: NativePrintAgentClient, useValue: client }],
+      providers: [
+        provideRouter([]),
+        { provide: NativePrintAgentClient, useValue: client },
+        { provide: AuthService, useValue: auth },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(PrintAgentPairingPageComponent);
@@ -65,6 +91,7 @@ describe('PrintAgentPairingPageComponent', () => {
   };
 
   beforeEach(() => {
+    auth = { isLoggedIn: jest.fn().mockReturnValue(false), identity: jest.fn().mockReturnValue(null) };
     listeners = new Map<string, Listener>();
     // The mock stands in for the client, so the handler is the only argument it gets.
     const register = (name: string) =>
@@ -75,6 +102,7 @@ describe('PrintAgentPairingPageComponent', () => {
 
     client = {
       isSupported: jest.fn().mockReturnValue(true),
+      supportState: jest.fn().mockReturnValue('supported'),
       pair: jest.fn().mockResolvedValue(status({ paired: true, running: true })),
       unpair: jest.fn().mockResolvedValue(status({ paired: false, running: false })),
       start: jest.fn().mockResolvedValue(status({ running: true })),
@@ -87,21 +115,115 @@ describe('PrintAgentPairingPageComponent', () => {
       ),
       checkBatteryExemption: jest.fn().mockResolvedValue({ exempt: true, sdkInt: 34 }),
       requestBatteryExemption: jest.fn().mockResolvedValue({ exempt: false, sdkInt: 34 }),
+      getHistory: jest.fn().mockResolvedValue({ items: [], hasMore: false }),
       onStatusChanged: register('agentStatus'),
       onPrinted: register('printed'),
       onAgentError: register('agentError'),
+      onHistoryChanged: register('historyChanged'),
     };
   });
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('explains why a browser or an iPhone cannot host the agent', async () => {
-    client.isSupported.mockReturnValue(false);
+  it('offers seller login in the Android app when no seller session exists', async () => {
+    await create();
+    expect(fixture.nativeElement.querySelector('a[href="/login-vendedor"]')).not.toBeNull();
+  });
 
-    const page = await create();
+  describe('when this device cannot host the agent', () => {
+    const banner = (): string =>
+      (fixture.nativeElement.querySelector('.pairing-notice') as HTMLElement | null)?.textContent ?? '';
 
-    expect(page.supported).toBe(false);
-    expect(client.status).not.toHaveBeenCalled();
+    const refuse = (state: NativePrintAgentSupportState): void => {
+      client.isSupported.mockReturnValue(false);
+      client.supportState.mockReturnValue(state);
+    };
+
+    it('does not render the pairing card at all', async () => {
+      refuse('other-platform');
+
+      const page = await create();
+
+      expect(page.supported).toBe(false);
+      expect(fixture.nativeElement.querySelector('#pairing-code')).toBeNull();
+    });
+
+    it('sends the Chrome on the store phone to the app instead of denying it is an Android', async () => {
+      refuse('android-browser');
+
+      await create();
+
+      expect(banner()).toContain('app Android');
+      expect(banner()).not.toContain('nao e um celular Android');
+      expect(fixture.nativeElement.querySelector('a[href="/app/instalar"]')).not.toBeNull();
+    });
+
+    it('does not offer an Android download to a device that has no app to install', async () => {
+      refuse('other-platform');
+
+      await create();
+
+      expect(banner()).toContain('so funciona no celular Android da loja');
+      expect(fixture.nativeElement.querySelector('a[href="/app/instalar"]')).toBeNull();
+    });
+
+    it('asks for an app update when the installed build has no agent', async () => {
+      refuse('plugin-missing');
+
+      await create();
+
+      expect(banner()).toContain('Atualize o app do urbeat');
+    });
+
+    it('never calls the native side from a device that cannot host it', async () => {
+      refuse('android-browser');
+
+      await create();
+
+      expect(client.status).not.toHaveBeenCalled();
+      expect(client.onStatusChanged).not.toHaveBeenCalled();
+      expect(client.onPrinted).not.toHaveBeenCalled();
+      expect(client.checkBatteryExemption).not.toHaveBeenCalled();
+      expect(client.getHistory).not.toHaveBeenCalled();
+      expect(client.onHistoryChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the dashboard link', () => {
+    const dashboardLink = (): HTMLAnchorElement | null =>
+      fixture.nativeElement.querySelector('a[href="/app/configuracoes/impressao"]');
+
+    it('stays hidden on the phone that prints, which has no seller session', async () => {
+      await create();
+
+      // Tapping it would only reach the seller login, and the phone that prints never logs in.
+      expect(auth.isLoggedIn).toHaveBeenCalled();
+      expect(dashboardLink()).toBeNull();
+    });
+
+    it('offers seller login instead of the dashboard for a customer session', async () => {
+      auth.isLoggedIn.mockReturnValue(true);
+      auth.identity.mockReturnValue('Customer');
+      await create();
+      expect(dashboardLink()).toBeNull();
+      expect(fixture.nativeElement.querySelector('a[href="/login-vendedor"]')).not.toBeNull();
+    });
+
+    it('offers the dashboard to an administrator, whose store context is checked by the guard', async () => {
+      auth.isLoggedIn.mockReturnValue(true);
+      auth.identity.mockReturnValue('Admin');
+      await create();
+      expect(dashboardLink()).not.toBeNull();
+    });
+
+    it('appears for the seller who opened this screen from the dashboard', async () => {
+      auth.isLoggedIn.mockReturnValue(true);
+      auth.identity.mockReturnValue('Seller');
+
+      await create();
+
+      expect(dashboardLink()).not.toBeNull();
+    });
   });
 
   it('keeps only the six-letter alphabet the server issues', async () => {
@@ -331,11 +453,12 @@ describe('PrintAgentPairingPageComponent', () => {
     client.onStatusChanged = unsubscribable('agentStatus');
     client.onPrinted = unsubscribable('printed');
     client.onAgentError = unsubscribable('agentError');
+    client.onHistoryChanged = unsubscribable('historyChanged');
 
     const page = await create();
     page.ngOnDestroy();
 
-    expect(removed.sort()).toEqual(['agentError', 'agentStatus', 'printed']);
+    expect(removed.sort()).toEqual(['agentError', 'agentStatus', 'historyChanged', 'printed']);
   });
 
   it('formats the last contact with the business time zone', async () => {
@@ -361,5 +484,95 @@ describe('PrintAgentPairingPageComponent', () => {
     expect(reboot).toContain('sem precisar abrir o app');
     expect(reboot).toContain('Voltar a imprimir');
     expect(icon).toContain('permissao de notificacoes');
+  });
+
+  describe('the list of tickets this phone printed', () => {
+    it('opens on what came out of the printer, newest first, with its outcome', async () => {
+      client.getHistory.mockResolvedValue({
+        items: [
+          historyEntry(),
+          historyEntry({ cursor: 41, orderCode: 'URB-1041', outcome: 'failed', message: 'Papel acabou.' }),
+        ],
+        hasMore: false,
+      });
+
+      const page = await create();
+
+      expect(page.history().map((entry) => entry.orderCode)).toEqual(['URB-1042', 'URB-1041']);
+      const rows = Array.from(
+        fixture.nativeElement.querySelectorAll('.history-list li') as NodeListOf<HTMLElement>,
+      );
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain('URB-1042');
+      expect(rows[0].textContent).toContain('Impresso');
+      expect(rows[1].textContent).toContain('Falhou');
+      expect(rows[1].textContent).toContain('Papel acabou.');
+    });
+
+    it('explains the empty list instead of leaving a blank screen', async () => {
+      client.getHistory.mockResolvedValue({ items: [], hasMore: false });
+
+      await create();
+
+      expect(fixture.nativeElement.textContent).toContain('Nenhuma impressao registrada neste celular');
+    });
+
+    it('re-reads the list when the agent records a ticket, keeping each cursor once', async () => {
+      client.getHistory.mockResolvedValueOnce({ items: [historyEntry()], hasMore: false });
+      const page = await create();
+
+      client.getHistory.mockResolvedValue({
+        items: [historyEntry({ cursor: 43, orderCode: 'URB-1043' }), historyEntry()],
+        hasMore: false,
+      });
+      listeners.get('historyChanged')?.({});
+      await settle();
+
+      expect(page.history().map((entry) => entry.cursor)).toEqual([43, 42]);
+    });
+
+    it('loads older tickets from the oldest cursor it already holds', async () => {
+      client.getHistory.mockResolvedValueOnce({
+        items: [historyEntry(), historyEntry({ cursor: 41 })],
+        hasMore: true,
+      });
+      const page = await create();
+
+      client.getHistory.mockResolvedValueOnce({
+        items: [historyEntry({ cursor: 40, orderCode: 'URB-1040' })],
+        hasMore: false,
+      });
+      const button = fixture.nativeElement.querySelector('.history-more') as HTMLButtonElement;
+      button.click();
+      await settle();
+
+      expect(client.getHistory).toHaveBeenLastCalledWith({ beforeCursor: 41 });
+      expect(page.history().map((entry) => entry.cursor)).toEqual([42, 41, 40]);
+      expect(page.historyHasMore()).toBe(false);
+    });
+
+    it('hides the older-tickets button when the phone has nothing else', async () => {
+      client.getHistory.mockResolvedValue({ items: [historyEntry()], hasMore: false });
+
+      await create();
+
+      expect(fixture.nativeElement.querySelector('.history-more')).toBeNull();
+    });
+
+    it('offers a retry when the phone cannot read its own list', async () => {
+      client.getHistory.mockRejectedValueOnce(new Error('Nao foi possivel ler o historico deste celular.'));
+
+      const page = await create();
+      expect(page.historyError()).toMatch(/historico/);
+
+      client.getHistory.mockResolvedValueOnce({ items: [historyEntry()], hasMore: false });
+      const retry = fixture.nativeElement.querySelector('.pairing-warning button') as HTMLButtonElement;
+      expect(retry.textContent).toContain('Tentar de novo');
+      retry.click();
+      await settle();
+
+      expect(page.history()).toHaveLength(1);
+      expect(page.historyError()).toBeNull();
+    });
   });
 });

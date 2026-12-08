@@ -65,7 +65,11 @@
         </header>
 
         @for (parameter of group.parameters; track parameter.key) {
-          <article class="admin-param" [class.is-dirty]="isDirty(parameter)">
+          <article
+            class="admin-param"
+            [class.is-dirty]="isDirty(parameter)"
+            [class.is-invalid]="!!errorFor(parameter)"
+          >
             <div class="admin-param-info">
               <div class="admin-param-title">
                 <label class="admin-param-key" [for]="controlId(parameter.key)">
@@ -101,6 +105,8 @@
                       type="checkbox"
                       role="switch"
                       [checked]="draftValue(parameter) === 'true'"
+                      [attr.aria-invalid]="errorFor(parameter) ? 'true' : null"
+                      [attr.aria-describedby]="describedBy(parameter)"
                       [disabled]="parameter.isReadOnly || savingKey() !== null"
                       (change)="onBooleanInput(parameter, $event)"
                     />
@@ -119,7 +125,8 @@
                     rows="4"
                     [value]="draftValue(parameter)"
                     [attr.maxlength]="textMaxLength(parameter)"
-                    [attr.aria-describedby]="hintId(parameter)"
+                    [attr.aria-invalid]="errorFor(parameter) ? 'true' : null"
+                    [attr.aria-describedby]="describedBy(parameter)"
                     [disabled]="parameter.isReadOnly || savingKey() !== null"
                     (input)="onTextInput(parameter, $event)"
                   ></textarea>
@@ -139,7 +146,8 @@
                     [attr.max]="parameter.maxValue"
                     [attr.maxlength]="textMaxLength(parameter)"
                     [attr.inputmode]="control(parameter) === 'decimal' ? 'decimal' : null"
-                    [attr.aria-describedby]="hintId(parameter)"
+                    [attr.aria-invalid]="errorFor(parameter) ? 'true' : null"
+                    [attr.aria-describedby]="describedBy(parameter)"
                     [value]="draftValue(parameter)"
                     [disabled]="parameter.isReadOnly || savingKey() !== null"
                     autocomplete="off"
@@ -153,6 +161,12 @@
                 <small class="admin-hint" [attr.id]="'hint-' + controlId(parameter.key)">
                   {{ hintText }}
                 </small>
+              }
+
+              @if (errorFor(parameter); as errorText) {
+                <p class="admin-param-error" role="alert" [id]="errorId(parameter)">
+                  {{ errorText }}
+                </p>
               }
             </div>
 

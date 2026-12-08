@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using FluentAssertions;
 using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
@@ -56,9 +55,7 @@ public sealed class CheckoutServiceTests : IDisposable
 
         result.Confirmation.Should().NotBeNull();
         var code = result.Confirmation!.Code;
-        code.Should().MatchRegex("^[A-Z0-9]{8}$");
-        code.Should().NotStartWith("URB-");
-        code.Should().HaveLength(8);
+        code.Should().Be("000001A");
 
         var persisted = await _db.Orders.SingleAsync(order => order.Id == result.Confirmation.OrderId);
         persisted.Code.Should().Be(code);
@@ -170,10 +167,31 @@ public sealed class CheckoutServiceTests : IDisposable
         }
 
         codes.Should().OnlyHaveUniqueItems();
-        codes.Should().OnlyContain(code => Regex.IsMatch(code, "^[A-Z0-9]{8}$"));
+        codes.Should().Equal(Enumerable.Range(1, 25).Select(number => $"{number:000000}A"));
 
         var persistedCodes = await _db.Orders.Select(order => order.Code).ToListAsync();
         persistedCodes.Should().BeEquivalentTo(codes);
+    }
+
+    [Fact]
+    public async Task ConfirmAsync_ShouldAdvanceSuffixAndKeepCountersPerStore()
+    {
+        var (store, product) = await SeedPickupStoreAsync();
+        _db.StoreOrderCodeCounters.Add(new StoreOrderCodeCounter
+        {
+            StoreId = store.Id,
+            LastSequence = 999_998
+        });
+        await _db.SaveChangesAsync();
+
+        var lastA = await _sut.ConfirmAsync(Guid.NewGuid(), BuildPickupRequest(store, product), "127.0.0.1");
+        var firstB = await _sut.ConfirmAsync(Guid.NewGuid(), BuildPickupRequest(store, product), "127.0.0.1");
+        var (otherStore, otherProduct) = await SeedPickupStoreAsync();
+        var firstOtherStore = await _sut.ConfirmAsync(Guid.NewGuid(), BuildPickupRequest(otherStore, otherProduct), "127.0.0.1");
+
+        lastA.Confirmation!.Code.Should().Be("999999A");
+        firstB.Confirmation!.Code.Should().Be("000001B");
+        firstOtherStore.Confirmation!.Code.Should().Be("000001A");
     }
 
     [Fact]

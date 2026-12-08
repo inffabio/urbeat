@@ -7,6 +7,15 @@
       <p class="page-subtitle">Gerencie horários, informações da loja, impressão, bio e bairros atendidos.</p>
     </div>
     <div class="top-actions">
+      <div
+        class="autosave-pill"
+        [attr.data-tone]="autosaveStatus().tone"
+        role="status"
+        aria-live="polite"
+      >
+        <ion-icon aria-hidden="true" [name]="autosaveStatus().tone === 'saving' ? 'sync-outline' : 'cloud-done-outline'"></ion-icon>
+        <span>{{ autosaveStatus().label }}</span>
+      </div>
       <div class="date-pill">{{ headerStatus() }}</div>
       <button type="button" class="seller-secondary-button" (click)="testPrint()" [disabled]="testing()">
         {{ testing() ? 'Testando...' : 'Imprimir teste' }}
@@ -226,15 +235,27 @@
 
           @if (btDevices.length > 0) {
             @for (device of btDevices; track device.address) {
-              <div class="device-card"                 [class.connected]="printing.bluetoothState().connectedDevice?.address === device.address">
+              <div class="device-card" [class.connected]="printing.bluetoothState().connectedDevice?.address === device.address" [class.selected]="form().savedMacAddress === device.address">
                 <ion-icon name="bluetooth-outline" />
-                <div>
-                  <strong>{{ device.name || 'Sem nome' }}</strong>
+                <div class="device-details">
+                  @if (printing.bluetoothState().connectedDevice?.address !== device.address) {
+                    <button type="button" class="device-name" (click)="connectDevice(device.address)" [disabled]="!!connectingAddress()">{{ device.name || 'Sem nome' }}</button>
+                  } @else {
+                    <strong>{{ device.name || 'Sem nome' }}</strong>
+                  }
                   <small>{{ device.address }} · {{ device.paired ? 'Pareado' : 'Encontrado' }}</small>
+                  @if (form().savedMacAddress === device.address) {
+                    <small class="device-selection" role="status">
+                      @if (saving()) { Selecionada · salvando... }
+                      @else if (printing.saveError()) { Selecionada neste dispositivo · falha ao salvar na loja }
+                      @else if (saveFailed()) { Selecionada · falha ao salvar }
+                      @else { Selecionada }
+                    </small>
+                  }
                 </div>
                 @if (printing.bluetoothState().connectedDevice?.address !== device.address) {
-                  <button type="button" class="secondary small" (click)="connectDevice(device.address)" [disabled]="btState === 'connecting'">
-                    {{ btState === 'connecting' ? '...' : 'Conectar' }}
+                  <button type="button" class="secondary small" (click)="connectDevice(device.address)" [disabled]="!!connectingAddress()">
+                    {{ connectingAddress() === device.address ? 'Conectando...' : 'Conectar' }}
                   </button>
                 }
               </div>
@@ -243,8 +264,10 @@
             <p class="muted">Nenhum dispositivo encontrado. Verifique se a impressora esta ligada e pareada.</p>
           }
 
-          @if (btState === 'error') {
-            <p class="error-msg">{{ printing.bluetoothState().lastError }}</p>
+          @if (connectionError()) {
+            <p class="error-msg" role="alert">{{ connectionError() }}</p>
+          } @else if (btState === 'error') {
+            <p class="error-msg" role="alert">{{ printing.bluetoothState().lastError }}</p>
           }
         </div>
       }

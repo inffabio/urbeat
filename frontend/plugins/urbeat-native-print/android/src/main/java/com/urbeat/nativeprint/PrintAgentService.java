@@ -56,6 +56,7 @@ public class PrintAgentService extends Service {
     private static final String INFLIGHT_CURSOR = "cursor";
     private static final String INFLIGHT_CLAIM = "claim_token";
     private static final String INFLIGHT_UNTIL = "claimed_until";
+    private static final String INFLIGHT_ORDER = "order_code";
 
     private volatile boolean keepRunning;
     private Thread worker;
@@ -150,6 +151,7 @@ public class PrintAgentService extends Service {
     private void loop() {
         PrintAgentTokenStore store = new PrintAgentTokenStore(this);
         PrintAgentLedger ledger = new PrintAgentLedger(this);
+        PrintAgentHistoryStore history = new PrintAgentHistoryStore(this);
         PrintAgentApi api = new PrintAgentApi();
 
         int failures = 0;
@@ -175,7 +177,7 @@ public class PrintAgentService extends Service {
 
             if (!recovered) {
                 recovered = true;
-                recoverInterruptedPrint(base, session.token, api, ledger);
+                recoverInterruptedPrint(base, session.token, api, ledger, history);
             }
 
             long delay;
@@ -222,7 +224,7 @@ public class PrintAgentService extends Service {
 
                         PrintAgentJob job = PrintAgentJob.fromJson(response.json());
                         if (job != null) {
-                            processJob(base, session.token, job, api, ledger);
+                            processJob(base, session.token, job, api, ledger, history);
                             // Drain: the next job is asked for immediately, while there may be more.
                             delay = 0;
                         } else {
@@ -266,7 +268,12 @@ public class PrintAgentService extends Service {
      * the lease, and reprinting would put a second copy of the same ticket on the counter.
      */
     private void processJob(
-        String base, String token, PrintAgentJob job, PrintAgentApi api, PrintAgentLedger ledger) {
+        String base,
+        String token,
+        PrintAgentJob job,
+        PrintAgentApi api,
+        PrintAgentLedger ledger,
+        PrintAgentHistoryStore history) {
 
         String knownOutcome = ledger.outcomeFor(job.cursor);
         String outcome;
@@ -275,6 +282,12 @@ public class PrintAgentService extends Service {
         if (knownOutcome != null) {
             outcome = knownOutcome;
             message = "Cupom ja processado por este celular.";
+            // Installs that predate the history have ledger entries with nothing to show; the ticket
+            // still belongs on the screen. An entry that is already there keeps its own detail.
+            if (!history.contains(job.cursor)) {
+                history.record(job.cursor, job.orderCode, outcome, message, System.currentTimeMillis());
+                PrintAgentState.historyChanged();
+            }
         } else if (job.leaseExpired()) {
             // The claim is already void, so nothing would be accepted; let the server hand it out
             // again rather than printing a ticket whose ack can never land.
@@ -286,6 +299,10 @@ public class PrintAgentService extends Service {
             message = result.message;
             ledger.record(job.cursor, outcome);
             endInFlight();
+            // Before the ack, and never undone by it: the ticket is on paper even when the network
+            // never lets the server hear about it, and the phone's own list has to say so.
+            history.record(job.cursor, job.orderCode, outcome, message, System.currentTimeMillis());
+            PrintAgentState.historyChanged();
         }
 
         if (acknowledge(base, token, job, outcome, message, api, ledger)) {
@@ -369,7 +386,11 @@ public class PrintAgentService extends Service {
      * is never retried, and a duplicate is worse than a seller printing a receipt by hand.
      */
     private void recoverInterruptedPrint(
-        String base, String token, PrintAgentApi api, PrintAgentLedger ledger) {
+        String base,
+        String token,
+        PrintAgentApi api,
+        PrintAgentLedger ledger,
+        PrintAgentHistoryStore history) {
 
         SharedPreferences prefs = getSharedPreferences(INFLIGHT_PREFERENCES, Context.MODE_PRIVATE);
         long cursor = prefs.getLong(INFLIGHT_CURSOR, 0);
@@ -377,11 +398,17 @@ public class PrintAgentService extends Service {
 
         String claimToken = prefs.getString(INFLIGHT_CLAIM, "");
         long claimedUntil = prefs.getLong(INFLIGHT_UNTIL, 0);
+        // Stored with the claim: after a kill the job is gone, and the screen would otherwise show
+        // a line it cannot name.
+        String orderCode = prefs.getString(INFLIGHT_ORDER, "");
         prefs.edit().clear().apply();
 
         if (ledger.outcomeFor(cursor) != null) return;
 
         ledger.record(cursor, PrintAgentExecutor.OUTCOME_AMBIGUOUS);
+        history.record(cursor, orderCode, PrintAgentExecutor.OUTCOME_AMBIGUOUS,
+            "A impressao foi interrompida e pode ter saido parcialmente.", System.currentTimeMillis());
+        PrintAgentState.historyChanged();
         PrintAgentState.setError(
             PrintAgentState.ERROR_PRINT_INTERRUPTED,
             "A impressao de um cupom foi interrompida e pode ter saido parcialmente. Confira a impressora.");
@@ -400,6 +427,7 @@ public class PrintAgentService extends Service {
             .putLong(INFLIGHT_CURSOR, job.cursor)
             .putString(INFLIGHT_CLAIM, job.claimToken)
             .putLong(INFLIGHT_UNTIL, job.claimedUntilMillis)
+            .putString(INFLIGHT_ORDER, job.orderCode == null ? "" : job.orderCode)
             .apply();
     }
 

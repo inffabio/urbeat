@@ -134,10 +134,10 @@ public static class PrintOrderMapper
         string.Join(", ", items.Select(item =>
             $"{item.Quantity.ToString(CultureInfo.InvariantCulture)}x {item.ProductName}"));
 
-    /// <summary>Street, number, neighbourhood and city — the same four parts the dashboard joins.</summary>
+    /// <summary>Address fields in the same order as the dashboard.</summary>
     private static string? BuildAddressSummary(Order order)
     {
-        var parts = new[] { order.AddressStreet, order.AddressNumber, order.AddressNeighborhood, order.AddressCity }
+        var parts = new[] { order.AddressStreet, order.AddressNumber, order.AddressComplement, order.AddressNeighborhood, order.AddressCity }
             .Where(part => !string.IsNullOrEmpty(part));
 
         var summary = string.Join(", ", parts);

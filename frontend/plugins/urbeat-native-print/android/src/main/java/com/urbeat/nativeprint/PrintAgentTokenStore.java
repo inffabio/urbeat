@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -145,11 +144,11 @@ public final class PrintAgentTokenStore {
 
     private String encrypt(String plaintext) {
         try {
-            byte[] iv = new byte[IV_BYTES];
-            new SecureRandom().nextBytes(iv);
-
             Cipher cipher = Cipher.getInstance(CIPHER);
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey(), new GCMParameterSpec(GCM_TAG_BITS, iv));
+            // AndroidKeyStore requires the provider to generate the random IV for encryption.
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey());
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length != IV_BYTES) return null;
             byte[] body = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
 
             byte[] packed = new byte[iv.length + body.length];

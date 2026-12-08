@@ -23,6 +23,7 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.List;
 
 import static java.util.Collections.singletonList;
 
@@ -170,6 +171,10 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
         // A different store may be paired next; cursors remembered for this one would only make the
         // agent skip jobs that were never printed.
         new PrintAgentLedger(getContext()).clear();
+        // Same reason: the list describes this store's orders, and lines from a previous pairing
+        // would be read as if they belonged to the new one.
+        new PrintAgentHistoryStore(getContext()).clear();
+        PrintAgentState.historyChanged();
         PrintAgentState.clearError();
         call.resolve(describeStatus());
     }
@@ -226,6 +231,38 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
     @PluginMethod
     public void getStatus(PluginCall call) {
         call.resolve(describeStatus());
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // History
+
+    /**
+     * The tickets this phone printed, newest first — the list the standalone app opens on.
+     *
+     * <p>Read straight from the preference store instead of the service, so the screen works with
+     * the agent stopped, and shows what came out before the last restart.
+     */
+    @PluginMethod
+    public void getHistory(PluginCall call) {
+        Integer limit = call.getInt("limit", PrintAgentHistoryStore.DEFAULT_LIMIT);
+        Long beforeCursor = call.getLong("beforeCursor", 0L);
+
+        List<JSObject> items = new ArrayList<>();
+        for (PrintAgentHistoryStore.Entry entry : new PrintAgentHistoryStore(getContext())
+            .page(limit == null ? 0 : limit, beforeCursor == null ? 0L : beforeCursor)) {
+            JSObject item = new JSObject();
+            // Cursors of the same job never repeat; the screen pages with the oldest it holds.
+            item.put("cursor", entry.cursor);
+            item.put("orderCode", entry.orderCode);
+            item.put("outcome", entry.outcome);
+            item.put("message", entry.message);
+            item.put("timestampUtc", PrintAgentTimestamps.toIsoUtc(entry.timestampMillis));
+            items.add(item);
+        }
+
+        JSObject result = new JSObject();
+        result.put("items", new JSArray(items));
+        call.resolve(result);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -355,6 +392,13 @@ public class PrintAgentPlugin extends Plugin implements PrintAgentState.Listener
     @Override
     public void onStatusChanged() {
         notifyListeners("agentStatus", statusSnapshot());
+    }
+
+    @Override
+    public void onHistoryChanged() {
+        // Empty payload on purpose: the screen asks for the list itself, so the page it already
+        // shows decides whether the new line belongs on top.
+        notifyListeners("historyChanged", new JSObject());
     }
 
     @Override

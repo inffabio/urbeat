@@ -190,8 +190,9 @@ describe('EscPosBluetoothAdapter', () => {
     }, config);
 
     // The header order is the contract with `OrderTicketFormatter.AppendTicket`.
-    expect(printedLines().slice(0, 8)).toEqual([
-      'PEDIDO #URB-9',
+    expect(printedLines().slice(0, 9)).toEqual([
+      'PEDIDO',
+      '# URB-9',
       'Cliente: Joao',
       'Telefone: 11999998888',
       'Entregador: Ana Motoboy',

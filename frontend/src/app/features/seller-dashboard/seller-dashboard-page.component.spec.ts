@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { Capacitor } from '@capacitor/core';
 import { signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
@@ -124,6 +125,7 @@ describe('SellerDashboardPageComponent', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
   });
 
@@ -147,6 +149,26 @@ describe('SellerDashboardPageComponent', () => {
     fixture.detectChanges();
     return fixture;
   }
+
+  it('offers the Android app installation instructions in an Android browser', () => {
+    jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Linux; Android 14)');
+    jest.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(false);
+    const fixture = arrangeHappyPath();
+    const link = fixture.nativeElement.querySelector('.android-install-offer a');
+    expect(link?.getAttribute('href')).toBe('/app/instalar');
+    jest.restoreAllMocks();
+  });
+
+  it.each([
+    ['desktop', 'Mozilla/5.0 (Windows NT 10.0)', false],
+    ['native Android app', 'Mozilla/5.0 (Linux; Android 14)', true],
+  ])('does not offer Android installation on %s', (_name, userAgent, native) => {
+    jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    jest.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(native);
+    const fixture = arrangeHappyPath();
+    expect(fixture.nativeElement.querySelector('.android-install-offer')).toBeNull();
+    jest.restoreAllMocks();
+  });
 
   it('loads analytics, sales and in-progress orders for the current local day', () => {
     arrangeHappyPath();

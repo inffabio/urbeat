@@ -190,8 +190,9 @@ describe('WifiEscPosAdapter', () => {
     }, config);
 
     // The header order is the contract with `OrderTicketFormatter.AppendTicket`.
-    expect(printedLines().slice(0, 8)).toEqual([
-      'PEDIDO #URB-9',
+    expect(printedLines().slice(0, 9)).toEqual([
+      'PEDIDO',
+      '# URB-9',
       'Cliente: Joao',
       'Telefone: 11999998888',
       'Entregador: Ana Motoboy',
@@ -330,7 +331,8 @@ describe('WifiEscPosAdapter', () => {
       expect(apiMock.post).not.toHaveBeenCalled();
       expect(socketMock.send).toHaveBeenCalledTimes(1);
       expect(socketMock.send.mock.calls[0][0]).toEqual({ host: '10.0.0.7', port: 9101 });
-      expect(nativeText()).toContain('PEDIDO #URB-16');
+      expect(nativeText()).toContain('PEDIDO');
+      expect(nativeText()).toContain('# URB-16');
     });
 
     it('shows the native failure instead of a generic print error', async () => {

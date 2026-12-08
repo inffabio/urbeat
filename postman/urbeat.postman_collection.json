@@ -1650,6 +1650,65 @@
               ]
             },
             {
+              "id": "4e421908-ffcd-41f0-9c0b-cc9b75c9e763",
+              "name": "GET /api/public/stores/by-path/{storePath}/manifest.webmanifest",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/public/stores/by-path/{{storePath}}/manifest.webmanifest",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "public",
+                    "stores",
+                    "by-path",
+                    "{{storePath}}",
+                    "manifest.webmanifest"
+                  ]
+                },
+                "auth": {
+                  "type": "noauth"
+                },
+                "description": "Feature: 03 · Descoberta e vitrine / Lojas
+Controller: PublicStores.GetStoreManifest
+Auth: No Auth
+Classificação: read
+Pré-requisitos: variável {{storePath}} preenchida com slug de loja pública.
+Efeitos: nenhum; obtém manifesto PWA (display=standalone, start_url/scope por slug) e revalida cache por ETag quando If-None-Match é enviado. Derivados Cloudinary mantêm o logo inteiro dentro da safe circle de ícones maskable.
+Captura: nenhuma"
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "const value = String(pm.environment.get('storePath') || '');",
+                      "if (value) {",
+                      "  pm.test('status esperado do contrato', function () {",
+                      "    pm.expect([200,404]).to.include(pm.response.code);",
+                      "  });",
+                      "}",
+                      "pm.test('manifesto público: sem autenticação e sem 5xx', function () {",
+                      "  pm.expect(pm.response.code).to.not.be.oneOf([401, 403]);",
+                      "  pm.expect(pm.response.code).to.be.below(500);",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
               "id": "79664365-592a-5d72-8cc4-7a285e69761c",
               "name": "GET /api/public/stores/by-slug/{slug}",
               "request": {
@@ -5802,7 +5861,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Checkout.Confirm\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido e recalcula preços, taxas e totais no servidor.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
+                "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Checkout.Confirm\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido e recalcula preços, taxas e totais no servidor.\nCódigo: novos pedidos usam sequência por loja (000001A–999999A, depois 000001B–999999Z); códigos históricos permanecem inalterados.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"neighborhoodId\": null,\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",
@@ -5858,7 +5917,7 @@
                     }
                   ]
                 },
-                "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Orders.Create\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido com o mesmo contrato de confirmação do checkout.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
+                "description": "Feature: 08 · Checkout e pedidos / Checkout\nController: Orders.Create\nAuth: customerToken\nClassificação: destructive\nPré-requisitos: token válido em customerToken; variáveis {{storeId}}, {{addressId}}, {{productId}} preenchidas; cliente autenticado; loja aberta e não bloqueada; storeId, productId e addressId válidos.\nEfeitos: cria o pedido com o mesmo contrato de confirmação do checkout.\nCódigo: novos pedidos usam sequência por loja (000001A–999999A, depois 000001B–999999Z); códigos históricos permanecem inalterados.\nCaptura: orderId ← orderId; orderCode ← code\nManual: sim",
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"storeId\": \"{{storeId}}\",\n  \"fulfillmentType\": 1,\n  \"customerAddressId\": \"{{addressId}}\",\n  \"neighborhoodId\": null,\n  \"paymentMethod\": 1,\n  \"notes\": \"Pedido de teste\",\n  \"items\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"quantity\": 1,\n      \"notes\": \"Sem cebola\",\n      \"variationId\": null,\n      \"choiceOptionId\": null,\n      \"weightGrams\": null,\n      \"additionalIds\": [],\n      \"optionGroups\": []\n    }\n  ],\n  \"expectedTotal\": null,\n  \"cashWithoutChange\": null,\n  \"cashChangeForAmount\": null\n}",

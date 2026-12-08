@@ -10,10 +10,12 @@ import {
   printOutline,
 } from 'ionicons/icons';
 import { resolveApiBaseUrl } from '../../core/utils/api-base-url';
+import { AuthService } from '../../core/services/auth.service';
 import { formatSaoPauloDateTime, formatSaoPauloTime } from '../../core/utils/sao-paulo-date.helper';
 import {
   describeAgentError,
   NativePrintAgentClient,
+  NativePrintAgentHistoryEntry,
   NativePrintAgentJobResult,
   NativePrintAgentOutcome,
   NativePrintAgentStatus,
@@ -25,6 +27,18 @@ interface PrintedTicket {
   outcome: NativePrintAgentOutcome;
   message: string;
   at: Date;
+}
+
+/** What the list calls each outcome, in the same words the agent uses elsewhere. */
+function historyOutcomeLabel(outcome: string): string {
+  switch (outcome) {
+    case 'completed':
+      return 'Impresso';
+    case 'failed':
+      return 'Falhou';
+    default:
+      return 'Incerto';
+  }
 }
 
 addIcons({
@@ -51,9 +65,18 @@ addIcons({
 })
 export class PrintAgentPairingPageComponent implements OnInit, OnDestroy {
   private readonly agent = inject(NativePrintAgentClient);
+  private readonly auth = inject(AuthService);
 
-  /** Whether this build can host the agent at all; fixed for the lifetime of the page. */
-  readonly supported = this.agent.isSupported();
+  /** The guard validates an administrator's store context before allowing dashboard access. */
+  readonly hasSellerSession = this.auth.isLoggedIn()
+    && (this.auth.identity() === 'Seller' || this.auth.identity() === 'Admin');
+
+  /**
+   * Why this device can or cannot host the agent; fixed for the lifetime of the page. A store phone
+   * opening the dashboard in Chrome lands on `android-browser`, not on "this isn't an Android".
+   */
+  readonly supportState = this.agent.supportState();
+  readonly supported = this.supportState === 'supported';
   readonly code = signal('');
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
@@ -66,6 +89,19 @@ export class PrintAgentPairingPageComponent implements OnInit, OnDestroy {
    */
   readonly batteryOptimized = signal(false);
   readonly lastTicket = signal<PrintedTicket | null>(null);
+  /**
+   * The tickets this phone printed, from its own store: the standalone app opens on this list
+   * instead of an empty pairing screen. Newest first; the phone already pages them by cursor.
+   */
+  readonly history = signal<NativePrintAgentHistoryEntry[]>([]);
+  readonly historyBusy = signal(false);
+  readonly historyError = signal<string | null>(null);
+  readonly historyHasMore = signal(false);
+
+  /** Whether an older page was already pulled in — after that, a refresh no longer resets `hasMore`. */
+  private historyOlderPagesLoaded = false;
+  /** One native round trip at a time, so a burst of `historyChanged` cannot interleave pages. */
+  private historyReading = false;
 
   readonly lastSeenLabel = computed(() => {
     const lastSeen = this.status()?.lastSeenAtUtc;
@@ -117,6 +153,7 @@ export class PrintAgentPairingPageComponent implements OnInit, OnDestroy {
 
     await this.refresh();
     await this.refreshBatteryOptimization();
+    await this.refreshHistory();
     await this.subscribe();
     document.addEventListener('visibilitychange', this.onPageVisible);
     window.addEventListener('focus', this.onPageVisible);
@@ -221,6 +258,10 @@ export class PrintAgentPairingPageComponent implements OnInit, OnDestroy {
     try {
       this.status.set(await this.agent.unpair());
       this.lastTicket.set(null);
+      // The phone clears its own store on unpair; the list on screen must not survive that.
+      this.history.set([]);
+      this.historyHasMore.set(false);
+      this.historyOlderPagesLoaded = false;
       this.bluetoothDenied.set(false);
     } catch (failure) {
       this.error.set(this.messageOf(failure));
@@ -258,11 +299,82 @@ export class PrintAgentPairingPageComponent implements OnInit, OnDestroy {
     }
   }
 
+  /**
+   * Reads the newest page and folds it over what the screen already holds.
+   *
+   * The merge (not a replace) is what keeps older pages the seller pulled in: a ticket printed
+   * while they were reading must appear on top without dropping the rest of the list.
+   */
+  async refreshHistory(): Promise<void> {
+    if (this.historyReading) return;
+
+    this.historyReading = true;
+    this.historyBusy.set(true);
+
+    try {
+      const page = await this.agent.getHistory();
+      this.history.update((held) => this.dedupeByCursor([...page.items, ...held]));
+      this.historyError.set(null);
+      if (!this.historyOlderPagesLoaded) this.historyHasMore.set(page.hasMore);
+    } catch (failure) {
+      this.historyError.set(this.messageOf(failure));
+    } finally {
+      this.historyReading = false;
+      this.historyBusy.set(false);
+    }
+  }
+
+  /** Pulls the page behind the oldest ticket the screen holds, for the "Carregar mais" button. */
+  async loadOlderHistory(): Promise<void> {
+    if (this.historyReading) return;
+
+    const held = this.history();
+    const oldest = held.length ? held[held.length - 1].cursor : 0;
+    if (!oldest) return;
+
+    this.historyReading = true;
+    this.historyBusy.set(true);
+
+    try {
+      const page = await this.agent.getHistory({ beforeCursor: oldest });
+      this.history.update((current) => this.dedupeByCursor([...current, ...page.items]));
+      this.historyHasMore.set(page.hasMore);
+      this.historyOlderPagesLoaded = true;
+      this.historyError.set(null);
+    } catch (failure) {
+      this.historyError.set(this.messageOf(failure));
+    } finally {
+      this.historyReading = false;
+      this.historyBusy.set(false);
+    }
+  }
+
+  historyOutcome(outcome: string): string {
+    return historyOutcomeLabel(outcome);
+  }
+
+  /** The ticket's own instant, shown in the business time zone like the rest of the dashboard. */
+  historyTime(timestampUtc: string): string {
+    return formatSaoPauloDateTime(timestampUtc);
+  }
+
+  private dedupeByCursor(entries: NativePrintAgentHistoryEntry[]): NativePrintAgentHistoryEntry[] {
+    const seen = new Set<number>();
+    const unique: NativePrintAgentHistoryEntry[] = [];
+    for (const entry of entries) {
+      if (seen.has(entry.cursor)) continue;
+      seen.add(entry.cursor);
+      unique.push(entry);
+    }
+    return unique;
+  }
+
   private async subscribe(): Promise<void> {
     this.listeners.push(
       await this.agent.onStatusChanged((event: NativePrintAgentStatusEvent) => this.mergeStatus(event)),
       await this.agent.onPrinted((ticket) => this.recordTicket(ticket)),
       await this.agent.onAgentError((ticket) => this.recordTicket(ticket)),
+      await this.agent.onHistoryChanged(() => void this.refreshHistory()),
     );
   }
 

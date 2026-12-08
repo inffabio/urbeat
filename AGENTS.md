@@ -20,7 +20,7 @@ OpenCode config lives in `.opencode/opencode.json` (`default_agent: arquiteto`);
 - Frontend from `frontend/`: `npm ci` for a clean install, `npx ng build --configuration production`, `npx ng serve`, and `npx jest --no-coverage`.
 - Run one frontend spec with `npx jest --no-coverage src/app/path/to/file.spec.ts`; Jest aliases are in `frontend/jest.config.js`, not `tsconfig.json`, and coverage is enabled by default.
 - `ng serve` proxies `/api`, `/hubs` (including WebSockets), and `/health` to `http://localhost:5000`; run the API separately.
-- Most integration tests use EF Core InMemory through `TestWebApplicationFactory`; `Relational/*` tests use Testcontainers PostgreSQL and self-skip when Docker is unavailable, so Docker is required only to execute those paths.
+- Most integration tests use EF Core InMemory through `TestWebApplicationFactory`; `Relational/*` tests use Testcontainers PostgreSQL. Docker is not available locally in this development environment: do not depend on or attempt local Docker for builds or tests. Run Docker-dependent validation on an explicitly authorized remote host with disposable isolated resources; never infer that a skipped or failed local test passed.
 - No repository lint, formatter, pre-commit hook, e2e suite, or CI workflow exists. Validate with the production build and targeted tests instead.
 
 ## Backend rules

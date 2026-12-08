@@ -1,8 +1,17 @@
 import { Injectable } from '@angular/core';
 import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
+import { detectPlatform } from '../../../core/utils/platform.helper';
 
 /** Must match `@CapacitorPlugin(name = ...)` on the Android plugin class. */
 export const NATIVE_PRINT_AGENT_PLUGIN = 'PrintAgent';
+
+/**
+ * Why the agent can or cannot run on this device, one cause per value.
+ *
+ * The distinction matters to the seller: a browser open on the store's Android phone and an iPhone
+ * both lack the agent, but only the first one has an app to install and a reason to be surprised.
+ */
+export type NativePrintAgentSupportState = 'supported' | 'android-browser' | 'other-platform' | 'plugin-missing';
 
 /** The three outcomes the ack endpoint accepts, as the agent reports them back. */
 export type NativePrintAgentOutcome = 'completed' | 'failed' | 'ambiguous';
@@ -35,6 +44,32 @@ export interface NativePrintAgentJobResult {
   orderCode: string;
   outcome: NativePrintAgentOutcome;
   message: string;
+}
+
+/** One line of the phone's own list: the same fields the service records when a job ends. */
+export interface NativePrintAgentHistoryEntry {
+  cursor: number;
+  orderCode: string;
+  outcome: NativePrintAgentOutcome | string;
+  message: string;
+  /** ISO-8601 UTC instant of when the ticket was recorded. */
+  timestampUtc: string;
+}
+
+/** A page of the local history, newest first, and whether an older page exists behind it. */
+export interface NativePrintAgentHistoryPage {
+  items: NativePrintAgentHistoryEntry[];
+  hasMore: boolean;
+}
+
+/** What the phone returns without being asked — kept in step with `PrintAgentHistoryStore`. */
+export const NATIVE_PRINT_AGENT_HISTORY_PAGE_SIZE = 20;
+export const NATIVE_PRINT_AGENT_HISTORY_MAX_PAGE_SIZE = 100;
+
+export interface NativePrintAgentHistoryQuery {
+  limit?: number;
+  /** The oldest cursor the screen already holds; the page comes back strictly older than it. */
+  beforeCursor?: number;
 }
 
 /**
@@ -71,9 +106,10 @@ interface PrintAgentNative {
   requestBluetoothPermission(): Promise<NativePrintAgentNotificationState>;
   checkBatteryExemption(): Promise<NativePrintAgentBatteryState>;
   requestBatteryExemption(): Promise<NativePrintAgentBatteryState>;
+  getHistory(options: { limit?: number; beforeCursor?: number }): Promise<{ items: NativePrintAgentHistoryEntry[] }>;
   addListener(
-    eventName: 'agentStatus' | 'printed' | 'agentError',
-    listener: (payload: NativePrintAgentJobResult | NativePrintAgentStatusEvent) => void,
+    eventName: 'agentStatus' | 'printed' | 'agentError' | 'historyChanged',
+    listener: (payload: NativePrintAgentJobResult | NativePrintAgentStatusEvent | Record<string, never>) => void,
   ): Promise<PluginListenerHandle>;
 }
 
@@ -91,9 +127,24 @@ interface PrintAgentNative {
 export class NativePrintAgentClient {
   /** True only when this build contains the agent plugin and the platform can host it. */
   isSupported(): boolean {
-    return Capacitor.isNativePlatform()
-      && Capacitor.getPlatform() === 'android'
-      && Capacitor.isPluginAvailable(NATIVE_PRINT_AGENT_PLUGIN);
+    return this.supportState() === 'supported';
+  }
+
+  /**
+   * Why this device cannot host the agent, for the screen to say instead of a generic refusal.
+   *
+   * The Android phone that will host the agent reaches this page through the dashboard, which also
+   * opens fine in Chrome — and there `isPluginAvailable` is false for a reason the seller can fix by
+   * opening the app. An iPhone or a desktop has no app to install at all, so it gets its own answer.
+   */
+  supportState(): NativePrintAgentSupportState {
+    const platform = Capacitor.getPlatform();
+    if (Capacitor.isNativePlatform()) {
+      if (platform !== 'android') return 'other-platform';
+      return Capacitor.isPluginAvailable(NATIVE_PRINT_AGENT_PLUGIN) ? 'supported' : 'plugin-missing';
+    }
+
+    return detectPlatform() === 'android' ? 'android-browser' : 'other-platform';
   }
 
   /** Exchanges the six-character code from the dashboard for a device token. */
@@ -205,6 +256,38 @@ export class NativePrintAgentClient {
     }
   }
 
+  /**
+   * The tickets this phone printed, newest first — the list the standalone app opens on.
+   *
+   * Read from the phone's own store, so it works with the agent stopped and keeps what came out
+   * before the last restart. `hasMore` is derived from a full page rather than asked for, which
+   * costs at most one extra empty request at the end of the list.
+   */
+  async getHistory(query: NativePrintAgentHistoryQuery = {}): Promise<NativePrintAgentHistoryPage> {
+    const limit = this.normalizePageSize(query.limit);
+    const beforeCursor = this.normalizeCursor(query.beforeCursor);
+
+    const options: { limit?: number; beforeCursor?: number } = {};
+    if (limit !== null) options.limit = limit;
+    if (beforeCursor !== null) options.beforeCursor = beforeCursor;
+
+    try {
+      const page = await this.plugin().getHistory(options);
+      const items = Array.isArray(page?.items) ? page.items : [];
+      return { items, hasMore: items.length >= (limit ?? NATIVE_PRINT_AGENT_HISTORY_PAGE_SIZE) };
+    } catch (error) {
+      throw new Error(this.describe(error));
+    }
+  }
+
+  /**
+   * A finished job just landed in the phone's list. The payload is empty on purpose: whoever shows
+   * the list re-reads it, because the page they hold decides whether the new line belongs on top.
+   */
+  async onHistoryChanged(handler: () => void): Promise<PluginListenerHandle> {
+    return this.plugin().addListener('historyChanged', () => handler());
+  }
+
   /** Subscribes to the service's reports; every listener must be removed on destroy. */
   async onStatusChanged(handler: (status: NativePrintAgentStatusEvent) => void): Promise<PluginListenerHandle> {
     return this.plugin().addListener('agentStatus', (payload) => handler(payload as NativePrintAgentStatusEvent));
@@ -227,6 +310,20 @@ export class NativePrintAgentClient {
     }
 
     return registerPlugin<PrintAgentNative>(NATIVE_PRINT_AGENT_PLUGIN);
+  }
+
+  /**
+   * The phone already clamps, but a NaN or a negative from the screen would travel as garbage and
+   * come back as a default page the screen misreads; drop it here and let the phone apply its own.
+   */
+  private normalizePageSize(limit: number | undefined): number | null {
+    if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return null;
+    return Math.min(Math.floor(limit), NATIVE_PRINT_AGENT_HISTORY_MAX_PAGE_SIZE);
+  }
+
+  private normalizeCursor(beforeCursor: number | undefined): number | null {
+    if (typeof beforeCursor !== 'number' || !Number.isFinite(beforeCursor) || beforeCursor <= 0) return null;
+    return Math.floor(beforeCursor);
   }
 
   /**

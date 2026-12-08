@@ -2,10 +2,14 @@ import { Routes } from '@angular/router';
 import { authChildGuard, authGuard, customerGuard } from './core/guards/auth.guard';
 import { adminGuard } from './core/guards/admin.guard';
 import { pendingChangesGuard } from './core/guards/pending-changes.guard';
+import { androidAppEntryGuard } from './core/guards/android-app-entry.guard';
 
 export const routes: Routes = [
   {
+    // The standalone Android app is the print agent, so opening it lands on the phone's
+    // print screen; the browser keeps the marketing page.
     path: '',
+    canActivate: [androidAppEntryGuard],
     loadComponent: () =>
       import('./features/landing-page/landing-page.component').then(
         (m) => m.LandingPageComponent,
@@ -201,6 +205,16 @@ export const routes: Routes = [
       ),
   },
   {
+    // The phone that prints has no seller session — the pairing code comes from the dashboard on
+    // another device. Declared before `/app`, so the entry redirect lands on the print screen
+    // instead of the seller login. The dashboard links here too; that only costs it the shell.
+    path: 'app/impressao/celular',
+    loadComponent: () =>
+      import('./features/print-agent-pairing/print-agent-pairing-page.component').then(
+        (m) => m.PrintAgentPairingPageComponent,
+      ),
+  },
+  {
     path: 'app',
     canActivate: [authGuard],
     canActivateChild: [authChildGuard],
@@ -316,14 +330,6 @@ export const routes: Routes = [
         loadComponent: () =>
           import('./features/seller-printing/seller-printing-page.component').then(
             (m) => m.SellerPrintingPageComponent,
-          ),
-      },
-      {
-        // The phone side of the Android agent: the seller opens it on the paired device, not here.
-        path: 'impressao/celular',
-        loadComponent: () =>
-          import('./features/print-agent-pairing/print-agent-pairing-page.component').then(
-            (m) => m.PrintAgentPairingPageComponent,
           ),
       },
       {

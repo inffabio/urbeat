@@ -484,7 +484,6 @@ export class SellerPrintingService {
 
   async connectToPrinter(macAddress: string): Promise<void> {
     await this.bt.connect(macAddress);
-    this.saveConfig({ ...this.config(), savedMacAddress: macAddress });
   }
 
   async disconnectPrinter(): Promise<void> {
@@ -522,7 +521,7 @@ export class SellerPrintingService {
     const items: PrintableOrderItem[] = (details.items ?? []).map(toPrintableItem);
 
     const addressParts = [
-      details.addressStreet, details.addressNumber,
+      details.addressStreet, details.addressNumber, details.addressComplement,
       details.addressNeighborhood, details.addressCity,
     ].filter(Boolean).join(', ');
 
@@ -922,10 +921,11 @@ export class SellerPrintingService {
       printerPresetId: isServerPreset ? config.presetId : undefined,
       printerCatalogId: isServerPreset ? null : config.presetId || null,
       printerName: config.printerName,
-      // Only a transport the seller picked on this device is worth saving. Sending the one the
-      // preset (or the platform) implies would pin it for the whole store: the first save from a
-      // desktop would make every phone and tablet print through the desktop's adapter.
-      connectionType: config.connectionTypeExplicit ? config.connectionType : null,
+      // The Android agent needs a concrete store transport even when it came from a preset: the
+      // server freezes this value into each job and returns it when the phone pairs. Browser-mode
+      // transports remain device-specific unless explicitly selected.
+      connectionType: config.connectionTypeExplicit || config.deliveryMode === 'server-agent'
+        ? config.connectionType : null,
       macAddress: config.savedMacAddress || null,
       // Never send an address the server would reject: an invalid value would 400 and take every
       // other setting on the screen with it. A valid one is kept even for a non-Wi-Fi connection,

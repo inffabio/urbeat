@@ -1,4 +1,6 @@
 import { Component, OnInit, computed, effect, inject, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import { Capacitor } from '@capacitor/core';
 import { finalize } from 'rxjs';
 import { OrderService } from '../../core/services/order.service';
 import { SubscriptionService } from '../../core/services/subscription.service';
@@ -86,6 +88,7 @@ interface PaymentRow {
   selector: 'app-seller-dashboard-page',
   standalone: true,
   imports: [
+    RouterLink,
     DashboardPeriodFilterComponent,
     DashboardSalesGridComponent,
     AnalyticsDonutChartComponent,
@@ -98,6 +101,9 @@ export class SellerDashboardPageComponent implements OnInit {
   private readonly orders = inject(OrderService);
   private readonly subscriptionService = inject(SubscriptionService);
   readonly shell = inject(SellerShellFacade);
+  readonly showAndroidInstallOffer = typeof navigator !== 'undefined'
+    && /Android/i.test(navigator.userAgent)
+    && !Capacitor.isNativePlatform();
 
   readonly todayIso = saoPauloTodayIso();
 

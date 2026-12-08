@@ -36,6 +36,16 @@
     </div>
   </header>
 
+  @if (showAndroidInstallOffer) {
+    <aside class="android-install-offer" aria-label="Aplicativo Android">
+      <div>
+        <strong>Use o urbeat no Android</strong>
+        <p>Instale o aplicativo com o painel e a impressão no celular. A instalação exige sua confirmação.</p>
+      </div>
+      <a class="seller-secondary-button" routerLink="/app/instalar">Ver como instalar</a>
+    </aside>
+  }
+
   <div
     class="notice"
     [class.is-ok]="subscriptionNotice().tone === 'ok'"

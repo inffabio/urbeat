@@ -92,6 +92,13 @@ describe('BluetoothPrinterAdapter', () => {
     });
   });
 
+  it('reports a failed Bluetooth disconnection instead of claiming the socket is closed', async () => {
+    await adapter.connect('AA:BB:CC:DD:EE:FF');
+    serial.disconnect.mockImplementation((_ok: () => void, fail: (error: string) => void) => fail('socket ocupado'));
+    await expect(adapter.disconnect()).rejects.toThrow(/socket ocupado/);
+    expect(adapter.state().status).toBe('error');
+  });
+
   describe('unpaired discovery', () => {
     it('sends the seller to the Android settings on 12+, where the Cordova check always fails', async () => {
       androidSdkInt.mockResolvedValue(34);

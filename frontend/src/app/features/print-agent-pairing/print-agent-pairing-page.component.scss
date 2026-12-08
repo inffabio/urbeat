@@ -226,6 +226,139 @@
   gap: 10px;
 }
 
+/* The tickets this phone printed: the standalone app opens here, so it reads as its own block
+   inside the pairing card — divided by a rule, not by another border. */
+.history-block {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--app-border-light, #eadfd6);
+  padding-top: 14px;
+}
+
+.history-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+
+  h3 {
+    margin: 0;
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  p {
+    margin: 2px 0 0;
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+}
+
+/* A running count, not a filter: it is what tells a seller the phone keeps printing when the
+   list stays short. */
+.history-count {
+  flex: 0 0 auto;
+  min-width: 28px;
+  border-radius: 999px;
+  background: var(--app-brand-soft, #fdecee);
+  color: var(--app-brand, #d54a51);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 28px;
+  text-align: center;
+  padding: 0 8px;
+}
+
+.history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--app-border-light, #eadfd6);
+  border-radius: 16px;
+  overflow: hidden;
+
+  li {
+    display: grid;
+    gap: 2px;
+    padding: 10px 12px;
+
+    & + li {
+      border-top: 1px solid var(--app-border-light, #eadfd6);
+    }
+  }
+
+  p {
+    margin: 0;
+    color: var(--app-text-secondary, #5a5a63);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  time {
+    color: var(--app-text-secondary, #6f6f76);
+    font-size: 11px;
+    font-weight: 600;
+  }
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+
+  strong {
+    color: var(--app-ink, #161616);
+    font-size: 13px;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Outcome as a pill: the same green the agent shows while printing, the same red the warnings
+   use. "Incerto" keeps the brand tone because nothing is confirmed either way. */
+.history-outcome {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--app-success-green-soft, rgba(17, 148, 65, 0.14));
+  color: var(--app-success-green, #119441);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+
+  &.is-failed {
+    background: var(--app-error-bg, #fef2f2);
+    color: var(--app-error, #d32f2f);
+  }
+
+  &.is-ambiguous {
+    background: var(--app-brand-soft, #fdecee);
+    color: var(--app-brand, #d54a51);
+  }
+}
+
+.history-empty {
+  margin: 0;
+  border: 1px dashed var(--app-border-medium, #d6d0cc);
+  border-radius: 16px;
+  background: var(--app-bg-warm, #fbf7f2);
+  color: var(--app-text-secondary, #5a5a63);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.55;
+  padding: 14px;
+}
+
+.history-more {
+  justify-self: start;
+}
+
 .pairing-warning {
   display: flex;
   align-items: flex-start;

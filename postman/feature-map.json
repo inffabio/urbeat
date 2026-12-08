@@ -251,6 +251,10 @@
       "feature": "03",
       "subfolder": "Lojas"
     },
+    "GET /api/public/stores/by-path/{storePath}/manifest.webmanifest": {
+      "feature": "03",
+      "subfolder": "Lojas"
+    },
     "GET /api/public/stores/by-slug/{slug}": {
       "feature": "03",
       "subfolder": "Lojas"

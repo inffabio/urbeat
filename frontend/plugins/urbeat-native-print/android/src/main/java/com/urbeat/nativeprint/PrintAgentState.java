@@ -18,6 +18,9 @@ public final class PrintAgentState {
         void onStatusChanged();
 
         void onJobFinished(long cursor, String orderCode, String outcome, String message);
+
+        /** A ticket was added to the local history; the screen re-reads the list. */
+        void onHistoryChanged();
     }
 
     public static final String ERROR_UNAUTHORIZED = "UNAUTHORIZED";
@@ -103,6 +106,13 @@ public final class PrintAgentState {
             listener.onJobFinished(cursor, orderCode, outcome, message);
         }
         notifyStatus();
+    }
+
+    /** A job was written to the local history; a screen showing it has to ask again. */
+    public static void historyChanged() {
+        for (Listener listener : LISTENERS) {
+            listener.onHistoryChanged();
+        }
     }
 
     private static void notifyStatus() {

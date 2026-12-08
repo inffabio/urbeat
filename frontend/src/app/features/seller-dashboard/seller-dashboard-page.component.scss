@@ -5,6 +5,30 @@
   padding-bottom: calc(28px + env(safe-area-inset-bottom));
 }
 
+.android-install-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--app-border-light);
+  border-radius: 14px;
+  background: var(--app-surface);
+}
+
+.android-install-offer p {
+  margin: 6px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+}
+
+.android-install-offer a {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+}
+
 .topbar {
   display: flex;
   align-items: flex-start;

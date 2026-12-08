@@ -42,6 +42,11 @@ export class AdminSettingsPageComponent implements OnInit {
   readonly bulkSaving = signal(false);
   readonly restrictedPromptKey = signal<string | null>(null);
   readonly feedback = signal<FeedbackMessage | null>(null);
+  /**
+   * Erros de serve/validação por chave. O 400 do parâmetro precisa aparecer na própria linha:
+   * no mobile o grupo Pagamentos fica fora da viewport e o aviso no topo passava despercebido.
+   */
+  readonly parameterErrors = signal<Record<string, string>>({});
 
   readonly groups = computed(() => groupSystemParameters(this.parameters()));
   readonly totalCount = computed(() => this.parameters().length);
@@ -84,6 +89,7 @@ export class AdminSettingsPageComponent implements OnInit {
 
   updateDraft(key: string, value: string): void {
     this.drafts.update((drafts) => ({ ...drafts, [key]: value }));
+    this.clearParameterError(key);
   }
 
   isDirty(parameter: SystemParameter): boolean {
@@ -138,6 +144,21 @@ export class AdminSettingsPageComponent implements OnInit {
     return this.hint(parameter) ? `hint-${this.controlId(parameter.key)}` : null;
   }
 
+  errorFor(parameter: SystemParameter): string | null {
+    return this.parameterErrors()[parameter.key] ?? null;
+  }
+
+  errorId(parameter: SystemParameter): string {
+    return `error-${this.controlId(parameter.key)}`;
+  }
+
+  /** Hint and inline error share one `aria-describedby`, so the error never replaces the hint. */
+  describedBy(parameter: SystemParameter): string | null {
+    const ids = [this.hintId(parameter), this.errorFor(parameter) ? this.errorId(parameter) : null];
+    const present = ids.filter((id): id is string => !!id);
+    return present.length ? present.join(' ') : null;
+  }
+
   updatedAt(parameter: SystemParameter): string {
     return formatParameterUpdatedAt(parameter);
   }
@@ -165,10 +186,7 @@ export class AdminSettingsPageComponent implements OnInit {
 
     const value = this.draftValue(parameter);
     if (!value.trim()) {
-      this.feedback.set({
-        type: 'error',
-        message: `Informe um valor para ${parameter.key}.`,
-      });
+      this.setParameterError(parameter.key, 'Informe um valor.');
       return;
     }
 
@@ -179,6 +197,7 @@ export class AdminSettingsPageComponent implements OnInit {
 
     this.savingKey.set(parameter.key);
     this.feedback.set(null);
+    this.clearParameterError(parameter.key);
 
     try {
       const updated = await firstValueFrom(
@@ -186,18 +205,20 @@ export class AdminSettingsPageComponent implements OnInit {
       );
       this.applyUpdated(updated);
       this.restrictedPromptKey.set(null);
+      this.clearParameterError(parameter.key);
       this.feedback.set({
         type: 'success',
         message: `${parameter.key} atualizado.`,
       });
     } catch (error) {
-      this.feedback.set({
-        type: 'error',
-        message: extractApiErrorMessage(
+      this.setParameterError(
+        parameter.key,
+        this.inlineErrorMessage(
+          parameter.key,
           error,
           `Não foi possível salvar ${parameter.key}.`,
         ),
-      });
+      );
     } finally {
       this.savingKey.set(null);
     }
@@ -226,9 +247,10 @@ export class AdminSettingsPageComponent implements OnInit {
 
     this.bulkSaving.set(true);
     this.feedback.set(null);
+    this.parameterErrors.set({});
 
     let saved = 0;
-    const errors: string[] = [];
+    const failed: Record<string, string> = {};
 
     for (const parameter of dirty) {
       try {
@@ -238,18 +260,32 @@ export class AdminSettingsPageComponent implements OnInit {
         this.applyUpdated(updated);
         saved++;
       } catch (error) {
-        errors.push(
-          `${parameter.key}: ${extractApiErrorMessage(error, 'falha ao salvar.')}`,
+        failed[parameter.key] = this.inlineErrorMessage(
+          parameter.key,
+          error,
+          'Falha ao salvar.',
         );
       }
     }
 
     this.bulkSaving.set(false);
-    this.feedback.set(
-      errors.length
-        ? { type: 'error', message: errors.join(' ') }
-        : { type: 'success', message: `${saved} parâmetro(s) atualizado(s).` },
-    );
+    this.parameterErrors.set(failed);
+
+    const failedKeys = Object.keys(failed);
+    if (!failedKeys.length) {
+      this.feedback.set({ type: 'success', message: `${saved} parâmetro(s) atualizado(s).` });
+      return;
+    }
+
+    // The row carries the reason; the summary only points at which rows failed,
+    // because the page is long and the failed rows may be out of view.
+    this.feedback.set({
+      type: 'error',
+      message:
+        saved > 0
+          ? `${saved} parâmetro(s) atualizado(s), ${failedKeys.length} não puderam ser salvos: ${failedKeys.join(', ')}.`
+          : `Nenhum parâmetro foi salvo: ${failedKeys.join(', ')}. Corrija os erros indicados em cada parâmetro.`,
+    });
   }
 
   private applyParameters(parameters: SystemParameter[]): void {
@@ -261,6 +297,30 @@ export class AdminSettingsPageComponent implements OnInit {
       }, {}),
     );
     this.feedback.set(null);
+    this.parameterErrors.set({});
+  }
+
+  private setParameterError(key: string, message: string): void {
+    this.parameterErrors.update((errors) => ({ ...errors, [key]: message }));
+  }
+
+  private clearParameterError(key: string): void {
+    this.parameterErrors.update((errors) => {
+      if (!(key in errors)) return errors;
+      const next = { ...errors };
+      delete next[key];
+      return next;
+    });
+  }
+
+  /**
+   * The API prefixes validation failures with "<key>: ". Inside the row the key is already
+   * the label, so the prefix is dropped for display only; the HTTP contract is unchanged.
+   */
+  private inlineErrorMessage(key: string, error: unknown, fallback: string): string {
+    const message = extractApiErrorMessage(error, fallback);
+    const prefix = `${key}: `;
+    return message.startsWith(prefix) ? message.slice(prefix.length) : message;
   }
 
   private applyUpdated(updated: SystemParameter): void {

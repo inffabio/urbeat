@@ -13,8 +13,9 @@ public static class PrintTicketLayout
     private const int MaxNameLength = 60;
     private const int MaxPhoneLength = 25;
     private const int MaxDriverLength = 60;
-    private const int MaxAddressLength = 160;
-    private const int MaxAddressLines = 3;
+    // The order snapshot permits 420 characters across address fields plus separators.
+    private const int MaxAddressLength = 512;
+    private const int MaxAddressLines = 64;
     private const int MaxOrderNotesLength = 300;
     private const int MaxOrderNotesLines = 6;
     private const int MaxSummaryLength = 160;
@@ -101,11 +102,15 @@ public static class PrintTicketLayout
         }
 
         var code = PrintTicketText.Sanitize(order.Code, MaxCodeLength);
-        var title = $"PEDIDO #{(code.Length > 0 ? code : "-")}";
-        lines.Add(new TicketLine(
-            PrintTicketText.TruncateToWidth(title, width),
-            TicketAlign.Center,
-            Bold: config.HighlightOrderNumber));
+        lines.Add(new TicketLine("PEDIDO", TicketAlign.Center));
+        var identifier = $"# {(code.Length > 0 ? code : "-")}";
+        for (var offset = 0; offset < identifier.Length; offset += width)
+        {
+            lines.Add(new TicketLine(
+                identifier.Substring(offset, Math.Min(width, identifier.Length - offset)),
+                TicketAlign.Center,
+                Bold: config.HighlightOrderNumber));
+        }
 
         var customerName = PrintTicketText.Sanitize(order.CustomerName, MaxNameLength);
         lines.Add(new TicketLine(
@@ -157,6 +162,7 @@ public static class PrintTicketLayout
             }
         }
 
+        lines.Add(new TicketLine(string.Empty));
         lines.Add(new TicketLine(new string('-', width)));
         AppendItemLines(lines, order, config, width);
         lines.Add(new TicketLine(new string('-', width)));

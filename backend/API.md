@@ -978,7 +978,7 @@ também definindo o cookie de refresh.
 ```json
 {
   "orderId": "guid...",
-  "code": "HAP-X7K9M2P1",
+  "code": "000001A",
   "fulfillmentType": 1,
   "status": 3,
   "subtotal": 63.70,
@@ -987,6 +987,10 @@ também definindo o cookie de refresh.
 }
 ```
 
+> `code` de novos pedidos usa sequência por loja no formato `000001A` a `999999A`, seguindo
+> `000001B` até `999999Z`. O código é único dentro da loja; pedidos históricos preservam o código
+> existente e não são renumerados.
+>
 > Todo pedido novo entra sempre como `status: 3` (`Received`). Formas online são recusadas na
 > criação do pedido — só Pix/dinheiro/cartão **na entrega** são aceitos.
 
@@ -1041,7 +1045,7 @@ exigem `CustomerOnly`. Exceção: `store/customers*` e `store/deliveries` exigem
 [
   {
     "id": "guid...",
-    "code": "HAP-X7K9M2P1",
+    "code": "000001A",
     "storeId": "guid...",
     "customerName": "João Silva",
     "customerPhoneNumber": "(11) 99999-8888",
@@ -1078,7 +1082,7 @@ exigem `CustomerOnly`. Exceção: `store/customers*` e `store/deliveries` exigem
 ```json
 {
   "id": "guid...",
-  "code": "HAP-X7K9M2P1",
+  "code": "000001A",
   "customerUserId": "guid...",
   "storeId": "guid...",
   "fulfillmentType": 1,
@@ -1690,11 +1694,14 @@ Lista **somente** os parâmetros de negócio editáveis na tela Configurações 
 
 O catálogo é fechado no servidor (`BusinessSystemParameterCatalog`) e contém apenas:
 
-`Customer.MaxAddresses`, `Order.DefaultPageSize`, `Order.MaxPageSize`, `Order.CodePrefix`,
-`Order.CodeLength`, `Order.CodeChars`, `Order.CodeMaxAttempts`, `Notification.MaxReturned`,
+`Customer.MaxAddresses`, `Order.DefaultPageSize`, `Order.MaxPageSize`, `Notification.MaxReturned`,
 `Store.DefaultDeliveryFee`, `Store.DefaultMinimumOrderValue`, `Subscription.DueSoonDays`,
 `Subscription.DefaultBillingCycleDays`, `Subscription.BillingType`, `Subscription.Cycle`,
 `Subscription.Description`, `Payment.MercadoPagoPixExpirationMinutes`.
+
+Os parâmetros legados `Order.CodePrefix`, `Order.CodeLength`, `Order.CodeChars` e
+`Order.CodeMaxAttempts` permanecem no banco por compatibilidade, mas não são editáveis nem usados
+para gerar os novos códigos sequenciais por loja.
 
 Parâmetros técnicos, de infraestrutura, segurança ou integração (`Security`/`Jwt`, SMTP/e-mail,
 `Url`, `Http`, `Upload`, `Payment`/gateways, `Hangfire`, `Cors`, `Cookie`) **não** são retornados
@@ -2368,6 +2375,23 @@ coluna `storePath`. Usado quando o frontend carrega a loja a partir da URL
 
 **Response 200:** `StorePublicDetailsDto` · **404** se nenhuma loja com aquele slug existir ou se ela
 estiver bloqueada por assinatura.
+
+### GET `/api/public/stores/by-path/{storePath}/manifest.webmanifest`
+Obtém o manifesto PWA da loja resolvida pelo alias `by-path`. Lojas inexistentes ou bloqueadas por
+assinatura respondem **404**.
+
+**Response 200:** JSON `application/manifest+json` com `id` em `/pwa/store/{guid}`, `start_url` e
+`scope` em `/{slug}/`, `display=standalone` e ícones PNG nos tamanhos 192×192 e 512×512. Quando
+`LogoUrl` for um URL HTTPS válido de `res.cloudinary.com`, no `cloud_name` configurado e com caminho
+`/image/upload/` de formato raster suportado (asset raster válido), o manifesto entrega o logo por transformação Cloudinary:
+`c_fit` limita a imagem inteira a uma caixa central com lado `floor(0,8 × dimensão / √2)`, cuja
+diagonal cabe na safe circle central de 80% dos ícones maskable; `c_pad` com `g_center` completa o
+canvas em PNG (`f_png`). Não são feitas
+requisições a URLs remotas e o logo persistido não é alterado; nos demais casos, usa os ícones locais
+maskable.
+
+A resposta usa `ETag` e `Cache-Control: public, max-age=0, must-revalidate`. Envie `If-None-Match`
+para revalidar; conteúdo inalterado responde **304**.
 
 ### GET `/api/public/stores/{storeId}/delivery-check`
 Verifica se um bairro é atendido pela loja e qual a taxa.

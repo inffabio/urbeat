@@ -146,15 +146,15 @@ export class BluetoothPrinterAdapter {
     const bt = this.getPlugin();
     if (!bt) return;
 
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       bt.disconnect(
         () => {
           this.state.set({ ...this.state(), status: 'disconnected', connectedDevice: null });
           resolve();
         },
-        () => {
-          this.state.set({ ...this.state(), status: 'disconnected', connectedDevice: null });
-          resolve();
+        (err) => {
+          this.state.set({ ...this.state(), status: 'error', lastError: err });
+          reject(new Error(`Nao foi possivel desconectar a impressora: ${err}`));
         },
       );
     });

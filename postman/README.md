@@ -1,8 +1,8 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 219 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 221 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
-features funcionais e 47 subpastas de fluxo.
+features funcionais e 48 subpastas de fluxo.
 
 ## 1. Escopo e o que a coleção não é
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 47 subpastas e 219 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 48 subpastas e 221 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,13 +45,13 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 219 |
-| Anônimas (`No Auth`) | 50 |
+| Ações REST + webhooks | 221 |
+| Anônimas (`No Auth`) | 51 |
 | `sellerToken` (`SellerOnly` + `StoreAccess`) | 101 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
 | `printAgentToken` (`PrintAgentOnly`) | 3 |
 | `adminToken` | 45 |
-| `read` | 90 |
+| `read` | 91 |
 | `write` | 43 |
 | `destructive` | 83 |
 | `webhook` | 3 |
@@ -86,7 +86,7 @@ host da API que for usar — `https://api.urbeat.com.br` na OCI, ou o host local
 seção anterior. O valor fica criptografado no Vault local e nunca é versionado.
 
 Sem a variável no Vault, o Postman envia a URL literal e a requisição falha; as
-outras 218 requisições continuam funcionando somente com `baseUrl`.
+outras 219 requisições continuam funcionando somente com `baseUrl`.
 
 A URL OCI da API é `https://api.urbeat.com.br`, host publicado pelo nginx da
 infraestrutura (`scripts/criarDeployOracleCloud/05-configure-nginx.ps1` cria o vhost
@@ -94,6 +94,10 @@ do subdomínio e `DEPLOY.md` documenta `https://api.urbeat.com.br/health`). O
 `docker/nginx` versionado cobre `urbeat.com.br`/`www.urbeat.com.br` e ainda não tem
 vhost HTTPS dedicado ao subdomínio; por isso o host da API é o do deployment, não o
 do frontend. `webBaseUrl` continua `https://urbeat.com.br` porque aponta para o site.
+
+### Manifesto PWA por caminho da loja
+
+`GET /api/public/stores/by-path/{{storePath}}/manifest.webmanifest` é uma leitura pública em `03 · Descoberta e vitrine > Lojas`. Preencha `storePath` com o slug; loja inexistente ou bloqueada responde `404`. A resposta `200` usa `application/manifest+json`, define `display=standalone`, e contém ETag e `Cache-Control: public, max-age=0, must-revalidate`; ao enviar `If-None-Match` correspondente, o servidor responde `304`. Derivados Cloudinary mantêm a imagem inteira dentro da safe circle dos ícones maskable. Sem a variável preenchida, o smoke verifica apenas que não houve `401/403/5xx`.
 
 ## 5. Contas de teste (API local)
 
@@ -350,6 +354,11 @@ confirmadas/SMTP/log disponíveis.
 8. `POST /api/checkout/preview` → conferir totais recalculados pelo servidor.
 9. `POST /api/checkout/confirm` com Pix online → captura `orderId`/`orderCode`.
 10. `POST /api/payments/order` → captura `paymentId`/`gatewayTransactionId`.
+
+Novos códigos de pedido são sequenciais por loja, no formato `000001A` até
+`999999Z` (seis dígitos e uma letra). Códigos históricos permanecem inalterados;
+a sequência inicial da loja considera o maior código histórico que já corresponda
+a esse formato.
 11. Webhook Mercado Pago local com o `gatewayTransactionId` → conferir transição
     (somente com `allowWebhooks=true`).
 12. Criar motoboy/rota e confirmar entrega pelo link público com PIN conhecido.
@@ -574,7 +583,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (219 ações, 14 features, 47 subpastas)
+# Cobertura: controllers -> mapa -> coleção (221 ações, 14 features, 48 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -592,7 +601,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 219 requisições em `read-only`, `write`, `destructive`,
+as 221 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -666,7 +675,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 219 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 221 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.

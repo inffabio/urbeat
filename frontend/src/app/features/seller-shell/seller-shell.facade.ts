@@ -2,7 +2,7 @@ import { DOCUMENT } from '@angular/common';
 import { HttpContext } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { EMPTY, Subject, catchError, defer, finalize, firstValueFrom, map, of, switchMap, takeUntil, timeout } from 'rxjs';
-import { SKIP_GLOBAL_ERROR_TOAST } from '../../core/interceptors/server-access.context';
+import { SKIP_GLOBAL_ERROR_TOAST, SKIP_SERVER_ACCESS_OVERLAY } from '../../core/interceptors/server-access.context';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
@@ -373,7 +373,8 @@ export class SellerShellFacade {
   private refreshStoreStatus(): void {
     this.statusRefreshTimer = null;
     const revision = this.storeRevision;
-    this.storeService.getMyStore().pipe(takeUntil(this.sessionEnded)).subscribe({
+    const context = new HttpContext().set(SKIP_SERVER_ACCESS_OVERLAY, true);
+    this.storeService.getMyStore(context).pipe(takeUntil(this.sessionEnded)).subscribe({
       next: (store) => {
         if (revision === this.storeRevision) this.mergeStore(store);
       },

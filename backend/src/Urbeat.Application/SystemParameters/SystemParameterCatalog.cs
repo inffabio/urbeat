@@ -176,10 +176,6 @@ public static class SystemParameterCatalog
         AddInt("Customer.MaxAddresses", 1, 50, "endereços");
         AddInt("Order.DefaultPageSize", 1, 1000, "itens");
         AddInt("Order.MaxPageSize", 1, 1000, "itens");
-        AddText("Order.CodePrefix", 20);
-        AddInt("Order.CodeLength", 1, 64, "caracteres");
-        AddText("Order.CodeChars", 200);
-        AddInt("Order.CodeMaxAttempts", 1, 100, "tentativas");
         AddInt("Notification.MaxReturned", 1, 1000, "itens");
         AddDecimal("Store.DefaultDeliveryFee", SystemParameterDisplayKind.Currency, 0m, 1_000_000m);
         AddDecimal("Store.DefaultMinimumOrderValue", SystemParameterDisplayKind.Currency, 0m, 1_000_000m);

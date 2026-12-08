@@ -105,7 +105,7 @@ public sealed class SystemParameterServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task GetBusinessByKeyAsync_ShouldReturnBusinessKeys()
+    public async Task GetBusinessByKeyAsync_ShouldReturnNullForLegacyOrderCodeConfiguration()
     {
         await SeedAsync(new SystemParameter
         {
@@ -117,8 +117,7 @@ public sealed class SystemParameterServiceTests : IDisposable
 
         var parameter = await _sut.GetBusinessByKeyAsync("Order.CodePrefix");
 
-        parameter.Should().NotBeNull();
-        parameter!.Value.Should().Be("URB-");
+        parameter.Should().BeNull("legacy code-generation settings are retained only for database compatibility");
     }
 
     [Fact]

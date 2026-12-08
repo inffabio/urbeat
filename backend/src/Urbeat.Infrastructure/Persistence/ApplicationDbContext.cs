@@ -50,6 +50,8 @@ public sealed class ApplicationDbContext
 
     public DbSet<Order> Orders => Set<Order>();
 
+    public DbSet<StoreOrderCodeCounter> StoreOrderCodeCounters => Set<StoreOrderCodeCounter>();
+
     public DbSet<OrderItem> OrderItems => Set<OrderItem>();
 
     public DbSet<OrderStatusHistory> OrderStatusHistories => Set<OrderStatusHistory>();
@@ -521,10 +523,23 @@ public sealed class ApplicationDbContext
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<StoreOrderCodeCounter>(entity =>
+        {
+            entity.ToTable("StoreOrderCodeCounters", table => table.HasCheckConstraint(
+                "CK_StoreOrderCodeCounters_LastSequence",
+                "\"LastSequence\" >= 0 AND \"LastSequence\" <= 25999974"));
+            entity.HasKey(x => x.StoreId);
+            entity.Property(x => x.LastSequence).HasDefaultValue(0).IsRequired();
+            entity.HasOne<Store>()
+                .WithMany()
+                .HasForeignKey(x => x.StoreId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<Order>(entity =>
         {
             entity.HasKey(x => x.Id);
-            entity.HasIndex(x => x.Code).IsUnique();
+            entity.HasIndex(x => new { x.StoreId, x.Code }).IsUnique();
             entity.Property(x => x.Code).HasMaxLength(16).IsRequired();
             entity.HasIndex(x => x.CustomerUserId);
             entity.HasIndex(x => x.StoreId);

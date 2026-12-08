@@ -182,17 +182,16 @@ public sealed class AdminSystemParametersFlowTests : IClassFixture<TestWebApplic
     [Fact]
     public async Task BusinessUpdate_ShouldRejectInvalidValuesWithSpecificMessages()
     {
-        await UpsertParameterAsync("Order.CodeLength", "8", SystemParameterType.Int32, "Business");
         await UpsertParameterAsync("Customer.MaxAddresses", "3", SystemParameterType.Int32, "Business");
         await UpsertParameterAsync("Order.CodePrefix", "URB-", SystemParameterType.String, "Business");
 
         var client = await CreateAdminClientAsync();
 
         var invalidInt = await client.PutAsJsonAsync(
-            "/api/admin/system-parameters/business/Order.CodeLength",
+            "/api/admin/system-parameters/business/Customer.MaxAddresses",
             new
             {
-                value = "8.5"
+                value = "3.5"
             });
         invalidInt.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await ReadErrorAsync(invalidInt)).Should().Contain("inteiro");
@@ -206,14 +205,13 @@ public sealed class AdminSystemParametersFlowTests : IClassFixture<TestWebApplic
         outOfRange.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await ReadErrorAsync(outOfRange)).Should().Contain("entre 1 e 50");
 
-        var overMaxLength = await client.PutAsJsonAsync(
+        var legacyCodeConfiguration = await client.PutAsJsonAsync(
             "/api/admin/system-parameters/business/Order.CodePrefix",
             new
             {
                 value = new string('A', 21)
             });
-        overMaxLength.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-        (await ReadErrorAsync(overMaxLength)).Should().Contain("20");
+        legacyCodeConfiguration.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
     [Fact]

@@ -33,8 +33,9 @@ const MAX_CODE_LENGTH = 40;
 const MAX_NAME_LENGTH = 60;
 const MAX_PHONE_LENGTH = 25;
 const MAX_DRIVER_LENGTH = 60;
-const MAX_ADDRESS_LENGTH = 160;
-const MAX_ADDRESS_LINES = 3;
+// The order snapshot permits 420 characters across address fields plus separators.
+const MAX_ADDRESS_LENGTH = 512;
+const MAX_ADDRESS_LINES = 64;
 const MAX_ORDER_NOTES_LENGTH = 300;
 const MAX_ORDER_NOTES_LINES = 6;
 const MAX_SUMMARY_LENGTH = 160;
@@ -104,10 +105,11 @@ export function buildOrderTicketLines(
   }
 
   const code = sanitizeText(order.code, MAX_CODE_LENGTH);
-  // The title text is fixed: `OrderTicketFormatter` always prints "PEDIDO #..." and never receives
-  // `highlightOrderNumber`, so the flag may only change emphasis — never the content.
-  const title = `PEDIDO #${code || '-'}`;
-  lines.push({ text: truncateToWidth(title, width), align: 'center', bold: config.highlightOrderNumber });
+  lines.push({ text: 'PEDIDO', align: 'center' });
+  const identifier = `# ${code || '-'}`;
+  for (let offset = 0; offset < identifier.length; offset += width) {
+    lines.push({ text: identifier.slice(offset, offset + width), align: 'center', bold: config.highlightOrderNumber });
+  }
 
   const customerName = sanitizeText(order.customerName, MAX_NAME_LENGTH);
   lines.push({ text: truncateToWidth(`Cliente: ${customerName || 'Cliente'}`, width), align: 'left' });
@@ -149,6 +151,7 @@ export function buildOrderTicketLines(
     }
   }
 
+  lines.push({ text: '', align: 'left' });
   lines.push({ text: '-'.repeat(width), align: 'left' });
   lines.push(...itemLines(order, config, width));
   lines.push({ text: '-'.repeat(width), align: 'left' });

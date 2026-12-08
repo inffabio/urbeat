@@ -78,7 +78,8 @@ describe('EscPosAdapterBase', () => {
 
       expect(adapter.sent).toHaveLength(1);
       const text = printedText(adapter.sent[0]);
-      expect(text).toContain('PEDIDO #URB-1');
+      expect(text).toContain('PEDIDO');
+      expect(text).toContain('# URB-1');
       expect(text).not.toContain('***');
       expect(text).not.toContain('Via ');
     });

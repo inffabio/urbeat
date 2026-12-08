@@ -49,7 +49,7 @@ describe('SellerInstallPageComponent', () => {
     expect(installPromptMock.promptInstall).toHaveBeenCalled();
   });
 
-  it('offers the Android print agent APK next to the desktop agents', () => {
+  it('offers the Android application APK along with desktop downloads', () => {
     const fixture = TestBed.createComponent(SellerInstallPageComponent);
     fixture.detectChanges();
 
@@ -59,8 +59,8 @@ describe('SellerInstallPageComponent', () => {
 
     expect(link).not.toBeNull();
     expect(link?.hasAttribute('download')).toBe(true);
-    expect(fixture.nativeElement.textContent).toContain('Baixar app Android (agente de impressao)');
-    expect(fixture.nativeElement.textContent).toContain('imprime os pedidos aceitos com o painel fechado');
+    expect(link?.textContent).toContain('Baixar aplicativo Android');
+    expect(fixture.nativeElement.textContent).toContain('não instala o agente nativo');
   });
 
   it('walks the seller through sideloading the APK without the Play Store', () => {

@@ -93,12 +93,12 @@ export class SellerInstallPageComponent {
   ];
   readonly agentDownloads: AgentDownloadOption[] = [
     {
-      label: 'Baixar app Android (agente de impressao)',
+      label: 'Baixar aplicativo Android',
       platform: 'Android',
       format: '.apk',
       href: '/downloads/urbeat-print-agent/android/urbeat-print-agent.apk',
-      description: 'Instale no celular Android da loja: ele fica pareado e imprime os pedidos aceitos com o painel fechado.',
-      badges: ['Android', 'Imprime em segundo plano', 'Aparelho separado'],
+      description: 'Aplicativo com painel e agente de impressão para o celular Android da loja.',
+      badges: ['Android', 'Painel e impressão'],
     },
     {
       label: 'Baixar agent para Windows',
@@ -137,7 +137,7 @@ export class SellerInstallPageComponent {
       number: '02',
       title: 'Baixe o APK',
       detail:
-        'Na lista de downloads acima, toque no botão do Android e confirme o download. Se o link abrir dentro de outro app, como Instagram ou WhatsApp, escolha Abrir no Chrome.',
+        'No início desta página, toque em Baixar aplicativo Android e confirme o download. Se o link abrir dentro de outro app, como Instagram ou WhatsApp, escolha Abrir no Chrome.',
     },
     {
       number: '03',

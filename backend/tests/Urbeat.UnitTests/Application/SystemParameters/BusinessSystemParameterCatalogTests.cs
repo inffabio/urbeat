@@ -13,10 +13,6 @@ public sealed class BusinessSystemParameterCatalogTests
             "Customer.MaxAddresses",
             "Order.DefaultPageSize",
             "Order.MaxPageSize",
-            "Order.CodePrefix",
-            "Order.CodeLength",
-            "Order.CodeChars",
-            "Order.CodeMaxAttempts",
             "Notification.MaxReturned",
             "Store.DefaultDeliveryFee",
             "Store.DefaultMinimumOrderValue",
@@ -42,6 +38,10 @@ public sealed class BusinessSystemParameterCatalogTests
     [InlineData("Hangfire.WorkerCount")]
     [InlineData("Cors.AllowAnyOrigin")]
     [InlineData("Cookie.Secure")]
+    [InlineData("Order.CodePrefix")]
+    [InlineData("Order.CodeLength")]
+    [InlineData("Order.CodeChars")]
+    [InlineData("Order.CodeMaxAttempts")]
     public void Contains_ShouldRejectTechnicalInfrastructureAndIntegrationKeys(string key)
     {
         BusinessSystemParameterCatalog.Contains(key).Should().BeFalse();

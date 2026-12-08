@@ -293,6 +293,23 @@ describe('StoreShellComponent store resolution lifecycle', () => {
     return subject;
   }
 
+  it('offers Android Chrome installation guidance only after the store resolves', () => {
+    const userAgent = jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 Android Chrome/120.0');
+    try {
+      expect(fixture.nativeElement.querySelector('.store-install-guide')).toBeNull();
+      const store = resolveStore();
+      paramMap$.next({ get: () => 'loja' });
+      store.next({ id: 's1', slug: 'loja', name: 'Loja', isOpenNow: true });
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.store-install-guide')?.textContent).toContain('menu do Chrome');
+      routerMock.url = '/loja/checkout/cadastro';
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('.store-install-guide')).toBeNull();
+    } finally {
+      userAgent.mockRestore();
+    }
+  });
+
   it('clears the previous store context before resolving a new store path', () => {
     const storeContext = TestBed.inject(StoreContextService);
 

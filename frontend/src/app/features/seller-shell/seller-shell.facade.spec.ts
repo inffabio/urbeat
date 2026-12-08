@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { SKIP_SERVER_ACCESS_OVERLAY } from '../../core/interceptors/server-access.context';
 import { signal } from '@angular/core';
 import { EMPTY, of, Subject, throwError } from 'rxjs';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
@@ -272,6 +273,19 @@ describe('SellerShellFacade', () => {
 
     expect(signalRServiceMock.onSellerEvent).toHaveBeenCalledTimes(2);
     expect(signalRServiceMock.removeSellerListener).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not block the application during an automatic store status refresh', () => {
+    jest.useFakeTimers();
+    storeServiceMock.getMyStore.mockReturnValue(EMPTY);
+    facade.mergeStore({
+      id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+    } as Parameters<SellerShellFacade['mergeStore']>[0]);
+
+    jest.advanceTimersByTime(1_000);
+
+    const context = storeServiceMock.getMyStore.mock.calls[0][0];
+    expect(context?.get(SKIP_SERVER_ACCESS_OVERLAY)).toBe(true);
   });
 
   it('keeps a newer status when an earlier scheduled read completes', () => {

@@ -26,8 +26,8 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
-- **APK publicado em 2026-11-30 é de release** (`com.urbeat.app`, versionCode 4, versão 1.0.166),
-  SHA-256 `89676fc556a2dbcfa96fb72e6a2a6d510c6dde7086cfe95c18c275e79f812e5c`, assinado com
+- **APK publicado em 2026-12-05 é de release** (`com.urbeat.app`, versionCode 5, versão 1.0.167),
+  SHA-256 `be885f353bab97fa2b83d9f8292372339f8684d9e19ef089464f3c11dec8deb4`, assinado com
   `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
   `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
   `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave
@@ -37,8 +37,9 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`
   com `JAVA_HOME` apontando para um JDK 21 **fora do repositório**: o passo `application` do deploy
   aborta com a árvore suja se um JDK portátil for extraído dentro do projeto.
-- A 1.0.166 trouxe o watchdog e a isenção de bateria; aparelhos já instalados atualizam por cima
-  porque a assinatura não mudou. A 1.0.165 substituída tinha SHA-256
+- A 1.0.167 abre direto na tela **Impressão no celular** (a lista "Impressões deste celular"), em
+  vez da página de marketing do site; nada mudou na assinatura, então atualiza por cima. A 1.0.166
+  trouxe o watchdog e a isenção de bateria; a 1.0.165 substituída tinha SHA-256
   `ded64892421efc09cf0180df242ee9976b79b0a454f50b3371a6b64ee1cf8a08` (versionCode 3).
 - Um APK de debug anterior (versão 1.0.163, assinado pela debug keystore) foi distribuído apenas para
   teste; ele **não** atualiza para este release. Aparelhos com aquele build precisam desinstalar o

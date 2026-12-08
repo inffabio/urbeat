@@ -1,8 +1,25 @@
 import { authChildGuard, authGuard, customerGuard } from './core/guards/auth.guard';
+import { androidAppEntryGuard } from './core/guards/android-app-entry.guard';
 import { routes } from './app.routes';
 import { pendingChangesGuard } from './core/guards/pending-changes.guard';
 
 describe('app routes', () => {
+  it('opens the installed Android app on the phone print screen instead of the marketing page', () => {
+    const landingRoute = routes.find((route) => route.path === '');
+    // The phone has no seller session: the print screen must answer before the guarded /app
+    // shell does, or a freshly installed APK dead-ends on the seller login.
+    const printRouteIndex = routes.findIndex((route) => route.path === 'app/impressao/celular');
+    const appIndex = routes.findIndex((route) => route.path === 'app');
+    const printRoute = routes[printRouteIndex];
+
+    expect(landingRoute?.canActivate).toEqual([androidAppEntryGuard]);
+    expect(landingRoute?.loadComponent?.toString()).toContain('landing-page.component');
+    expect(printRouteIndex).toBeGreaterThanOrEqual(0);
+    expect(printRouteIndex).toBeLessThan(appIndex);
+    expect(printRoute?.canActivate).toBeUndefined();
+    expect(printRoute?.canActivateChild).toBeUndefined();
+    expect(printRoute?.loadComponent?.toString()).toContain('print-agent-pairing-page.component');
+  });
   it('does not expose any authenticated driver portal, login or invite route', () => {
     const driverRoutes = routes.filter((route) => route.path?.startsWith('entregador'));
 

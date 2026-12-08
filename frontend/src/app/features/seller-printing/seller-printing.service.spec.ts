@@ -418,6 +418,25 @@ describe('SellerPrintingService', () => {
     expect(payload.connectionType).toBeNull();
   });
 
+  it('sends the derived Bluetooth transport for the Android agent', async () => {
+    const service = TestBed.inject(SellerPrintingService);
+
+    await service.saveConfig({
+      ...service.config(),
+      presetId: 'generic-pos-58-bluetooth-android',
+      connectionType: 'android-bluetooth',
+      connectionTypeExplicit: false,
+      deliveryMode: 'server-agent',
+      savedMacAddress: 'AA:BB:CC:DD:EE:FF',
+    });
+
+    expect(apiServiceMock.put.mock.calls[0][1]).toEqual(expect.objectContaining({
+      connectionType: 'android-bluetooth',
+      macAddress: 'AA:BB:CC:DD:EE:FF',
+      deliveryMode: 'server-agent',
+    }));
+  });
+
   it('pins the transport the seller explicitly chose', async () => {
     const service = TestBed.inject(SellerPrintingService);
 
@@ -774,12 +793,18 @@ describe('SellerPrintingService', () => {
       total: 10,
       createdAtUtc: '2026-08-20T00:00:00.000Z',
       deliveryDriverName: 'Ana Motoboy',
+      addressStreet: 'Rua Exemplo',
+      addressNumber: '12',
+      addressComplement: 'Apartamento 42',
+      addressNeighborhood: 'Centro',
+      addressCity: 'Cidade',
       items: [],
       history: [],
     });
 
     expect(printSpy).toHaveBeenCalledWith(expect.objectContaining({
       deliveryDriverName: 'Ana Motoboy',
+      addressSummary: 'Rua Exemplo, 12, Apartamento 42, Centro, Cidade',
     }));
   });
 

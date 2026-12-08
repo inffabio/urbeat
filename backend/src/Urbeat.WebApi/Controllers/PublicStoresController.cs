@@ -2,10 +2,13 @@
 using Urbeat.Application.Interfaces;
 using Urbeat.Infrastructure.Helpers;
 using Urbeat.Infrastructure.Persistence;
+using Urbeat.Infrastructure.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using System.Text;
+using System.Text.Json;
 
 namespace Urbeat.WebApi.Controllers;
 
@@ -16,11 +19,16 @@ public sealed class PublicStoresController : ControllerBase
 {
     private readonly IStoreReadRepository _storeReadRepository;
     private readonly ApplicationDbContext _dbContext;
+    private readonly IOptions<CloudinaryOptions> _cloudinaryOptions;
 
-    public PublicStoresController(IStoreReadRepository storeReadRepository, ApplicationDbContext dbContext)
+    public PublicStoresController(
+        IStoreReadRepository storeReadRepository,
+        ApplicationDbContext dbContext,
+        IOptions<CloudinaryOptions> cloudinaryOptions)
     {
         _storeReadRepository = storeReadRepository;
         _dbContext = dbContext;
+        _cloudinaryOptions = cloudinaryOptions;
     }
 
     [HttpGet]
@@ -71,6 +79,33 @@ public sealed class PublicStoresController : ControllerBase
         }
 
         return Ok(store);
+    }
+
+    [HttpGet("by-path/{storePath}/manifest.webmanifest")]
+    [Produces("application/manifest+json")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status304NotModified)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetStoreManifest([FromRoute] string storePath, CancellationToken cancellationToken)
+    {
+        var store = await _storeReadRepository.GetPublicByPathAsync(storePath, cancellationToken);
+        if (store is null)
+        {
+            return NotFound();
+        }
+
+        var manifest = StorePwaManifestBuilder.Build(store, _cloudinaryOptions.Value.CloudName);
+        var json = JsonSerializer.Serialize(manifest, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var etag = $"\"{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(json)))}\"";
+
+        Response.Headers.CacheControl = "public, max-age=0, must-revalidate";
+        Response.Headers.ETag = etag;
+        if (Request.Headers.IfNoneMatch.Any(value => string.Equals(value, etag, StringComparison.Ordinal)))
+        {
+            return StatusCode(StatusCodes.Status304NotModified);
+        }
+
+        return Content(json, "application/manifest+json", Encoding.UTF8);
     }
 
     [HttpGet("{storeId}/delivery-check")]

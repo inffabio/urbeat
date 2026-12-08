@@ -232,7 +232,7 @@ foreach ($folder in $folders) {
     }
 }
 if ($subfolderCount -ne 48) { Fail "subpastas esperadas=48 encontradas=$subfolderCount" }
-if ($requests.Count -ne 220) { Fail "requisicoes esperadas=220 encontradas=$($requests.Count)" }
+if ($requests.Count -ne 221) { Fail "requisicoes esperadas=221 encontradas=$($requests.Count)" }
 $localPixRequests = @($requests | Where-Object Name -eq $localPixApprovalName)
 if ($localPixRequests.Count -ne 1 -or $null -ne $localPixRequests[0].Request.body -or
     $localPixRequests[0].Item.protocolProfileBehavior.followRedirects -ne $false) {

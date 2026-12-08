@@ -1,8 +1,11 @@
 import {
   describeAgentError,
   NativePrintAgentClient,
+  NativePrintAgentHistoryEntry,
   NativePrintAgentJobResult,
   NativePrintAgentStatus,
+  NATIVE_PRINT_AGENT_HISTORY_MAX_PAGE_SIZE,
+  NATIVE_PRINT_AGENT_HISTORY_PAGE_SIZE,
 } from './native-print-agent.client';
 
 const getPlatform = jest.fn<string, []>();
@@ -26,6 +29,7 @@ const plugin = {
   requestBluetoothPermission: jest.fn<Promise<{ granted: boolean; sdkInt: number; missing: string[] }>, []>(),
   checkBatteryExemption: jest.fn<Promise<{ exempt: boolean; sdkInt: number }>, []>(),
   requestBatteryExemption: jest.fn<Promise<{ exempt: boolean; sdkInt: number }>, []>(),
+  getHistory: jest.fn<Promise<{ items: NativePrintAgentHistoryEntry[] }>, [Record<string, unknown>]>(),
   addListener: jest.fn(async (eventName: string, listener: Listener) => {
     listeners.set(eventName, listener);
     return { remove: jest.fn(async () => listeners.delete(eventName)) };
@@ -59,11 +63,28 @@ const status = (overrides: Partial<NativePrintAgentStatus> = {}): NativePrintAge
   ...overrides,
 });
 
+/** jsdom lets a test replace the browser identity; the agent reads it to tell an Android browser apart. */
+const useUserAgent = (userAgent: string): void => {
+  Object.defineProperty(window.navigator, 'userAgent', { value: userAgent, configurable: true });
+  Object.defineProperty(window.navigator, 'platform', { value: '', configurable: true });
+};
+
+const originalUserAgent = window.navigator.userAgent;
+
 const jobResult = (overrides: Partial<NativePrintAgentJobResult> = {}): NativePrintAgentJobResult => ({
   cursor: 42,
   orderCode: 'URB-1042',
   outcome: 'completed',
   message: 'Impresso em 192.168.0.50:9100.',
+  ...overrides,
+});
+
+const historyEntry = (overrides: Partial<NativePrintAgentHistoryEntry> = {}): NativePrintAgentHistoryEntry => ({
+  cursor: 42,
+  orderCode: 'URB-1042',
+  outcome: 'completed',
+  message: 'Impresso em 192.168.0.50:9100.',
+  timestampUtc: '2026-12-04T17:30:00.000Z',
   ...overrides,
 });
 
@@ -73,6 +94,7 @@ describe('NativePrintAgentClient', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     listeners.clear();
+    useUserAgent(originalUserAgent);
     getPlatform.mockReturnValue('android');
     isNativePlatform.mockReturnValue(true);
     isPluginAvailable.mockReturnValue(true);
@@ -94,6 +116,25 @@ describe('NativePrintAgentClient', () => {
       getPlatform.mockReturnValue('android');
       isPluginAvailable.mockReturnValue(false);
       expect(client.isSupported()).toBe(false);
+    });
+
+    it('names the exact reason the agent cannot run here', () => {
+      expect(client.supportState()).toBe('supported');
+
+      isNativePlatform.mockReturnValue(false);
+      useUserAgent('Mozilla/5.0 (Linux; Android 14; SM-A125M) AppleWebKit/537.36');
+      expect(client.supportState()).toBe('android-browser');
+
+      useUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15');
+      expect(client.supportState()).toBe('other-platform');
+
+      isNativePlatform.mockReturnValue(true);
+      getPlatform.mockReturnValue('ios');
+      expect(client.supportState()).toBe('other-platform');
+
+      getPlatform.mockReturnValue('android');
+      isPluginAvailable.mockReturnValue(false);
+      expect(client.supportState()).toBe('plugin-missing');
     });
 
     it('refuses to pretend on a platform without the agent', async () => {
@@ -281,6 +322,74 @@ describe('NativePrintAgentClient', () => {
       listeners.get('agentStatus')?.(status({ lastErrorCode: 'LEASE_LOST' }));
 
       expect(changed).toHaveBeenCalledWith(expect.objectContaining({ lastErrorCode: 'LEASE_LOST' }));
+    });
+  });
+
+  describe('history', () => {
+    it('asks for the first page when the screen has nothing yet', async () => {
+      plugin.getHistory.mockResolvedValue({ items: [historyEntry()] });
+
+      await expect(client.getHistory()).resolves.toMatchObject({
+        items: [expect.objectContaining({ cursor: 42, orderCode: 'URB-1042' })],
+      });
+      expect(plugin.getHistory).toHaveBeenCalledWith({});
+    });
+
+    it('asks for older tickets from the cursor the screen already holds', async () => {
+      plugin.getHistory.mockResolvedValue({ items: [] });
+
+      await client.getHistory({ limit: 10, beforeCursor: 41 });
+
+      expect(plugin.getHistory).toHaveBeenCalledWith({ limit: 10, beforeCursor: 41 });
+    });
+
+    it('says there may be older tickets only when the page came back full', async () => {
+      plugin.getHistory.mockResolvedValue({ items: [historyEntry()] });
+      await expect(client.getHistory({ limit: 2 })).resolves.toMatchObject({ hasMore: false });
+
+      plugin.getHistory.mockResolvedValue({ items: [historyEntry(), historyEntry({ cursor: 41 })] });
+      await expect(client.getHistory({ limit: 2 })).resolves.toMatchObject({ hasMore: true });
+    });
+
+    it('drops a limit or cursor the phone cannot use instead of forwarding garbage', async () => {
+      plugin.getHistory.mockResolvedValue({ items: [] });
+
+      await client.getHistory({ limit: -5, beforeCursor: 0 });
+
+      expect(plugin.getHistory).toHaveBeenCalledWith({});
+    });
+
+    it('reads an unreadable payload as an empty page instead of crashing the screen', async () => {
+      plugin.getHistory.mockResolvedValue({ items: undefined as unknown as NativePrintAgentHistoryEntry[] });
+
+      await expect(client.getHistory()).resolves.toEqual({ items: [], hasMore: false });
+    });
+
+    it('clamps a page size larger than the phone can produce', async () => {
+      plugin.getHistory.mockResolvedValue({ items: [] });
+
+      await client.getHistory({ limit: 10_000 });
+
+      expect(plugin.getHistory).toHaveBeenCalledWith({ limit: NATIVE_PRINT_AGENT_HISTORY_MAX_PAGE_SIZE });
+    });
+
+    it('tells the screen to re-read the list when the agent records a ticket', async () => {
+      const changed = jest.fn();
+      await client.onHistoryChanged(changed);
+
+      listeners.get('historyChanged')?.({});
+
+      expect(changed).toHaveBeenCalledTimes(1);
+    });
+
+    it('never pretends there is a history outside the Android app', async () => {
+      getPlatform.mockReturnValue('ios');
+
+      await expect(client.getHistory()).rejects.toThrow(/so existe no app Android/);
+    });
+
+    it('exposes the same page size the phone uses by default', () => {
+      expect(NATIVE_PRINT_AGENT_HISTORY_PAGE_SIZE).toBe(20);
     });
   });
 

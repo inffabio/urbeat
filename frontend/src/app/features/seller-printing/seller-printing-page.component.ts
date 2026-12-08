@@ -4,8 +4,8 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { IonIcon } from '@ionic/angular/standalone';
 import { addIcons } from 'ionicons';
-import { alertCircleOutline, bluetoothOutline, desktopOutline, linkOutline, phonePortraitOutline, printOutline, searchOutline, serverOutline } from 'ionicons/icons';
-import { formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
+import { alertCircleOutline, bluetoothOutline, cloudDoneOutline, desktopOutline, linkOutline, phonePortraitOutline, printOutline, searchOutline, serverOutline, syncOutline } from 'ionicons/icons';
+import { formatSaoPauloDateTime, formatSaoPauloTime } from '../../core/utils/sao-paulo-date.helper';
 import { ConfigSubnavComponent } from '../seller-shell/config-subnav.component';
 import { PrinterCatalogEntry } from './printer-catalog';
 import { adapterIdForConnection, LocalAgentStatus, PrintAgentAttentionJob, PrintAgentPairingCode, PrintAgentStatus, PrintDeliveryMode, PrinterConnectionType, PrinterItemPriceLayout, PrinterPaperWidth, PrintingConfig, PrintResult, PrinterPresetResponse } from './seller-printing.models';
@@ -47,15 +47,28 @@ interface PlatformRecommendation {
   tone?: 'recommended' | 'warning';
 }
 
+/**
+ * The server answers 400 for a public/incomplete address, so that field is never sent while it is
+ * half-typed. Typing passes through "192.168.0." — only empty or private values are saveable, and
+ * the rest of the form keeps saving with the last complete address.
+ */
+function hasInvalidWifiAddress(config: PrintingConfig): boolean {
+  return config.connectionType === 'wifi'
+    && config.wifiIpAddress.length > 0
+    && !isPrivateIpv4(config.wifiIpAddress);
+}
+
 addIcons({
   'alert-circle-outline': alertCircleOutline,
   'bluetooth-outline': bluetoothOutline,
+  'cloud-done-outline': cloudDoneOutline,
   'desktop-outline': desktopOutline,
   'link-outline': linkOutline,
   'phone-portrait-outline': phonePortraitOutline,
   'print-outline': printOutline,
   'search-outline': searchOutline,
   'server-outline': serverOutline,
+  'sync-outline': syncOutline,
 });
 
 @Component({
@@ -66,27 +79,52 @@ addIcons({
   styleUrls: ['./seller-printing-page.component.scss'],
 })
 export class SellerPrintingPageComponent implements OnInit, OnDestroy {
+  /** A short burst of typing is one save, not one PUT per keystroke. */
+  private static readonly AUTOSAVE_DELAY_MS = 700;
   readonly printing = inject(SellerPrintingService);
   readonly form = signal<PrintingConfig>({ ...this.printing.config() });
   readonly testing = signal(false);
+  readonly connectingAddress = signal<string | null>(null);
+  readonly connectionError = signal<string | null>(null);
   readonly lastResult = signal<PrintResult | null>(this.printing.lastResult());
+  /** True while at least one save is in flight, so the badge never says "saved" early. */
+  readonly saving = signal(false);
+  /** Last successful sync with the server, in the device's clock (formatted in São Paulo time). */
+  readonly lastSavedAt = signal<Date | null>(null);
   /** Id of the poll that watches for the phone finishing the pairing, so it dies with the page. */
   private pairingWatch: ReturnType<typeof setInterval> | null = null;
+  /** Pending save of the text fields; cancelled by an immediate save and flushed on destroy. */
+  private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Overlapping saves: the badge only returns to "saved" when the last one finishes. */
+  private pendingSaves = 0;
+  /** True while a write is on the wire; only one leaves at a time so edit order is kept. */
+  private saveInFlight = false;
+  readonly saveFailed = signal(false);
+  /** Newest snapshot waiting for the in-flight write; a later edit replaces it. */
+  private queuedSave: { config: PrintingConfig; resolve: (saved: boolean) => void } | null = null;
   /**
    * True while the typed address is not a private IPv4. The server rejects it with 400, so the
    * field says so before anything is sent — and the rest of the screen keeps saving.
    */
-  readonly wifiIpInvalid = computed(() => {
-    const config = this.form();
-    return config.connectionType === 'wifi'
-      && config.wifiIpAddress.length > 0
-      && !isPrivateIpv4(config.wifiIpAddress);
-  });
+  readonly wifiIpInvalid = computed(() => hasInvalidWifiAddress(this.form()));
   readonly headerStatus = computed(() => {
     if (this.testing()) return 'Teste em andamento';
     if (this.lastResult()?.ok) return 'Ultimo teste concluido';
     if (this.lastResult()) return 'Ultimo teste com alerta';
     return 'Configuracao da loja atual';
+  });
+  /**
+   * Store settings save themselves — there is no "Salvar" button on this screen. The badge is the
+   * confirmation the seller gets: saving, saved (with the São Paulo time), or the local-only state
+   * when the server rejected the last write. The detailed reason stays in the existing banner.
+   */
+  readonly autosaveStatus = computed<{ label: string; tone: 'idle' | 'saving' | 'saved' | 'error' }>(() => {
+    if (this.saving()) return { label: 'Salvando...', tone: 'saving' };
+    if (this.printing.saveError()) return { label: 'Salvo neste dispositivo', tone: 'error' };
+    if (this.saveFailed()) return { label: 'Falha ao salvar', tone: 'error' };
+    const savedAt = this.lastSavedAt();
+    if (savedAt) return { label: `Salvo automaticamente · ${formatSaoPauloTime(savedAt)}`, tone: 'saved' };
+    return { label: 'Salvamento automatico ativado', tone: 'idle' };
   });
   /** The receipt preview is sized by the same column count the builders use. */
   readonly previewHint = computed(() => {
@@ -168,20 +206,47 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
   ];
 
   async ngOnInit(): Promise<void> {
+    // The seller can change a setting before the stored row answers. Those edits must survive the
+    // late load instead of being overwritten by the value read from before the change.
+    const beforeLoad = { ...this.form() };
     await Promise.all([this.printing.loadPresets(), this.printing.loadStoreConfig()]);
     await this.printing.refreshLocalAgent();
-    this.form.set({ ...this.printing.config() });
+    const keptEdits = this.applyLoadedConfig(beforeLoad);
     // A row saved before the phone channel required a printable transport can hold both: fix it on
     // load so the screen matches the transport the accepted orders will really use.
     if (this.form().deliveryMode === 'server-agent' && !this.isAgentTransport(this.form().connectionType)) {
       this.form.update((config) => this.withWifiTransport(config));
-      this.persist(this.form());
+      this.persistNow();
+    } else if (keptEdits) {
+      // The stored row was read before these edits: send the merged result so the server and the
+      // screen agree on everything, including the fields that came from the load.
+      this.persistNow();
     }
     await this.printing.loadAgentStatus();
     await this.loadAgentJobs();
   }
 
+  /**
+   * Applies the stored configuration to every field the seller did not touch while the load was in
+   * flight, and restores the edits made in the meantime. Returns whether there was any edit to send.
+   */
+  private applyLoadedConfig(beforeLoad: PrintingConfig): boolean {
+    const edited = this.form();
+    const loaded = this.printing.config();
+    const merged: PrintingConfig = { ...loaded };
+    let keptEdits = false;
+    for (const key of Object.keys(loaded) as Array<keyof PrintingConfig>) {
+      if (edited[key] === beforeLoad[key]) continue;
+      (merged as unknown as Record<string, unknown>)[key] = edited[key];
+      keptEdits = true;
+    }
+    this.form.set(merged);
+    return keptEdits;
+  }
+
   ngOnDestroy(): void {
+    // Leaving the screen must not drop the last keystrokes: the pending debounce becomes one save.
+    if (this.autosaveTimer !== null) this.flushAutosave();
     this.stopPairingWatch();
   }
 
@@ -253,7 +318,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
       paperWidth: entry.paperWidth,
       adapterId: adapterIdForConnection(entry.connectionType),
     }));
-    this.persist(this.form());
+    this.persistNow();
 
     if (entry.connectionType === 'local-agent') {
       void this.printing.refreshLocalAgent();
@@ -273,7 +338,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
       adapterId: adapterIdForConnection(preset.connectionType as PrinterConnectionType),
     });
     this.form.set(config);
-    this.persist(config);
+    this.persistNow(config);
   }
 
   /**
@@ -291,7 +356,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
         ? this.withWifiTransport(next)
         : next;
     });
-    this.persist(this.form());
+    this.persistNow();
     // Switching to the phone channel is when its failed-ticket list first becomes relevant.
     if (value === 'server-agent') void this.loadAgentJobs();
   }
@@ -305,7 +370,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
       connectionTypeExplicit: true,
       adapterId: adapterIdForConnection(value),
     }));
-    this.persist(this.form());
+    this.persistNow();
     if (value === 'local-agent') {
       void this.printing.refreshLocalAgent();
     }
@@ -313,18 +378,18 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
 
   updatePaperWidth(value: PrinterPaperWidth): void {
     this.form.update((c) => ({ ...c, paperWidth: value }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updatePrinterName(value: string): void {
     this.form.update((config) => ({ ...config, printerName: value }));
-    this.persist(this.form());
+    this.scheduleAutosave();
   }
 
   /** Store name printed in the receipt header; the printer name is only the fallback. */
   updateStoreName(value: string): void {
     this.form.update((config) => ({ ...config, storeName: value }));
-    this.persist(this.form());
+    this.scheduleAutosave();
   }
 
   /**
@@ -338,7 +403,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
     const address = this.form().wifiIpAddress;
     if (address.length > 0 && !isPrivateIpv4(address)) return;
 
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updateWifiPort(value: number | string): void {
@@ -347,27 +412,27 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
       ...config,
       wifiPort: Number.isFinite(port) && port >= 1 && port <= 65535 ? port : config.wifiPort,
     }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updateItemPriceLayout(value: PrinterItemPriceLayout): void {
     this.form.update((config) => ({ ...config, itemPriceLayout: value }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updateCopies(value: number): void {
     this.form.update((c) => ({ ...c, copies: value >= 1 && value <= 5 ? value : 1 }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updateFlag(key: ReceiptFlagKey, value: boolean): void {
     this.form.update((c) => ({ ...c, [key]: value }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
   updateFooter(value: string): void {
     this.form.update((c) => ({ ...c, footerText: value }));
-    this.persist(this.form());
+    this.scheduleAutosave();
   }
 
   async scanDevices(): Promise<void> {
@@ -375,17 +440,35 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
   }
 
   async connectDevice(mac: string): Promise<void> {
-    await this.printing.connectToPrinter(mac);
-    this.lastResult.set({
-      ok: true,
-      mode: 'android-bluetooth',
-      message: 'Conectado a impressora.',
-      printedAtUtc: new Date().toISOString(),
-    });
+    if (this.connectingAddress()) return;
+    this.connectingAddress.set(mac);
+    this.connectionError.set(null);
+    try {
+      await this.printing.connectToPrinter(mac);
+      const agentMode = this.form().deliveryMode === 'server-agent';
+      if (agentMode) await this.printing.disconnectPrinter();
+      this.form.update((config) => ({ ...config, savedMacAddress: mac }));
+      void this.persistNow();
+      this.lastResult.set({
+        ok: true,
+        mode: 'android-bluetooth',
+        message: agentMode ? 'Impressora selecionada para o celular.' : 'Conectado a impressora.',
+        printedAtUtc: new Date().toISOString(),
+      });
+    } catch (error) {
+      this.connectionError.set((error as Error).message);
+      this.lastResult.set({ ok: false, mode: 'android-bluetooth', message: (error as Error).message, printedAtUtc: new Date().toISOString() });
+    } finally {
+      this.connectingAddress.set(null);
+    }
   }
 
   async disconnectDevice(): Promise<void> {
-    await this.printing.disconnectPrinter();
+    try {
+      await this.printing.disconnectPrinter();
+    } catch (error) {
+      this.lastResult.set({ ok: false, mode: 'android-bluetooth', message: (error as Error).message, printedAtUtc: new Date().toISOString() });
+    }
   }
 
   async openBluetoothSettings(): Promise<void> {
@@ -403,7 +486,7 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
 
   async testPrint(): Promise<void> {
     if (this.testing()) return;
-    this.persist(this.form());
+    this.persistNow();
     this.testing.set(true);
     try {
       const result = await this.printing.printTestReceipt();
@@ -508,11 +591,93 @@ export class SellerPrintingPageComponent implements OnInit, OnDestroy {
 
   selectLocalAgentPrinter(printerName: string): void {
     this.form.update((config) => ({ ...config, printerName }));
-    this.persist(this.form());
+    this.persistNow();
   }
 
-  private persist(config: PrintingConfig): void {
-    this.printing.saveConfig(config);
+  /** Saves the latest form now, cancelling any pending text debounce so no stale PUT follows. */
+  private persistNow(config: PrintingConfig = this.form()): Promise<boolean> {
+    this.cancelAutosave();
+    return this.persist(config);
+  }
+
+  /** Debounced save for the free-text fields: typing pauses become one write of the newest form. */
+  private scheduleAutosave(): void {
+    this.cancelAutosave();
+    this.autosaveTimer = setTimeout(() => {
+      this.autosaveTimer = null;
+      void this.persist(this.form());
+    }, SellerPrintingPageComponent.AUTOSAVE_DELAY_MS);
+  }
+
+  private cancelAutosave(): void {
+    if (this.autosaveTimer === null) return;
+    clearTimeout(this.autosaveTimer);
+    this.autosaveTimer = null;
+  }
+
+  /** Runs the pending debounce immediately — used when the page is left mid-typing. */
+  private flushAutosave(): void {
+    this.cancelAutosave();
+    void this.persist(this.form());
+  }
+
+  private persist(config: PrintingConfig): Promise<boolean> {
+    // A half-typed Wi-Fi address never leaves: the last complete address rides along so the rest
+    // of the screen keeps saving and the store's printer is not blanked while the seller types.
+    const snapshot = this.sanitizeWifiAddress(config);
+    if (this.saveInFlight) {
+      // Latest wins: the previous queued snapshot is already contained in this newer one.
+      this.queuedSave?.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        this.queuedSave = { config: snapshot, resolve };
+      });
+    }
+    return this.startSave(snapshot);
+  }
+
+  /** Sends one snapshot and starts the queued one when it settles, so writes keep the edit order. */
+  private startSave(config: PrintingConfig): Promise<boolean> {
+    this.saveInFlight = true;
+    this.pendingSaves++;
+    this.saving.set(true);
+
+    // `saveConfig` reports failures through `saveError` instead of rejecting; a mock or a future
+    // adapter that rejects must still release the badge, so both paths settle the same way.
+    const settle = (saved: boolean): boolean => {
+      this.pendingSaves = Math.max(0, this.pendingSaves - 1);
+      // Only the last in-flight save may announce the outcome; an earlier success would claim
+      // "saved" while the newest value is still on the wire.
+      if (this.pendingSaves === 0) {
+        this.saving.set(false);
+        this.saveFailed.set(!saved);
+        if (saved) this.lastSavedAt.set(new Date());
+      }
+      return saved;
+    };
+
+    const finish = (saved: boolean): boolean => {
+      this.saveInFlight = false;
+      const queued = this.queuedSave;
+      this.queuedSave = null;
+      // Start the queued write before settling, so the badge never blinks "saved" between them.
+      if (queued) void this.startSave(queued.config).then(queued.resolve, () => queued.resolve(false));
+      return settle(saved);
+    };
+
+    return Promise.resolve(this.printing.saveConfig(config)).then(
+      (saved) => finish(saved),
+      () => finish(false),
+    );
+  }
+
+  /**
+   * The server answers 400 for a public or incomplete address, so the snapshot carries the last
+   * address the store saved instead of what is still being typed.
+   */
+  private sanitizeWifiAddress(config: PrintingConfig): PrintingConfig {
+    if (!hasInvalidWifiAddress(config)) return config;
+    const stored = this.printing.config().wifiIpAddress;
+    return { ...config, wifiIpAddress: isPrivateIpv4(stored) ? stored : '' };
   }
 
   isRecommendedPreset(preset: PrinterPresetResponse): boolean {
