@@ -522,7 +522,7 @@ export class SellerPrintingService {
 
     const addressParts = [
       details.addressStreet, details.addressNumber, details.addressComplement,
-      details.addressNeighborhood, details.addressCity,
+      details.addressNeighborhood, details.addressCity, details.addressReference,
     ].filter(Boolean).join(', ');
 
     const deliveryDriverName = (options?.deliveryDriverName ?? details.deliveryDriverName ?? '').trim();
@@ -539,6 +539,8 @@ export class SellerPrintingService {
       status: details.status,
       itemsSummary: details.items?.map((item) => `${item.quantity}x ${item.productName}`).join(', '),
       items,
+      subtotal: details.subtotal,
+      deliveryFee: details.deliveryFee,
       total: details.total,
       createdAtUtc: details.createdAtUtc,
       addressSummary: addressParts || undefined,

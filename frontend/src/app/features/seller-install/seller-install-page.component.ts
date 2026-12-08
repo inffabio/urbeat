@@ -137,20 +137,20 @@ export class SellerInstallPageComponent {
       number: '02',
       title: 'Baixe o APK',
       detail:
-        'No início desta página, toque em Baixar aplicativo Android e confirme o download. Se o link abrir dentro de outro app, como Instagram ou WhatsApp, escolha Abrir no Chrome.',
+        'No início desta página, toque em Baixar aplicativo Android e confirme o download. Depois toque em Abrir na mensagem ou notificação do Chrome. Se ela não aparecer, abra o menu do Chrome > Downloads e toque no APK. Se estiver em outro app, escolha Abrir no Chrome.',
     },
     {
       number: '03',
-      title: 'Autorize o Chrome a instalar apps desconhecidos',
+      title: 'Autorize a instalação, se solicitado',
       detail:
-        'Ao abrir o arquivo, o Android mostra o aviso de segurança e leva direto às permissões do Chrome. Ative Permitir desta fonte. Se a tela não aparecer, o caminho manual, que varia por fabricante, é',
+        'Se o Android pedir autorização para instalar apps desconhecidos, acesse as configurações indicadas, ative Permitir desta fonte e volte à instalação. Se precisar encontrar essa opção manualmente, o caminho varia por fabricante e pode ser',
       path: 'Configurações > Apps (em versões antigas, Apps e notificações) > Acesso especial > Instalar apps desconhecidos > Chrome',
     },
     {
       number: '04',
-      title: 'Confirme no Play Protect',
+      title: 'Confirme a instalação',
       detail:
-        'Se o Play Protect avisar que o app não é reconhecido, toque em Instalar mesmo assim, ou no botão equivalente como Instalar ou Continuar. O ícone do urbeat aparece na tela inicial quando a instalação termina.',
+        'Toque em Instalar. Se o Play Protect exibir um aviso, confira as informações e siga as opções apresentadas para continuar. Ao terminar, abra o aplicativo para fazer o pareamento.',
     },
     {
       number: '05',

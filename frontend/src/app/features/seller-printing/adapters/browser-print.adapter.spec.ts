@@ -54,6 +54,20 @@ describe('BrowserPrintAdapter', () => {
     expect(html).toContain('X-Burger');
   });
 
+  it('prints subtotal and delivery fee from the order', async () => {
+    await adapter.printOrder({ code: 'ABC123', fulfillmentType: 1, subtotal: 28, deliveryFee: 5, total: 33, createdAtUtc: '2026-07-30T14:00:00Z' }, defaultConfig);
+    const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
+    expect(html).toMatch(/Subtotal R\$\s?28,00/);
+    expect(html).toMatch(/Entrega R\$\s?5,00/);
+  });
+
+  it('keeps padding inside the paper width and wraps long text', async () => {
+    await adapter.printOrder({ code: 'ABC123', total: 30, createdAtUtc: '2026-07-30T14:00:00Z' }, defaultConfig);
+    const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
+    expect(html).toContain('box-sizing: border-box');
+    expect(html).toContain('overflow-wrap: anywhere');
+  });
+
   it('prints the assigned motoboy name when informed', async () => {
     await adapter.printOrder({
       code: 'ABC123', customerName: 'Joao', deliveryDriverName: 'Ana Motoboy',
@@ -121,13 +135,21 @@ describe('BrowserPrintAdapter', () => {
     expect(html).not.toContain('COZINHA');
   });
 
+  it('gives the highlighted order code readable spacing', async () => {
+    await adapter.printOrder({ code: 'ABC123', total: 30, createdAtUtc: new Date().toISOString() }, defaultConfig);
+    const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
+    expect(html).toContain('letter-spacing: 1px');
+    expect(html).toContain('font-weight:700');
+    expect(html).not.toContain('font-weight:900');
+  });
+
   it('applies highlight to order code when enabled', async () => {
     await adapter.printOrder({
       code: 'ABC123', total: 30, createdAtUtc: new Date().toISOString(),
     }, { ...defaultConfig, highlightOrderNumber: true });
 
     const html = popupSpy.mock.results[0].value.document.write.mock.calls[0][0] as string;
-    expect(html).toContain('font-weight:900');
+    expect(html).toContain('font-size:22px;font-weight:700');
   });
 
   it('uses smaller code without highlight when disabled', async () => {

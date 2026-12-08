@@ -9,8 +9,6 @@ export interface ItemDetailLine {
 
 const MAX_ITEM_NAME_LENGTH = 120;
 const MAX_VARIATION_LENGTH = 40;
-const MAX_OPTION_NAME_LENGTH = 60;
-const MAX_OPTION_LINES = 4;
 const MAX_ITEM_NOTE_LENGTH = 160;
 const MAX_NOTE_LINES = 2;
 const MAX_WEIGHT_GRAMS = 999_999;
@@ -72,7 +70,7 @@ export function toPrintableItem(item: OrderItem): PrintableOrderItem {
   const variationName = sanitizeText(item.variationName, MAX_VARIATION_LENGTH);
   const notes = sanitizeText(item.notes, MAX_ITEM_NOTE_LENGTH);
   const optionNames = optionNamesFor(item)
-    .map((name) => sanitizeText(name, MAX_OPTION_NAME_LENGTH))
+    .map((name) => sanitizeText(name, name.length))
     .filter((name) => name.length > 0);
 
   const printable: PrintableOrderItem = {
@@ -93,7 +91,7 @@ export function toPrintableItem(item: OrderItem): PrintableOrderItem {
  * Detail lines printed between the item name and its price line. Kept separate from the adapter so
  * the ESC/POS and browser renderers share one source of truth for the text.
  *
- * `width` is the ESC/POS column count (32/48); when given, each line is truncated to fit. The
+ * `width` is the ESC/POS column count (32/48); when given, options wrap to fit. The
  * browser renderer omits it and lets CSS wrap.
  *
  * `includeOptions` mirrors the store's receipt toggle: the options block can be suppressed, but the
@@ -107,28 +105,19 @@ export function buildItemDetailLines(
   const lines: ItemDetailLine[] = [];
   // ESC/POS trades columns for indentation; the browser gets its indent from CSS padding.
   const indent = width === undefined ? '' : '  ';
-  const optionBudget = width === undefined
-    ? MAX_OPTION_NAME_LENGTH
-    : Math.max(8, width - indent.length - 2);
-
+  const prefix = `${indent}+ `;
   const options = includeOptions
     ? (item.optionNames ?? [])
-      .map((option) => sanitizeText(option, MAX_OPTION_NAME_LENGTH))
+      .map((option) => sanitizeText(option, option.length))
       .filter((option) => option.length > 0)
     : [];
 
-  for (const option of options.slice(0, MAX_OPTION_LINES)) {
-    lines.push({
-      text: fitWidth(`${indent}+ ${markCut(option, optionBudget)}`, width),
+  for (const option of options) {
+    const body = width === undefined ? [option] : wrapWords(option, Math.max(1, width - prefix.length), 0);
+    body.forEach((part, index) => lines.push({
+      text: (index === 0 ? prefix : ' '.repeat(prefix.length)) + part,
       emphasis: false,
-    });
-  }
-
-  if (options.length > MAX_OPTION_LINES) {
-    lines.push({
-      text: fitWidth(`${indent}(+${options.length - MAX_OPTION_LINES} opcoes nao impressas)`, width),
-      emphasis: false,
-    });
+    }));
   }
 
   const note = sanitizeText(item.notes, MAX_ITEM_NOTE_LENGTH);
@@ -346,8 +335,3 @@ export function truncateToWidth(value: string, width: number): string {
   return markCut(value, width);
 }
 
-/** Truncates to the paper width, marking the cut so nothing disappears silently. */
-function fitWidth(value: string, width: number | undefined): string {
-  if (width === undefined) return value;
-  return markCut(value, width);
-}

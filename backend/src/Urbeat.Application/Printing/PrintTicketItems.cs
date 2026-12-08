@@ -14,8 +14,6 @@ public static class PrintTicketItems
 {
     private const int MaxItemNameLength = 120;
     private const int MaxVariationLength = 40;
-    private const int MaxOptionNameLength = 60;
-    private const int MaxOptionLines = 4;
     private const int MaxItemNoteLength = 160;
     private const int MaxNoteLines = 2;
     private const int MaxUnitPrice = 9_999_999;
@@ -82,25 +80,22 @@ public static class PrintTicketItems
     {
         var lines = new List<ItemDetailLine>();
         const string indent = "  ";
-        var optionBudget = Math.Max(8, width - indent.Length - 2);
-
+        var optionPrefix = $"{indent}+ ";
         var options = includeOptions
             ? item.OptionNames
-                .Select(option => PrintTicketText.Sanitize(option, MaxOptionNameLength))
+                .Select(option => PrintTicketText.Sanitize(option, option.Length))
                 .Where(option => option.Length > 0)
                 .ToList()
             : new List<string>();
 
-        foreach (var option in options.Take(MaxOptionLines))
+        foreach (var option in options)
         {
-            lines.Add(new ItemDetailLine(FitWidth($"{indent}+ {Truncate(option, optionBudget)}", width), false));
-        }
-
-        if (options.Count > MaxOptionLines)
-        {
-            lines.Add(new ItemDetailLine(
-                FitWidth($"{indent}(+{options.Count - MaxOptionLines} opcoes nao impressas)", width),
-                false));
+            var body = PrintTicketText.WrapWords(option, Math.Max(1, width - optionPrefix.Length), 0);
+            for (var index = 0; index < body.Count; index++)
+            {
+                var linePrefix = index == 0 ? optionPrefix : new string(' ', optionPrefix.Length);
+                lines.Add(new ItemDetailLine(linePrefix + body[index], false));
+            }
         }
 
         var note = PrintTicketText.Sanitize(item.Notes, MaxItemNoteLength);
@@ -124,8 +119,4 @@ public static class PrintTicketItems
 
         return lines;
     }
-
-    private static string Truncate(string value, int budget) => PrintTicketText.TruncateToWidth(value, budget);
-
-    private static string FitWidth(string value, int width) => PrintTicketText.TruncateToWidth(value, width);
 }

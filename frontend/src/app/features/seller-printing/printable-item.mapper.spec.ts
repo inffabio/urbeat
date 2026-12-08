@@ -161,7 +161,7 @@ describe('printable-item.mapper', () => {
       expect(lines).toEqual([{ text: '! SEM CEBOLA', emphasis: true }]);
     });
 
-    it('caps the option lines and marks the dropped ones', () => {
+    it('prints every option even when there are more than four', () => {
       const lines = buildItemDetailLines({
         name: 'X-Burger',
         quantity: 1,
@@ -170,15 +170,17 @@ describe('printable-item.mapper', () => {
       });
 
       expect(lines.map((line) => line.text)).toEqual([
-        '+ A', '+ B', '+ C', '+ D', '(+2 opcoes nao impressas)',
+        '+ A', '+ B', '+ C', '+ D', '+ E', '+ F',
       ]);
     });
 
-    it('truncates a long option name with an ellipsis', () => {
-      const lines = buildItemDetailLines({ name: 'X-Burger', quantity: 1, unitPrice: 25, optionNames: ['X'.repeat(90)] });
-
-      expect(lines[0].text.length).toBeLessThanOrEqual(62);
-      expect(lines[0].text.endsWith('...')).toBe(true);
+    it.each([32, 48])('preserves and wraps a long option at width %i', (width) => {
+      const option = 'X'.repeat(90);
+      const mapped = toPrintableItem(orderItem({ additionalNames: option }));
+      expect(mapped.optionNames).toEqual([option]);
+      const lines = buildItemDetailLines(mapped, width);
+      expect(lines.every((line) => line.text.length <= width)).toBe(true);
+      expect(lines.map((line) => line.text.replace(/^\s*(?:\+ )?/, '')).join('')).toBe(option);
     });
 
     it('fits every line within the ESC/POS width and indents the detail', () => {
@@ -192,7 +194,7 @@ describe('printable-item.mapper', () => {
 
       expect(lines.every((line) => line.text.length <= 32)).toBe(true);
       expect(lines[0].text.startsWith('  + ')).toBe(true);
-      expect(lines[0].text.endsWith('...')).toBe(true);
+      expect(lines.map((line) => line.text).join(' ')).toContain('pimenta');
       // The note occupies two lines at 32 columns; the continuation keeps the first line's indent.
       expect(lines.slice(-2)).toEqual([
         { text: '  ! SEM CEBOLA E SEM TOMATE POR', emphasis: true },

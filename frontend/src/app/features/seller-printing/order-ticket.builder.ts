@@ -155,6 +155,10 @@ export function buildOrderTicketLines(
   lines.push({ text: '-'.repeat(width), align: 'left' });
   lines.push(...itemLines(order, config, width));
   lines.push({ text: '-'.repeat(width), align: 'left' });
+  if (order.subtotal != null) lines.push({ text: `Subtotal ${formatBrl(order.subtotal)}`, align: 'right' });
+  if (order.fulfillmentType === FulfillmentType.Delivery && order.deliveryFee != null) {
+    lines.push({ text: `Entrega ${formatBrl(order.deliveryFee)}`, align: 'right' });
+  }
   lines.push({ text: `TOTAL ${formatBrl(order.total)}`, align: 'right', bold: true });
   lines.push({ text: '-'.repeat(width), align: 'left' });
 

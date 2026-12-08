@@ -14,7 +14,6 @@ public static class PrintOrderMapper
 {
     private const int MaxItemNameLength = 120;
     private const int MaxVariationLength = 40;
-    private const int MaxOptionNameLength = 60;
     private const int MaxItemNoteLength = 160;
 
     public static PrintTicketConfig ToConfig(StorePrinterConfig config, string? storeName) => new()
@@ -61,6 +60,8 @@ public static class PrintOrderMapper
         PaymentMethod = (int)order.PaymentMethod,
         ItemsSummary = BuildItemsSummary(items),
         Items = items.Select(ToPrintableItem).ToList(),
+        Subtotal = (double)order.Subtotal,
+        DeliveryFee = (double)order.DeliveryFee,
         Total = (double)order.Total,
         AddressSummary = BuildAddressSummary(order),
         Notes = order.Notes
@@ -71,7 +72,7 @@ public static class PrintOrderMapper
         var variationName = PrintTicketText.Sanitize(item.VariationName, MaxVariationLength);
         var notes = PrintTicketText.Sanitize(item.Notes, MaxItemNoteLength);
         var optionNames = OptionNamesFor(item)
-            .Select(name => PrintTicketText.Sanitize(name, MaxOptionNameLength))
+            .Select(name => PrintTicketText.Sanitize(name, name.Length))
             .Where(name => name.Length > 0)
             .ToList();
 
@@ -137,7 +138,7 @@ public static class PrintOrderMapper
     /// <summary>Address fields in the same order as the dashboard.</summary>
     private static string? BuildAddressSummary(Order order)
     {
-        var parts = new[] { order.AddressStreet, order.AddressNumber, order.AddressComplement, order.AddressNeighborhood, order.AddressCity }
+        var parts = new[] { order.AddressStreet, order.AddressNumber, order.AddressComplement, order.AddressNeighborhood, order.AddressCity, order.AddressReference }
             .Where(part => !string.IsNullOrEmpty(part));
 
         var summary = string.Join(", ", parts);

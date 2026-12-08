@@ -798,13 +798,18 @@ describe('SellerPrintingService', () => {
       addressComplement: 'Apartamento 42',
       addressNeighborhood: 'Centro',
       addressCity: 'Cidade',
+      addressState: 'SP',
+      addressPostalCode: '12345-678',
+      addressReference: 'Perto da praça',
       items: [],
       history: [],
     });
 
     expect(printSpy).toHaveBeenCalledWith(expect.objectContaining({
       deliveryDriverName: 'Ana Motoboy',
-      addressSummary: 'Rua Exemplo, 12, Apartamento 42, Centro, Cidade',
+      subtotal: 10,
+      deliveryFee: 0,
+      addressSummary: 'Rua Exemplo, 12, Apartamento 42, Centro, Cidade, Perto da praça',
     }));
   });
 

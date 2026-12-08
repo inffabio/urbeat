@@ -166,6 +166,10 @@ public static class PrintTicketLayout
         lines.Add(new TicketLine(new string('-', width)));
         AppendItemLines(lines, order, config, width);
         lines.Add(new TicketLine(new string('-', width)));
+        if (order.Subtotal is { } subtotal)
+            lines.Add(new TicketLine($"Subtotal {PrintTicketText.FormatBrl(subtotal)}", TicketAlign.Right));
+        if (order.FulfillmentType == FulfillmentDelivery && order.DeliveryFee is { } deliveryFee)
+            lines.Add(new TicketLine($"Entrega {PrintTicketText.FormatBrl(deliveryFee)}", TicketAlign.Right));
         lines.Add(new TicketLine($"TOTAL {PrintTicketText.FormatBrl(order.Total)}", TicketAlign.Right, Bold: true));
         lines.Add(new TicketLine(new string('-', width)));
 

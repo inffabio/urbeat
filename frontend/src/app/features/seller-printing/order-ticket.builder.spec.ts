@@ -38,6 +38,14 @@ const order: PrintableOrder = {
 const texts = (lines: ReturnType<typeof buildOrderTicketLines>): string[] => lines.map((line) => line.text);
 
 describe('order-ticket.builder', () => {
+  it('prints the authoritative subtotal and delivery fee before the total', () => {
+    const pricedOrder = { ...order, subtotal: 28, deliveryFee: 5 };
+    const lines = texts(buildOrderTicketLines(pricedOrder, config, ''));
+    expect(lines).toContain('Subtotal R$ 28,00');
+    expect(lines).toContain('Entrega R$ 5,00');
+    expect(lines).toContain('TOTAL R$ 33,00');
+  });
+
   describe('labels', () => {
     it('maps every payment method to the same text the .NET agent prints', () => {
       expect(paymentLabel(PaymentMethod.PixOnline)).toBe('Pix online');

@@ -173,6 +173,8 @@ export interface PrintableOrder {
   status?: OrderStatus;
   itemsSummary?: string;
   items?: PrintableOrderItem[];
+  subtotal?: number;
+  deliveryFee?: number;
   total: number;
   createdAtUtc: string;
   addressSummary?: string;

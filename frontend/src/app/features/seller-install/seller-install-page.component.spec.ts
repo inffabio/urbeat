@@ -74,7 +74,7 @@ describe('SellerInstallPageComponent', () => {
     expect(steps).toHaveLength(7);
     expect(steps[0]).toContain('Abra esta página no celular');
     expect(steps[2]).toContain('Instalar apps desconhecidos');
-    expect(steps[3]).toContain('Instalar mesmo assim');
+    expect(steps[3]).toContain('Confirme a instalação');
     expect(steps[4]).toContain('/app/impressao/celular');
     expect(steps[5]).toContain('notificações');
     expect(steps[5]).toContain('perto da bateria');

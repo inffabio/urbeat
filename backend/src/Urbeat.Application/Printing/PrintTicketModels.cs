@@ -47,6 +47,10 @@ public sealed class PrintableOrder
 
     public IReadOnlyList<PrintableOrderItem> Items { get; init; } = [];
 
+    public double? Subtotal { get; init; }
+
+    public double? DeliveryFee { get; init; }
+
     public double Total { get; init; }
 
     public string? AddressSummary { get; init; }

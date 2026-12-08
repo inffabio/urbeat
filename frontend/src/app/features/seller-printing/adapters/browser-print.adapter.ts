@@ -59,7 +59,7 @@ export class BrowserPrintAdapter extends PrinterAdapter {
     for (let via = 0; via < config.copies; via++) {
       for (const role of roles) {
         const codeSize = config.highlightOrderNumber ? '22px' : '16px';
-        const codeWeight = config.highlightOrderNumber ? '900' : '700';
+        const codeWeight = config.highlightOrderNumber ? '700' : '400';
         const meta = this.buildMetaLine(order);
         const tags = this.buildTagsLine(order, config.printAddress);
 
@@ -111,6 +111,10 @@ export class BrowserPrintAdapter extends PrinterAdapter {
         }
 
         parts.push(this.tag('div', { cls: 'line' }));
+        if (order.subtotal != null) parts.push(this.tag('p', { align: 'right' }, `Subtotal ${this.formatBRL(order.subtotal)}`));
+        if (order.fulfillmentType === FulfillmentType.Delivery && order.deliveryFee != null) {
+          parts.push(this.tag('p', { align: 'right' }, `Entrega ${this.formatBRL(order.deliveryFee)}`));
+        }
         parts.push(this.tag('p', { align: 'right', size: '17px', weight: '700' }, `Total ${this.formatBRL(order.total)}`));
 
         if (config.footerText) {
@@ -175,8 +179,8 @@ export class BrowserPrintAdapter extends PrinterAdapter {
   private posStyles(paperWidth: string): string {
     return `
       @page { size: ${paperWidth} auto; margin: 0; }
-      body { font-family: 'Courier New', monospace; margin: 0; padding: 6px 8px; font-size: 12px; color: #000; background: #fff; }
-      h1 { margin: 2px 0; }
+      body { box-sizing: border-box; overflow-wrap: anywhere; font-family: 'Courier New', monospace; margin: 0; padding: 6px 8px; font-size: 12px; color: #000; background: #fff; }
+      h1 { margin: 2px 0; letter-spacing: 1px; }
       h2 { margin: 2px 0 4px; }
       .line { border-top: 1px dashed #333; margin: 6px 0; }
       p { margin: 2px 0; line-height: 1.35; }
