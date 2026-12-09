@@ -26,8 +26,8 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   entra no repositório. Ele assina com o keystore de release configurado em
   `frontend/android/keystore.properties` (fora do Git) e só atualiza uma instalação anterior com a
   mesma assinatura. O build de release falha de propósito se `keystore.properties` não existir.
-- **APK de release preparado em 2026-12-08** (`com.urbeat.app`, versionCode 6, versão 1.0.168),
-  SHA-256 `04a8ad2e447a64a26d2a6f6dcea80224dfc6626dd44c799ecf3c013c7765d023`, assinado com
+- **APK de release preparado em 2026-12-08** (`com.urbeat.app`, versionCode 7, versão 1.0.169),
+  SHA-256 `e2a9232cb23d00cbe9d2c7c4e7b54d3ea90753464643532681688891ce0a6225`, assinado com
   `CN=urbeat, OU=Print Agent, O=urbeat, C=BR`. O keystore PKCS12 fica fora do Git em
   `~/.urbeat-keys/print-agent-release/urbeat-release.jks` e a senha em
   `frontend/android/keystore.properties` (gitignored). **Os dois precisam de backup**: sem essa chave
@@ -37,6 +37,9 @@ Este diretório é o conteúdo servido em `/downloads/`, pelo mesmo domínio do 
   `versionName` juntos em `frontend/android/app/build.gradle` e rode `./gradlew assembleRelease`
   com `JAVA_HOME` apontando para um JDK 21 **fora do repositório**: o passo `application` do deploy
   aborta com a árvore suja se um JDK portátil for extraído dentro do projeto.
+- A 1.0.169 traz o novo visual dos botões de **Dispositivos Bluetooth** (pílulas com hierarquia
+  primária/secundária, empilhadas em telas de celular) e o cupom 58 mm com o endereço completo em
+  várias linhas. A 1.0.168 havia sido empacotada antes dessas mudanças, por isso sua data é anterior.
 - A 1.0.167 abre direto na tela **Impressão no celular** (a lista "Impressões deste celular"), em
   vez da página de marketing do site; nada mudou na assinatura, então atualiza por cima. A 1.0.166
   trouxe o watchdog e a isenção de bateria; a 1.0.165 substituída tinha SHA-256
