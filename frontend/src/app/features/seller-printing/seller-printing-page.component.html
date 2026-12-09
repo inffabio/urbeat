@@ -215,13 +215,19 @@
         <div class="device-section">
           <h3>Dispositivos Bluetooth</h3>
           <div class="bt-actions">
-            <button type="button" class="secondary" (click)="scanDevices()" [disabled]="btState === 'scanning'">
-              <ion-icon name="search-outline" />
-              {{ btState === 'scanning' ? 'Buscando...' : 'Buscar impressoras' }}
+            <button
+              type="button"
+              class="secondary bt-action-primary"
+              [class.is-scanning]="btState === 'scanning'"
+              (click)="scanDevices()"
+              [disabled]="btState === 'scanning'"
+            >
+              <ion-icon name="search-outline" aria-hidden="true" />
+              <span>{{ btState === 'scanning' ? 'Buscando...' : 'Buscar impressoras' }}</span>
             </button>
             <button type="button" class="secondary" (click)="openBluetoothSettings()">
-              <ion-icon name="bluetooth-outline" />
-              Configuracoes Bluetooth
+              <ion-icon name="bluetooth-outline" aria-hidden="true" />
+              <span>Configuracoes Bluetooth</span>
             </button>
           </div>
 
@@ -278,8 +284,8 @@
           <p class="muted">Selecione uma impressora instalada na maquina da loja. Esse e o modo automatico preferencial para desktop quando o agente estiver disponivel.</p>
           <div class="bt-actions">
             <button type="button" class="secondary" (click)="refreshLocalAgent()">
-              <ion-icon name="server-outline" />
-              Atualizar agente local
+              <ion-icon name="server-outline" aria-hidden="true" />
+              <span>Atualizar agente local</span>
             </button>
           </div>
         </div>

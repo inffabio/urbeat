@@ -601,15 +601,99 @@ input.is-invalid {
   }
 }
 
+/* Bluetooth and agent actions: pill buttons that read as one system — full-width on phones,
+   content-sized once the settings column has room. The scan action carries the brand tint; the
+   support action stays quiet so the hierarchy is obvious at a glance. */
 .bt-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 
-  button {
+  > button {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    flex: 0 1 auto;
+    gap: 8px;
+    min-width: 0;
+    min-height: 44px;
+    border-radius: 999px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1.2;
+    padding: 0 18px;
+    text-align: center;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+
+    ion-icon {
+      flex: 0 0 auto;
+      font-size: 18px;
+    }
+
+    span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--app-brand, #d54a51);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    &:not(:disabled):active {
+      transform: translateY(1px);
+    }
+  }
+
+  > .secondary ion-icon {
+    color: var(--app-brand, #d54a51);
+  }
+
+  /* Primary action of the section: soft brand pill, dark brand text (5:1 on the tint). */
+  > .bt-action-primary {
+    border: 1px solid color-mix(in srgb, var(--app-brand, #d54a51) 38%, white);
+    background: var(--app-brand-soft, #fdecee);
+    color: var(--app-brand-dark, #b63a41);
+
+    ion-icon {
+      color: currentColor;
+    }
+  }
+
+  @media (hover: hover) {
+    > .secondary:not(:disabled):hover {
+      border-color: var(--app-border-medium, #d6d0cc);
+      background: var(--app-bg-warm, #fbf7f2);
+    }
+
+    > .bt-action-primary:not(:disabled):hover {
+      border-color: var(--app-brand, #d54a51);
+      background: color-mix(in srgb, var(--app-brand, #d54a51) 16%, white);
+    }
+  }
+
+  /* Scanning keeps the label change and adds a quiet pulse so the tap has visible feedback. */
+  > .is-scanning {
+    cursor: progress;
+    opacity: 0.8;
+
+    ion-icon {
+      animation: bt-action-pulse 1s ease-in-out infinite;
+    }
+  }
+}
+
+@keyframes bt-action-pulse {
+  50% {
+    opacity: 0.35;
   }
 }
 
@@ -760,7 +844,8 @@ input.is-invalid {
 
 /* The badge keeps its label without the spin; the text already says "Salvando...". */
 @media (prefers-reduced-motion: reduce) {
-  .autosave-pill[data-tone='saving'] ion-icon {
+  .autosave-pill[data-tone='saving'] ion-icon,
+  .bt-actions > .is-scanning ion-icon {
     animation: none;
   }
 }
@@ -772,6 +857,11 @@ input.is-invalid {
 
   .actions {
     flex-direction: column;
+  }
+
+  /* One action per line on phones: the labels are long and never truncate. */
+  .bt-actions > button {
+    flex: 1 1 100%;
   }
 
   .local-agent-status {
