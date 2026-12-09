@@ -142,7 +142,7 @@
     <div class="download-priority-row">
       <div class="download-priority-copy">
         <strong>Windows via MSI, Linux no padrão CUPS</strong>
-        <p>No Windows, instale o driver da POS-58 e use o MSI para instalar o serviço. O ZIP é apenas fallback técnico. No Linux, siga o fluxo oficial com CUPS + local-agent.</p>
+        <p>No Windows, siga o passo a passo abaixo, começando pelo driver da POS-58. O ZIP é apenas fallback técnico. No Linux, o fluxo oficial é CUPS + local-agent.</p>
       </div>
       <div class="download-priority-actions">
         <a class="seller-dark-button" [href]="pos58DriverHref" download>Driver Windows da POS-58</a>
@@ -150,8 +150,37 @@
       </div>
     </div>
 
+    <section class="windows-install-block" aria-labelledby="windows-install-title">
+      <div class="windows-install-head">
+        <h3 id="windows-install-title">Impressão no PC com Windows</h3>
+        <p>Para imprimir pelo computador da loja são dois instaladores, nesta ordem: o driver da impressora e o agente do urbeat. Só depois o painel aponta para a impressora.</p>
+      </div>
+      <ol class="windows-install-steps" role="list">
+        @for (step of windowsInstallSteps; track step.number) {
+          <li class="install-step-item">
+            <div class="install-step-number" aria-hidden="true">{{ step.number }}</div>
+            <div class="install-step-copy">
+              <div class="install-step-head">
+                <strong>{{ step.title }}</strong>
+              </div>
+              <p>
+                {{ step.detail }}
+                @if (step.path) {
+                  <code>{{ step.path }}</code>
+                }
+              </p>
+            </div>
+          </li>
+        }
+      </ol>
+      <div class="windows-install-actions">
+        <a class="seller-primary-button" [href]="windowsAgentMsiHref" download>Baixar agent para Windows</a>
+        <a class="seller-secondary-link" routerLink="/app/configuracoes/impressao">Abrir Configurações &gt; Impressão</a>
+      </div>
+    </section>
+
     <div class="agent-download-list">
-      @for (item of agentDownloads.slice(1); track item.href) {
+      @for (item of secondaryAgentDownloads; track item.href) {
         <article class="agent-download-item">
           <div>
             <div class="agent-download-badges">

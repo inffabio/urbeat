@@ -205,7 +205,8 @@
 }
 
 .tips-card code,
-.android-sideload-steps code {
+.android-sideload-steps code,
+.windows-install-steps code {
   padding: 2px 6px;
   border-radius: 6px;
   background: #f3efe9;
@@ -214,8 +215,9 @@
   font-weight: 800;
 }
 
-/* Menu paths do Android sao longos: quebram dentro do cartao em vez de estourar a largura. */
-.android-sideload-steps code {
+/* Menu paths do Android e caminhos do Windows sao longos: quebram dentro do cartao em vez de estourar a largura. */
+.android-sideload-steps code,
+.windows-install-steps code {
   overflow-wrap: anywhere;
 }
 
@@ -332,7 +334,8 @@
   font-size: 12px;
 }
 
-.android-sideload-block {
+.android-sideload-block,
+.windows-install-block {
   display: grid;
   gap: 14px;
   padding: 18px;
@@ -341,14 +344,16 @@
   background: linear-gradient(180deg, rgba(255, 248, 240, 0.7), #fff);
 }
 
-.android-sideload-head h3 {
+.android-sideload-head h3,
+.windows-install-head h3 {
   margin: 0;
   color: var(--app-text-primary);
   font-size: 15px;
   font-weight: 800;
 }
 
-.android-sideload-head p {
+.android-sideload-head p,
+.windows-install-head p {
   margin: 6px 0 0;
   color: var(--app-text-secondary);
   font-size: 12px;
@@ -356,7 +361,8 @@
   line-height: 1.55;
 }
 
-.android-sideload-steps {
+.android-sideload-steps,
+.windows-install-steps {
   display: grid;
   gap: 12px;
   margin: 0;
@@ -376,7 +382,8 @@
   line-height: 1.55;
 }
 
-.agent-download-footer {
+.agent-download-footer,
+.windows-install-actions {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -384,6 +391,11 @@
 }
 
 .seller-secondary-link {
+  display: inline-flex;
+  align-items: center;
+  /* Alvo de toque de 44px: o link divide a linha de acoes com os botoes no mobile. */
+  min-height: 44px;
+  padding: 0 6px;
   color: var(--app-brand);
   font-size: 13px;
   font-weight: 800;

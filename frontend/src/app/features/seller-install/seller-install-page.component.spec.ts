@@ -85,6 +85,58 @@ describe('SellerInstallPageComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('não se atualiza sozinho');
   });
 
+  it('walks the seller through printing from a Windows PC in numbered order', () => {
+    const fixture = TestBed.createComponent(SellerInstallPageComponent);
+    fixture.detectChanges();
+
+    const steps = Array.from(
+      fixture.nativeElement.querySelectorAll('.windows-install-steps li') as NodeListOf<HTMLElement>,
+    ).map((item) => item.textContent ?? '');
+
+    expect(steps).toHaveLength(4);
+    expect(steps[0]).toContain('Instale o driver da POS-58');
+    expect(steps[0]).toContain('todos os usuários');
+    expect(steps[1]).toContain('Urbeat.PrintAgent-x64.msi');
+    expect(steps[2]).toContain('Configurações > Impressão');
+    expect(steps[2]).toContain('Local agent para desktop automatico');
+    expect(steps[3]).toContain('Imprimir automaticamente ao aceitar o pedido');
+    expect(fixture.nativeElement.textContent).toContain('Impressão no PC com Windows');
+
+    const driverLink = fixture.nativeElement.querySelector(
+      '.download-priority-actions a[href="/downloads/POSPrinterDriverSetup58mm.exe"]',
+    ) as HTMLAnchorElement | null;
+    const msiLink = fixture.nativeElement.querySelector(
+      '.windows-install-block a[href$="Urbeat.PrintAgent-x64.msi"]',
+    ) as HTMLAnchorElement | null;
+    const settingsLink = fixture.nativeElement.querySelector(
+      '.windows-install-block a[href="/app/configuracoes/impressao"]',
+    ) as HTMLAnchorElement | null;
+
+    const stepsList = fixture.nativeElement.querySelector(
+      'ol.windows-install-steps',
+    ) as HTMLOListElement | null;
+
+    expect(driverLink).not.toBeNull();
+    expect(driverLink?.hasAttribute('download')).toBe(true);
+    expect(msiLink).not.toBeNull();
+    expect(msiLink?.hasAttribute('download')).toBe(true);
+    expect(settingsLink).not.toBeNull();
+    expect(stepsList?.getAttribute('role')).toBe('list');
+  });
+
+  it('keeps a single MSI download link so the Windows steps do not duplicate the button', () => {
+    const fixture = TestBed.createComponent(SellerInstallPageComponent);
+    fixture.detectChanges();
+
+    const msiLinks = fixture.nativeElement.querySelectorAll(
+      'a[href="/downloads/urbeat-print-agent/windows/Urbeat.PrintAgent-x64.msi"]',
+    );
+
+    expect(msiLinks).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).toContain('Baixar ZIP alternativo (Windows)');
+    expect(fixture.nativeElement.textContent).toContain('Baixar agent para Linux');
+  });
+
   it('keeps a single APK download link so the sideload steps do not duplicate the button', () => {
     const fixture = TestBed.createComponent(SellerInstallPageComponent);
     fixture.detectChanges();

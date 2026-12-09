@@ -26,12 +26,12 @@ interface PlatformGuide {
   tone: 'neutral' | 'recommended' | 'warning';
 }
 
-interface AndroidInstallStep {
+interface GuideStep {
   number: string;
   title: string;
-  /** Sentence that precedes the highlighted path, when the step names one. */
+  /** Sentence that precedes the highlighted path/name, when the step names one. */
   detail: string;
-  /** Route or Android/Chrome menu path rendered as <code>. */
+  /** Route, menu label or Windows path rendered as <code>. */
   path?: string;
 }
 
@@ -91,6 +91,10 @@ export class SellerInstallPageComponent {
       tone: 'warning',
     },
   ];
+  readonly agentGuideHref = '/downloads/urbeat-print-agent/README.md';
+  readonly pos58DriverHref = '/downloads/POSPrinterDriverSetup58mm.exe';
+  readonly windowsAgentMsiHref = '/downloads/urbeat-print-agent/windows/Urbeat.PrintAgent-x64.msi';
+  readonly linuxCupsGuideHref = '/downloads/urbeat-print-agent/linux/README.md';
   readonly agentDownloads: AgentDownloadOption[] = [
     {
       label: 'Baixar aplicativo Android',
@@ -104,7 +108,7 @@ export class SellerInstallPageComponent {
       label: 'Baixar agent para Windows',
       platform: 'Windows',
       format: '.msi (instala o serviço automaticamente)',
-      href: '/downloads/urbeat-print-agent/windows/Urbeat.PrintAgent-x64.msi',
+      href: this.windowsAgentMsiHref,
       description: 'Recomendado para balcão com PC fixo: self-contained, instala o serviço e a impressão automática sem popup.',
       badges: ['Recomendado', 'Windows Service', 'Automático'],
     },
@@ -125,7 +129,41 @@ export class SellerInstallPageComponent {
       badges: ['Linux', 'CUPS', 'Automático'],
     },
   ];
-  readonly androidInstallSteps: AndroidInstallStep[] = [
+  /**
+   * O APK tem CTA proprio no topo da pagina e o MSI tem CTA proprio no bloco Windows:
+   * a lista mostra so as alternativas, sem repetir botao.
+   */
+  readonly secondaryAgentDownloads = this.agentDownloads
+    .slice(1)
+    .filter((item) => item.href !== this.windowsAgentMsiHref);
+  readonly windowsInstallSteps: GuideStep[] = [
+    {
+      number: '01',
+      title: 'Instale o driver da POS-58',
+      detail:
+        'Baixe o driver no botão acima e instale para todos os usuários (machine-wide). O serviço do urbeat roda como LocalSystem: ele não enxerga uma impressora instalada apenas no seu usuário do Windows, e esse é o motivo mais comum de a impressão falhar.',
+    },
+    {
+      number: '02',
+      title: 'Instale o agente pelo MSI',
+      detail:
+        'Baixe o Urbeat.PrintAgent-x64.msi no botão ao fim deste passo a passo e conclua o assistente. Ele não exige .NET separado e já registra o serviço UrbeatPrintAgent com inicialização automática em',
+      path: 'C:\\Program Files\\Urbeat Print Agent',
+    },
+    {
+      number: '03',
+      title: 'Aponte o painel para o agente',
+      detail:
+        'Abra Configurações > Impressão no painel, escolha a conexão Local agent para desktop automatico, toque em Atualizar agente local e selecione a impressora que você instalou no passo 01. Se a lista não mostrar impressoras, confira o aviso do agente na mesma tela: com Agente local detectado e a lista ainda vazia, reinstale o driver do passo 01 para todos os usuários e toque em Atualizar agente local de novo.',
+    },
+    {
+      number: '04',
+      title: 'Ative a impressão no aceite e teste',
+      detail:
+        'Marque Imprimir automaticamente ao aceitar o pedido: a tela salva a configuração sozinha. Depois use Imprimir teste na mesma tela. A partir daí cada pedido aceito sai na impressora sem abrir o diálogo do navegador.',
+    },
+  ];
+  readonly androidInstallSteps: GuideStep[] = [
     {
       number: '01',
       title: 'Abra esta página no celular',
@@ -172,9 +210,6 @@ export class SellerInstallPageComponent {
         'Com o pareamento ativo, o celular imprime os pedidos aceitos mesmo com o painel fechado. Se o aparelho reiniciar, a impressão volta sozinha, sem precisar abrir o app: basta manter o celular ligado e no Wi-Fi da loja. Se o ícone da impressora desaparecer da barra do topo depois de reiniciar, o gerenciador de inicialização do fabricante barrou essa volta: abra o app e toque em Voltar a imprimir.',
     },
   ];
-  readonly agentGuideHref = '/downloads/urbeat-print-agent/README.md';
-  readonly pos58DriverHref = '/downloads/POSPrinterDriverSetup58mm.exe';
-  readonly linuxCupsGuideHref = '/downloads/urbeat-print-agent/linux/README.md';
 
   async install(): Promise<void> {
     if (!this.installPrompt.canInstall() || this.installing()) return;

@@ -37,7 +37,14 @@ describe('brand casing', () => {
 
     for (const file of files) {
       const content = readFileSync(resolve(process.cwd(), file), 'utf8');
-      const userFacingContent = content.replace(/Urbeat\.PrintAgent/g, '');
+      // Nomes de artefato do agente (MSI, servico e pasta instalada) sao identificadores
+      // tecnicos, nao copy de marca: o Windows os exibe com esta grafia. A pasta so e
+      // liberada dentro do caminho instalado; o fonte guarda as barras escapadas ("\\"),
+      // por isso o padrao exige duas barras literais em cada separador.
+      const userFacingContent = content.replace(
+        /Urbeat\.PrintAgent|UrbeatPrintAgent|C:\\\\Program Files\\\\Urbeat Print Agent/g,
+        '',
+      );
       expect(userFacingContent).not.toMatch(/UrBeat|Urbeat|URBEAT/);
     }
   });
