@@ -5,6 +5,7 @@ import { OrderDetails, OrderItem } from '../../shared/models/order.model';
 import {
   buildItemDetailLines,
   composeItemName,
+  encodeLatin1,
   formatWeight,
   optionNamesFor,
   toPrintableItem,
@@ -271,5 +272,31 @@ describe('printable-item.mapper', () => {
 
     expect(printable.notes).toBe('Sem cebola');
     expect(details.notes).toBe('Tocar a campainha');
+  });
+
+  describe('encodeLatin1', () => {
+    // Generic 58mm ESC/POS firmwares decode bytes above 0x7E with a code page we never select;
+    // some swallow the byte and the line feeds that follow it (the "Maricá" cupom lost the end of
+    // the address). Only printable ASCII prints the same on every code page.
+    const ascii = (value: string): string => Array.from(encodeLatin1(value), (byte) => String.fromCharCode(byte)).join('');
+
+    it('folds accented Latin-1 letters to their ASCII base', () => {
+      expect(ascii('Maricá')).toBe('Marica');
+      expect(ascii('Ação Confeitaria - José')).toBe('Acao Confeitaria - Jose');
+    });
+
+    it('never emits a byte outside printable ASCII', () => {
+      const latin1 = 'ÁÀÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿªº°·¡¿“”‘’–—…';
+
+      for (const byte of encodeLatin1(latin1)) {
+        expect(byte).toBeGreaterThanOrEqual(0x20);
+        expect(byte).toBeLessThanOrEqual(0x7e);
+      }
+    });
+
+    it('neutralises control bytes with a space and keeps astral characters as two question marks', () => {
+      expect(encodeLatin1('a\u001bb\nc\u0000')).toEqual(Uint8Array.from([0x61, 0x20, 0x62, 0x20, 0x63, 0x20]));
+      expect(encodeLatin1('🍕')).toEqual(Uint8Array.from([0x3f, 0x3f]));
+    });
   });
 });

@@ -97,9 +97,18 @@ public static class PrintTicketText
     }
 
     /// <summary>
-    /// Last line of defence before the printer: Latin-1 bytes with every control character
-    /// neutralised. Mirrors <c>encodeLatin1</c>, including its per-UTF-16-unit handling, so an astral
-    /// character becomes two '?' bytes exactly as it does on the dashboard.
+    /// Printable ASCII (0xA0-0xFF) for a printable Latin-1 byte (0xA1-0xFF), one 95-character row.
+    /// A generic 58mm firmware decodes bytes above 0x7E with a code page we never select; one such
+    /// firmware swallowed an accented byte and the two line feeds after it, so the divider overlapped
+    /// the address ("…, ITAIPUACU, Maric"). Folding to ASCII prints the same on every code page.
+    /// </summary>
+    private const string Latin1ToAscii = "!????|???a<--? o+23 u?- 1o>????AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
+
+    /// <summary>
+    /// Last line of defence before the printer: printable ASCII with every control character
+    /// neutralised and every Latin-1 letter folded to its ASCII base. Mirrors <c>encodeLatin1</c>,
+    /// including its per-UTF-16-unit handling, so an astral character becomes two '?' bytes exactly
+    /// as it does on the dashboard and no byte above 0x7E ever reaches the paper.
     /// </summary>
     public static byte[] EncodeLatin1(string value)
     {
@@ -113,6 +122,7 @@ public static class PrintTicketText
                 >= (char)0x7f and <= (char)0xa0 => 0x20,
                 >= (char)0xd800 and <= (char)0xdfff => 0x3f,
                 > (char)0xff => 0x3f,
+                >= (char)0xa1 => (byte)Latin1ToAscii[unit - 0xa1],
                 _ => (byte)unit
             };
         }

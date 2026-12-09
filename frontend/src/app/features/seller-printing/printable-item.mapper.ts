@@ -239,11 +239,20 @@ export function sanitizeText(value: string | undefined, maxLength: number): stri
 }
 
 /**
- * Last line of defence before the thermal printer: Latin-1 bytes with every control character
- * neutralized. Even if an unsanitized string reaches `text()` (store name, footer, order code),
- * the printer can never interpret a byte as a command — an ESC here would cut paper or realign
- * the ticket. 0xA0 (the non-breaking space `Intl` emits) becomes a regular space so it does not
- * print as an accent on a CP437/CP850 code page.
+ * Printable ASCII (0xA0-0xFF) for a printable Latin-1 byte (0xA1-0xFF), one 95-character row.
+ * A generic 58mm firmware decodes bytes above 0x7E with a code page we never select; one such
+ * firmware swallowed an accented byte and the two line feeds after it, so the divider overlapped
+ * the address ("…, ITAIPUACU, Maric"). Folding to ASCII prints the same on every code page.
+ */
+const LATIN1_TO_ASCII = '!????|???a<--? o+23 u?- 1o>????AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy';
+
+/**
+ * Last line of defence before the thermal printer: printable ASCII with every control character
+ * neutralized and every Latin-1 letter folded to its ASCII base. Even if an unsanitized string
+ * reaches `text()` (store name, footer, order code), the printer can never interpret a byte as a
+ * command — an ESC here would cut paper or realign the ticket. 0xA0 (the non-breaking space `Intl`
+ * emits) becomes a regular space, and 0xA1+ never reach the paper as accented bytes, which generic
+ * firmwares decode with a code page we never select. Mirrors `PrintTicketText.EncodeLatin1`.
  */
 export function encodeLatin1(value: string): Uint8Array {
   const bytes: number[] = [];
@@ -261,7 +270,8 @@ export function encodeLatin1(value: string): Uint8Array {
       continue;
     }
 
-    bytes.push(code > 0xff ? 0x3f : code);
+    // 0x20-0x7E is already printable ASCII; 0xA1-0xFF is folded to its ASCII base.
+    bytes.push(code > 0xff ? 0x3f : code <= 0x7e ? code : LATIN1_TO_ASCII.charCodeAt(code - 0xa1));
   }
 
   return Uint8Array.from(bytes);
