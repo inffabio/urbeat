@@ -21,6 +21,15 @@
         "rule": "design-system-font",
         "value": "courier new",
         "createdAt": "2026-11-30T19:32:54.558Z"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/android/app/src/main/assets/public/**"
+        ],
+        "createdAt": "2026-12-09T01:02:33.099Z",
+        "reason": "Generated Capacitor web bundle (gitignored); findings are copies of shipped source, reviewed at src/"
       }
     ]
   }
