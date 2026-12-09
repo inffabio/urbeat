@@ -421,14 +421,83 @@
 }
 
 .items-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 12px;
   font-size: 12px;
   font-weight: 800;
   color: #111827;
 }
 
+/*
+ * Item count next to the section label: a small, quiet pill that tells the
+ * seller how many lines the order has without adding another text weight.
+ */
+.items-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eef1f7;
+  color: var(--orders-muted);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/*
+ * The item list is the only part of the card that grows with the order, so it
+ * is the only part allowed to scroll. Bounding it keeps the header, the
+ * summary and every action ("Ver detalhes", "Imprimir pedido", advance) inside
+ * the card's visible box however many items the customer ordered; no item is
+ * ever removed, truncated or collapsed — the whole list is reachable by
+ * scrolling this region, and the count pill above says how many there are.
+ */
 .card-items {
   flex: 1 1 auto;
+  max-height: clamp(150px, 22dvh, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: #c7cddb transparent;
+  padding-right: 2px;
+  /*
+   * Overflow shadows without JavaScript: the two `local` layers paint over the
+   * edge shadows while the list is at rest, so the shadow only appears on the
+   * side that still has hidden content — the signal that more items are below.
+   */
+  background:
+    linear-gradient(var(--orders-card) 40%, rgba(255, 255, 255, 0)) center top,
+    linear-gradient(rgba(255, 255, 255, 0), var(--orders-card) 40%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(15, 23, 42, 0.14), transparent) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(15, 23, 42, 0.14), transparent) center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 16px, 100% 16px, 100% 8px, 100% 8px;
+  background-attachment: local, local, scroll, scroll;
+
+  &::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: #c7cddb;
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-brand, #d54a51);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
 }
 
 .item-row {

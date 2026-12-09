@@ -1117,6 +1117,52 @@ describe('SellerOrdersPageComponent', () => {
     }
   });
 
+  it('bounds the item list of a long order without dropping items or hiding the actions', () => {
+    orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
+      if (status === OrderStatus.Preparing) {
+        return of({
+          items: [buildOrder({ id: 'long', code: 'LONG', status: OrderStatus.Preparing, total: 240 })],
+          totalItems: 1,
+        });
+      }
+      return of({ items: [], totalItems: 0 });
+    });
+    const items = Array.from({ length: 24 }, (_, index) => ({
+      productName: `Item ${index + 1}`,
+      quantity: 1,
+      unitPrice: 10,
+      totalPrice: 10,
+    }));
+    orderServiceMock.getStoreOrder.mockReturnValue(
+      of({ id: 'long', code: 'LONG', items, subtotal: 240, deliveryFee: 0, total: 240, createdAtUtc: '' }),
+    );
+
+    const fixture = TestBed.createComponent(SellerOrdersPageComponent);
+    fixture.detectChanges();
+
+    const card = expandOrderCard(fixture, 'long');
+    const list = card.querySelector<HTMLElement>('.card-items');
+    expect(list).not.toBeNull();
+
+    // The bound only clips visually: every ordered item stays in the DOM and in the list.
+    expect(list!.querySelectorAll('.item-block')).toHaveLength(24);
+
+    // The list is the single scroll region and is reachable by keyboard.
+    expect(list!.getAttribute('role')).toBe('group');
+    expect(list!.getAttribute('tabindex')).toBe('0');
+    expect(list!.getAttribute('aria-label')).toContain('LONG');
+    expect(list!.getAttribute('aria-label')).toContain('24');
+    expect(card.querySelector('.items-count')?.textContent?.trim()).toBe('24');
+
+    // Totals and every action still render, after the item list, inside the same card.
+    const footer = card.querySelector<HTMLElement>('.card-footer');
+    expect(footer).not.toBeNull();
+    expect(orderBody(card).lastElementChild?.classList.contains('card-footer')).toBe(true);
+    expect(footer!.querySelector('.total-row')).not.toBeNull();
+    expect(footer!.querySelector('.card-print-button')).not.toBeNull();
+    expect(footer!.querySelector('.board-action')).not.toBeNull();
+  });
+
   it('renders an already concluded pickup in the Concluído column instead of Pronto', () => {
     orderServiceMock.getStoreOrders.mockImplementation(({ status }: any) => {
       if (status === OrderStatus.Ready) {
@@ -4336,6 +4382,23 @@ describe('SellerOrdersPageComponent responsive contract', () => {
     const page = blockFor('.orders-page');
     expect(page).toContain('container-type: inline-size');
     expect(scss).toContain('container-name: orders-page');
+  });
+
+  it('scrolls only the item list, never the card body that holds the actions', () => {
+    const items = blockFor('.card-items');
+    expect(items).toMatch(/max-height:\s*clamp\(/);
+    expect(items).toContain('overflow-y: auto');
+    expect(items).toContain('overscroll-behavior: contain');
+    // Edge shadows that only appear on the side with hidden items.
+    expect(items).toContain('background-attachment: local, local, scroll, scroll');
+
+    // The body stays a plain container: bounding it would clip the footer on the
+    // "Novos pedidos" row, whose viewport hides vertical overflow.
+    const body = blockFor('.order-card-body');
+    expect(body).not.toContain('overflow-y');
+    expect(body).not.toContain('overflow: hidden');
+
+    expect(blockFor('.card-footer')).toContain('margin-top: auto');
   });
 
   it('keeps the status columns responsive to the real content width', () => {

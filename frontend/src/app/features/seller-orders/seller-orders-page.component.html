@@ -81,8 +81,16 @@
           }
         </div>
 
-        <div class="items-title">Itens do Pedido</div>
-        <div class="card-items">
+        <div class="items-title">
+          Itens do Pedido
+          @if (items.length > 0) { <span class="items-count" aria-hidden="true">{{ items.length }}</span> }
+        </div>
+        <div
+          class="card-items"
+          role="group"
+          tabindex="0"
+          [attr.aria-label]="'Itens do pedido ' + displayOrderCode(order) + ' (' + items.length + ')'"
+        >
           @for (item of items; track $index) {
             <div class="item-block">
               <div class="item-row">
