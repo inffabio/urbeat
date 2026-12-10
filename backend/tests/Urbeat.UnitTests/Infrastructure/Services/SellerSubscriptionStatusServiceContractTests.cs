@@ -136,6 +136,239 @@ public sealed class SellerSubscriptionStatusServiceContractTests : IDisposable
     }
 
     [Fact]
+    public async Task ContractAsync_ShouldSupersedePreviousPlanOpenCharge_WhenUpgrading()
+    {
+        var (sellerUserId, storeId, currentPlan) = await SeedSellerStoreAndPlanAsync(level: 1);
+        var superiorPlan = new Plan
+        {
+            Name = "Premium",
+            Amount = 99.90m,
+            Description = "Plano superior",
+            IsActive = true,
+            Level = 3,
+            MonthlyEnabled = true,
+            AnnualEnabled = true,
+            AnnualDiscountPercent = 20
+        };
+        _db.Plans.Add(superiorPlan);
+
+        var subscription = new SellerSubscription
+        {
+            StoreId = storeId,
+            SellerUserId = sellerUserId,
+            PlanId = currentPlan.Id,
+            PlanName = currentPlan.Name,
+            PlanAmount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            PlanLevelSnapshot = currentPlan.Level,
+            Status = SellerSubscriptionBillingStatus.Active,
+            StartDateUtc = DateTime.UtcNow.AddDays(-30),
+            NextBillingDateUtc = DateTime.UtcNow.AddDays(5)
+        };
+        _db.SellerSubscriptions.Add(subscription);
+
+        // Cobrança em aberto do plano anterior, ainda sem pagamento no gateway: é
+        // exatamente a que sobrava e continuava sendo oferecida após o upgrade.
+        _db.SellerSubscriptionCharges.Add(new SellerSubscriptionCharge
+        {
+            SellerUserId = sellerUserId,
+            StoreId = storeId,
+            SubscriptionId = subscription.Id,
+            PlanId = currentPlan.Id,
+            PlanNameSnapshot = currentPlan.Name,
+            Amount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            Status = SellerSubscriptionChargeStatus.AwaitingGateway,
+            DueDateUtc = DateTime.UtcNow.AddDays(5),
+            BillingPeriodStartUtc = DateTime.UtcNow.AddDays(-30),
+            BillingPeriodEndUtc = DateTime.UtcNow.AddDays(5),
+            IdempotencyKey = $"store:{storeId}:initial"
+        });
+        await _db.SaveChangesAsync();
+
+        await _sut.ContractAsync(
+            sellerUserId,
+            new ContractSellerSubscriptionRequestDto
+            {
+                StoreId = storeId,
+                PlanId = superiorPlan.Id,
+                BillingPeriod = SubscriptionBillingPeriod.Monthly
+            },
+            ipAddress: null);
+
+        var charges = await _db.SellerSubscriptionCharges.ToListAsync();
+        charges.Should().HaveCount(2);
+        charges.Single(x => x.IdempotencyKey == $"store:{storeId}:initial")
+            .Status.Should().Be(SellerSubscriptionChargeStatus.Cancelled);
+
+        var openCharges = charges
+            .Where(x => x.Status != SellerSubscriptionChargeStatus.Paid
+                        && x.Status != SellerSubscriptionChargeStatus.Cancelled)
+            .ToList();
+        openCharges.Should().ContainSingle();
+        openCharges[0].Amount.Should().Be(superiorPlan.Amount);
+        openCharges[0].PlanId.Should().Be(superiorPlan.Id);
+
+        var mySubscription = await _sut.GetMySubscriptionAsync(sellerUserId);
+        mySubscription.CurrentCharge.Should().NotBeNull();
+        mySubscription.CurrentCharge!.Amount.Should().Be(superiorPlan.Amount);
+    }
+
+    [Fact]
+    public async Task ContractAsync_ShouldSupersedePreviousPlanFailedChargeWithoutGatewayPayment_WhenUpgrading()
+    {
+        var (sellerUserId, storeId, currentPlan) = await SeedSellerStoreAndPlanAsync(level: 1);
+        var superiorPlan = new Plan
+        {
+            Name = "Premium recusado",
+            Amount = 99.90m,
+            Description = "Plano superior",
+            IsActive = true,
+            Level = 3,
+            MonthlyEnabled = true,
+            AnnualEnabled = true,
+            AnnualDiscountPercent = 20
+        };
+        _db.Plans.Add(superiorPlan);
+
+        var subscription = new SellerSubscription
+        {
+            StoreId = storeId,
+            SellerUserId = sellerUserId,
+            PlanId = currentPlan.Id,
+            PlanName = currentPlan.Name,
+            PlanAmount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            PlanLevelSnapshot = currentPlan.Level,
+            Status = SellerSubscriptionBillingStatus.Active,
+            StartDateUtc = DateTime.UtcNow.AddDays(-30),
+            NextBillingDateUtc = DateTime.UtcNow.AddDays(5)
+        };
+        _db.SellerSubscriptions.Add(subscription);
+
+        // Cobrança do plano anterior recusada no cartão e ainda pagável: sem
+        // cancelá-la no upgrade, ela continua sendo a oferecida para pagamento
+        // com o valor antigo, mesmo com a assinatura já no plano superior.
+        _db.SellerSubscriptionCharges.Add(new SellerSubscriptionCharge
+        {
+            SellerUserId = sellerUserId,
+            StoreId = storeId,
+            SubscriptionId = subscription.Id,
+            PlanId = currentPlan.Id,
+            PlanNameSnapshot = currentPlan.Name,
+            Amount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            Status = SellerSubscriptionChargeStatus.Failed,
+            GatewayPaymentId = null,
+            DueDateUtc = DateTime.UtcNow.AddDays(5),
+            BillingPeriodStartUtc = DateTime.UtcNow.AddDays(-30),
+            BillingPeriodEndUtc = DateTime.UtcNow.AddDays(5),
+            IdempotencyKey = $"store:{storeId}:initial"
+        });
+        await _db.SaveChangesAsync();
+
+        await _sut.ContractAsync(
+            sellerUserId,
+            new ContractSellerSubscriptionRequestDto
+            {
+                StoreId = storeId,
+                PlanId = superiorPlan.Id,
+                BillingPeriod = SubscriptionBillingPeriod.Monthly
+            },
+            ipAddress: null);
+
+        var charges = await _db.SellerSubscriptionCharges.ToListAsync();
+        charges.Should().HaveCount(2);
+        charges.Single(x => x.IdempotencyKey == $"store:{storeId}:initial")
+            .Status.Should().Be(SellerSubscriptionChargeStatus.Cancelled);
+
+        var openCharges = charges
+            .Where(x => x.Status != SellerSubscriptionChargeStatus.Paid
+                        && x.Status != SellerSubscriptionChargeStatus.Cancelled)
+            .ToList();
+        openCharges.Should().ContainSingle();
+        openCharges[0].Amount.Should().Be(superiorPlan.Amount);
+        openCharges[0].PlanId.Should().Be(superiorPlan.Id);
+
+        var mySubscription = await _sut.GetMySubscriptionAsync(sellerUserId);
+        mySubscription.CurrentCharge.Should().NotBeNull();
+        mySubscription.CurrentCharge!.Amount.Should().Be(superiorPlan.Amount);
+    }
+
+    [Fact]
+    public async Task ContractAsync_ShouldBlockUpgrade_WhenCurrentPlanHasPaymentInProgress()
+    {
+        var (sellerUserId, storeId, currentPlan) = await SeedSellerStoreAndPlanAsync(level: 1);
+        var superiorPlan = new Plan
+        {
+            Name = "Premium",
+            Amount = 99.90m,
+            Description = "Plano superior",
+            IsActive = true,
+            Level = 3,
+            MonthlyEnabled = true,
+            AnnualEnabled = true
+        };
+        _db.Plans.Add(superiorPlan);
+
+        var subscription = new SellerSubscription
+        {
+            StoreId = storeId,
+            SellerUserId = sellerUserId,
+            PlanId = currentPlan.Id,
+            PlanName = currentPlan.Name,
+            PlanAmount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            PlanLevelSnapshot = currentPlan.Level,
+            Status = SellerSubscriptionBillingStatus.Active,
+            StartDateUtc = DateTime.UtcNow.AddDays(-30),
+            NextBillingDateUtc = DateTime.UtcNow.AddDays(5)
+        };
+        _db.SellerSubscriptions.Add(subscription);
+
+        // PIX do plano atual já criado no gateway: cancelar a cobrança localmente tiraria o QR
+        // da tela sem encerrar o pagamento, que ainda pode ser aprovado.
+        _db.SellerSubscriptionCharges.Add(new SellerSubscriptionCharge
+        {
+            SellerUserId = sellerUserId,
+            StoreId = storeId,
+            SubscriptionId = subscription.Id,
+            PlanId = currentPlan.Id,
+            PlanNameSnapshot = currentPlan.Name,
+            Amount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            Status = SellerSubscriptionChargeStatus.Pending,
+            GatewayPaymentId = "123456789",
+            DueDateUtc = DateTime.UtcNow.AddDays(5),
+            BillingPeriodStartUtc = DateTime.UtcNow.AddDays(-30),
+            BillingPeriodEndUtc = DateTime.UtcNow.AddDays(5),
+            IdempotencyKey = $"store:{storeId}:initial"
+        });
+        await _db.SaveChangesAsync();
+
+        var result = await _sut.ContractAsync(
+            sellerUserId,
+            new ContractSellerSubscriptionRequestDto
+            {
+                StoreId = storeId,
+                PlanId = superiorPlan.Id,
+                BillingPeriod = SubscriptionBillingPeriod.Monthly
+            },
+            ipAddress: null);
+
+        result.PaymentInProgress.Should().BeTrue();
+        result.Subscription.Should().BeNull();
+
+        var persisted = await _db.SellerSubscriptions.SingleAsync(x => x.StoreId == storeId);
+        persisted.PlanId.Should().Be(currentPlan.Id);
+
+        (await _db.SellerSubscriptionChanges.CountAsync()).Should().Be(0);
+        (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(1);
+        (await _db.SellerSubscriptionCharges.SingleAsync()).Status
+            .Should().Be(SellerSubscriptionChargeStatus.Pending);
+    }
+
+    [Fact]
     public async Task ContractAsync_ShouldRejectDowngradeAndSameLevel()
     {
         var (sellerUserId, storeId, currentPlan) = await SeedSellerStoreAndPlanAsync(level: 5);
@@ -354,6 +587,79 @@ public sealed class SellerSubscriptionStatusServiceContractTests : IDisposable
         result.AlreadyContracted.Should().BeTrue();
         result.Subscription.Should().BeNull();
         uow.Verify(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// O upgrade cancela a cobrança do plano anterior no mesmo save que grava o novo ciclo. Se o
+    /// pagamento dessa cobrança mexer nela ao mesmo tempo, a atualização perde a concorrência:
+    /// devolver 500 deixaria o lojista sem saber se a troca aconteceu — a resposta é o mesmo 409
+    /// de pagamento em andamento, para tentar de novo depois.
+    /// </summary>
+    [Fact]
+    public async Task ContractAsync_ShouldReturnPaymentInProgressInsteadOf500_WhenSupersededChargeChangedConcurrently()
+    {
+        var (sellerUserId, storeId, currentPlan) = await SeedSellerStoreAndPlanAsync(level: 1);
+        var superiorPlan = new Plan
+        {
+            Name = "Premium concorrente",
+            Amount = 99.90m,
+            Description = "Superior",
+            IsActive = true,
+            Level = 3,
+            MonthlyEnabled = true,
+            AnnualEnabled = true
+        };
+        _db.Plans.Add(superiorPlan);
+
+        var subscription = new SellerSubscription
+        {
+            StoreId = storeId,
+            SellerUserId = sellerUserId,
+            PlanId = currentPlan.Id,
+            PlanName = currentPlan.Name,
+            PlanAmount = currentPlan.Amount,
+            PlanLevelSnapshot = currentPlan.Level,
+            Status = SellerSubscriptionBillingStatus.Active,
+            StartDateUtc = DateTime.UtcNow.AddDays(-30),
+            NextBillingDateUtc = DateTime.UtcNow.AddDays(5)
+        };
+        _db.SellerSubscriptions.Add(subscription);
+
+        _db.SellerSubscriptionCharges.Add(new SellerSubscriptionCharge
+        {
+            SellerUserId = sellerUserId,
+            StoreId = storeId,
+            SubscriptionId = subscription.Id,
+            PlanId = currentPlan.Id,
+            PlanNameSnapshot = currentPlan.Name,
+            Amount = currentPlan.Amount,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly,
+            Status = SellerSubscriptionChargeStatus.AwaitingGateway,
+            DueDateUtc = DateTime.UtcNow.AddDays(5),
+            BillingPeriodStartUtc = DateTime.UtcNow.AddDays(-30),
+            BillingPeriodEndUtc = DateTime.UtcNow.AddDays(5),
+            IdempotencyKey = $"store:{storeId}:initial"
+        });
+        await _db.SaveChangesAsync();
+
+        var uow = new Mock<IEfUnitOfWork>();
+        uow.Setup(x => x.SaveChangesAsync(It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DbUpdateConcurrencyException("concurrent update"));
+
+        var sut = new SellerSubscriptionStatusService(_db, uow.Object, _adapter.Object, Mock.Of<ISystemParameterService>());
+
+        var result = await sut.ContractAsync(
+            sellerUserId,
+            new ContractSellerSubscriptionRequestDto
+            {
+                StoreId = storeId,
+                PlanId = superiorPlan.Id,
+                BillingPeriod = SubscriptionBillingPeriod.Monthly
+            },
+            ipAddress: null);
+
+        result.PaymentInProgress.Should().BeTrue();
+        result.Subscription.Should().BeNull();
     }
 
     [Fact]

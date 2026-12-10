@@ -22,12 +22,15 @@ public enum SellerSubscriptionChargeStatus
     Failed = 4,
 
     /// <summary>
-    /// Cobrança anulada: não é pagável mesmo que o vencimento esteja no futuro. Nenhum fluxo
-    /// automático atribui este estado hoje — o PIX vencido continua <see cref="Pending"/> com
+    /// Cobrança anulada: não é pagável mesmo que o vencimento esteja no futuro. O upgrade de
+    /// plano atribui este estado às cobranças do plano anterior que ainda não tinham pagamento
+    /// no gateway (<see cref="AwaitingGateway"/> ou <see cref="Failed"/> sem id de pagamento —
+    /// ambas continuariam pagáveis com o valor antigo), para que a loja passe a pagar o valor do
+    /// plano novo; um PIX vencido continua <see cref="Pending"/> com
     /// <c>PaymentExpiresAtUtc</c> no passado (e por isso pagável), e um pagamento substituído
-    /// continua na mesma linha com o id do pagamento novo. O estado existe para que um
-    /// cancelamento explícito (administrativo) aposente a cobrança sem apagá-la do histórico;
-    /// as consultas de cobrança em aberto e o cálculo de "pagável" já o excluem.
+    /// continua na mesma linha com o id do pagamento novo. Cancelamentos explícitos
+    /// (administrativos) também aposentam a cobrança sem apagá-la do histórico; as consultas de
+    /// cobrança em aberto e o cálculo de "pagável" já o excluem.
     /// </summary>
     Cancelled = 5
 }

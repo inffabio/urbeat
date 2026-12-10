@@ -1426,6 +1426,14 @@ Eventos de assinatura são deduplicados por `mp-sub:{paymentId}:{status}:{status
 divergência de valor usa a chave própria `mp-sub:{paymentId}:{status}:{statusDetail}:amount_mismatch`,
 de modo que ela nunca consome o evento de status legítimo do mesmo pagamento.
 
+Um pagamento que chega para uma cobrança **cancelada** (ciclo substituído por um upgrade) é
+consumido e registrado em auditoria (`SubscriptionCancelledChargePaymentIgnored`), mas nunca reabre a
+cobrança: o ciclo novo já cobra o plano superior e quitar o antigo faria o lojista pagar o ciclo em
+duplicidade. Quando o pagamento está **aprovado**, além da auditoria o evento gera um log de
+**erro** com `paymentId`, id da cobrança, loja e valor — é dinheiro recebido sem quitação e exige
+estorno manual no painel do Mercado Pago. A cobrança permanece `Cancelled`;
+`POST …/charges/{chargeId}/verify` e `pix/cancel` não a movem.
+
 **Concorrência:** se outra execução (webhook irmão, resposta síncrona ou polling) alterar a cobrança
 entre a leitura e a gravação, a entrega é repetida uma vez com o estado relido. Se a repetição também
 perder a corrida, a rota responde **500** de propósito em vez de 200: o Mercado Pago só reentrega em
@@ -2616,12 +2624,23 @@ Contrata um plano de assinatura.
 | Periodicidade não oferecida pelo plano | 400 | `{ "detail": "The selected plan does not support this billing period." }` |
 | Mudança de plano para nível inferior | 409 | `{ "detail": "Plan changes are upgrade-only." }` |
 | Loja já tem assinatura contratada | 409 | `{ "detail": "Store already has a contracted subscription." }` |
+| Upgrade com pagamento do plano atual em andamento | 409 | `{ "detail": "There is a payment in progress for the current plan. Cancel the PIX or wait for the payment confirmation before upgrading.", "code": "subscription_payment_in_progress" }` |
 
 `awaitingGateway: true` indica que a cobrança do primeiro ciclo foi criada localmente e ainda não
 teve pagamento enviado ao Mercado Pago; ela vira pagável em `/app/mensalidade` e o primeiro
 `POST /api/subscriptions/charges/{chargeId}/payments` transiciona a mesma linha.
 `gatewayCustomerId` e `gatewaySubscriptionId` seguem vazios: a cobrança da assinatura é avulsa por
 ciclo (sem assinatura/preapproval no gateway).
+
+Um upgrade substitui o ciclo do plano anterior: as cobranças em `AwaitingGateway` e as recusadas
+(`Failed`) sem `GatewayPaymentId` — ambas ainda pagáveis — passam a `Cancelled`, e a única
+cobrança em aberto é a do plano novo. Cobranças já enviadas ao gateway não são tocadas. Se,
+porém, já existe um pagamento criado no gateway para o plano atual (`Pending` com
+`gatewayPaymentId`), o upgrade é recusado com `409` e `code: "subscription_payment_in_progress"`:
+o pagamento pode ser aprovado a qualquer momento e cobraria o valor antigo. A tela orienta o
+lojista a cancelar o PIX (`POST …/charges/{chargeId}/pix/cancel`) ou aguardar a confirmação e
+refazer a troca; um PIX que expira sem pagamento volta a cobrança para `AwaitingGateway` e
+desbloqueia o upgrade.
 
 ### GET `/api/subscriptions/my`
 Dados da assinatura do vendedor. **Response 200:** `SellerSubscriptionMyResponseDto`
@@ -2906,6 +2925,11 @@ Histórico de cobranças, deduplicado por `gatewayChargeId` (a cobrança paga ap
 > `isGatewayPending: true` = cobrança criada localmente que ainda não teve pagamento enviado ao
 > gateway (sem QR Code, ticket ou pagamento). Depois do primeiro `POST …/payments` a carga passa a
 > trazer o estado real do Mercado Pago.
+> `gatewayStatus: "cancelled"` + `billingStatus: 1` + `isGatewayPending: false` = cobrança anulada,
+> por exemplo substituída por um upgrade de plano ou cancelada administrativamente. Ela continua no
+> histórico, mas não é dívida, não conta como vencida e não pode ser paga. Uma cobrança recusada e
+> depois anulada pelo upgrade preserva o `gatewayStatus` real do Mercado Pago (ex.: `rejected`); o
+> estado anulado aparece em `status` e em `billingStatus: 1`.
 > `createdAtUtc` existe apenas para ordenação estável do histórico.
 
 ---

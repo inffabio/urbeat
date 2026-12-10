@@ -103,6 +103,26 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             }
         }
 
+        if (existing is not null)
+        {
+            // Um pagamento já criado no gateway (PIX gerado ou cartão em análise) pode ser
+            // aprovado a qualquer momento e cobrar o valor do plano atual. Trocar o plano
+            // antes desse desfecho deixaria a loja pagando o valor antigo depois do upgrade,
+            // então o upgrade espera: o lojista cancela o PIX ou aguarda a confirmação.
+            var hasPaymentInProgress = await _dbContext.SellerSubscriptionCharges
+                .AsNoTracking()
+                .AnyAsync(x => x.SellerUserId == sellerUserId
+                               && x.StoreId == store.Id
+                               && x.Status == SellerSubscriptionChargeStatus.Pending
+                               && x.GatewayPaymentId != null,
+                    cancellationToken);
+
+            if (hasPaymentInProgress)
+            {
+                return new ContractSellerSubscriptionResultDto { PaymentInProgress = true };
+            }
+        }
+
         var sellerUser = await _dbContext.Users
             .AsNoTracking()
             .SingleOrDefaultAsync(x => x.Id == sellerUserId, cancellationToken);
@@ -156,6 +176,29 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
         else
         {
             subscription.MarkAsUpdated();
+        }
+
+        if (existing is not null)
+        {
+            // O upgrade substitui o ciclo do plano anterior. Cobranças que ainda
+            // não foram enviadas ao gateway continuariam abertas com o valor
+            // antigo e seriam justamente as oferecidas para pagamento; sem
+            // cancelá-las, a loja pagaria o valor anterior. Vale para as recusadas
+            // que podem ser repagas pelo mesmo motivo. Cobranças em Pending já
+            // têm pagamento criado no gateway e não são canceladas aqui.
+            var supersededCharges = await _dbContext.SellerSubscriptionCharges
+                .Where(x => x.SellerUserId == sellerUserId
+                            && x.StoreId == store.Id
+                            && (x.Status == SellerSubscriptionChargeStatus.AwaitingGateway
+                                || x.Status == SellerSubscriptionChargeStatus.Failed)
+                            && x.GatewayPaymentId == null)
+                .ToListAsync(cancellationToken);
+
+            foreach (var supersededCharge in supersededCharges)
+            {
+                supersededCharge.Status = SellerSubscriptionChargeStatus.Cancelled;
+                supersededCharge.MarkAsUpdated();
+            }
         }
 
         await AddPendingChargeAsync(
@@ -214,6 +257,20 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             {
                 await transaction.CommitAsync(cancellationToken);
             }
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A cobrança do plano anterior é cancelada no mesmo save. Se o pagamento dela mexer
+            // nessa linha ao mesmo tempo, a atualização perde a concorrência e nada é gravado:
+            // devolver 500 deixaria o lojista sem saber se o upgrade aconteceu. Responde o mesmo
+            // 409 de pagamento em andamento, para ele conferir e tentar de novo.
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+
+            _dbContext.ChangeTracker.Clear();
+            return new ContractSellerSubscriptionResultDto { PaymentInProgress = true };
         }
         catch (DbUpdateException exception) when (IsUniqueViolation(exception))
         {
@@ -467,8 +524,15 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
                 // Sem pagamento no gateway a linha ainda não tem id externo; o id local
                 // mantém a chave estável para o track do frontend.
                 GatewayChargeId = string.IsNullOrWhiteSpace(x.GatewayPaymentId) ? "charge:" + x.Id : x.GatewayPaymentId,
-                GatewayStatus = x.GatewayStatus ?? (x.Status == SellerSubscriptionChargeStatus.Paid ? "approved" : "awaiting_gateway"),
-                BillingStatus = x.Status == SellerSubscriptionChargeStatus.Paid
+                GatewayStatus = x.GatewayStatus ?? x.Status switch
+                {
+                    SellerSubscriptionChargeStatus.Paid => "approved",
+                    SellerSubscriptionChargeStatus.Cancelled => "cancelled",
+                    _ => "awaiting_gateway"
+                },
+                // Cobrança cancelada (por exemplo, substituída por um upgrade) não é
+                // dívida: não deve ser exibida como vencida.
+                BillingStatus = x.Status is SellerSubscriptionChargeStatus.Paid or SellerSubscriptionChargeStatus.Cancelled
                     ? SellerSubscriptionBillingStatus.Active
                     : SaoPauloCalendar.GetLocalDate(x.DueDateUtc) < todayLocal
                         ? SellerSubscriptionBillingStatus.Overdue
@@ -479,7 +543,10 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
                 PaidAtUtc = x.PaidAtUtc,
                 Amount = x.Amount,
                 CreatedAtUtc = x.CreatedAtUtc,
+                // Cobrança cancelada também não está "aguardando gateway": não há
+                // pagamento a ser concluído e o frontend não deve exibir ação.
                 IsGatewayPending = string.IsNullOrWhiteSpace(x.GatewayPaymentId)
+                    && x.Status != SellerSubscriptionChargeStatus.Cancelled
             })
             .ToList();
 

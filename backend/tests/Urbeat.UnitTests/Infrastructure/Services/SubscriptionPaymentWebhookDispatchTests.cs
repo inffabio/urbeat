@@ -33,16 +33,19 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             .Options;
         _db = new ApplicationDbContext(options);
         _adapterMock = new Mock<IMercadoPagoCheckoutAdapter>();
-        _sut = new PaymentWebhookService(
+        _sut = CreateService(Mock.Of<ILogger<SubscriptionPaymentReconciler>>());
+    }
+
+    private PaymentWebhookService CreateService(ILogger<SubscriptionPaymentReconciler> reconcilerLogger)
+        => new(
             _db,
             new EfUnitOfWork(_db),
             _adapterMock.Object,
             Mock.Of<INotificationService>(),
             Mock.Of<IOutboxWriter>(),
-            new SubscriptionPaymentReconciler(_db, Mock.Of<ILogger<SubscriptionPaymentReconciler>>()),
+            new SubscriptionPaymentReconciler(_db, reconcilerLogger),
             Options.Create(new MercadoPagoOptions()),
             Mock.Of<ILogger<PaymentWebhookService>>());
-    }
 
     public void Dispose()
     {
@@ -573,6 +576,95 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     }
 
     /// <summary>
+    /// A cobrança do plano antigo é cancelada no upgrade. Um evento atrasado do pagamento que o
+    /// lojista tinha começado antes da troca não pode reabri-la: a loja passaria a ver de novo a
+    /// cobrança com o valor antigo, e o ciclo novo já cobra o plano superior.
+    /// </summary>
+    [Fact]
+    public async Task LatePendingWebhook_ShouldNotResurrectACancelledCharge()
+    {
+        var charge = await SeedPendingChargeAsync(
+            status: SellerSubscriptionChargeStatus.Cancelled,
+            linkGatewayPayment: false);
+
+        SetupAdapter(
+            "ORDTST01LATE",
+            "pending",
+            amount: charge.Amount,
+            externalReference: charge.Id.ToString(),
+            qrCode: "00020126580014BR.GOV.BCB.PIX-atrasado");
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01LATE"), null);
+
+        result.Ignored.Should().BeTrue();
+
+        var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
+        reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Cancelled);
+        reloaded.GatewayPaymentId.Should().BeNull();
+        reloaded.QrCode.Should().BeNull();
+
+        (await _db.SubscriptionWebhookEvents.CountAsync(x => x.EventKey.StartsWith("mp-sub:"))).Should().Be(1);
+        (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionCancelledChargePaymentIgnored")).Should().Be(1);
+    }
+
+    /// <summary>
+    /// PIX do plano antigo pago depois do upgrade: o dinheiro entrou, mas a cobrança está
+    /// cancelada e o ciclo novo já cobra o valor do plano superior. O evento é auditado para
+    /// estorno e a cobrança não é quitada duas vezes.
+    /// </summary>
+    [Fact]
+    public async Task LateApprovedWebhook_ShouldNotPayACancelledCharge()
+    {
+        var charge = await SeedPendingChargeAsync(
+            status: SellerSubscriptionChargeStatus.Cancelled,
+            linkGatewayPayment: false);
+
+        SetupAdapter("ORDTST01LATE", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01LATE"), null);
+
+        result.Ignored.Should().BeTrue();
+
+        var reloaded = await _db.SellerSubscriptionCharges.AsNoTracking().SingleAsync(x => x.Id == charge.Id);
+        reloaded.Status.Should().Be(SellerSubscriptionChargeStatus.Cancelled);
+        reloaded.PaidAtUtc.Should().BeNull();
+        reloaded.GatewayPaymentId.Should().BeNull();
+
+        (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionCancelledChargePaymentIgnored")).Should().Be(1);
+        (await _db.AuditLogs.CountAsync(x => x.Event == "SubscriptionPaymentConfirmed")).Should().Be(0);
+        (await _db.SellerSubscriptions.AsNoTracking().SingleAsync()).NextBillingDateUtc
+            .Should().Be(charge.BillingPeriodEndUtc, "o ciclo não avança por um pagamento ignorado");
+    }
+
+    /// <summary>
+    /// Um pagamento aprovado numa cobrança cancelada é dinheiro recebido sem quitação deste ciclo.
+    /// Um aviso em log some no meio do tráfego; o operador precisa de um erro com os dados do
+    /// estorno (pagamento, cobrança, loja e valor) para tratar o caso como incidente financeiro.
+    /// </summary>
+    [Fact]
+    public async Task LateApprovedWebhook_ShouldLogAnErrorWithRefundDetails()
+    {
+        var charge = await SeedPendingChargeAsync(
+            status: SellerSubscriptionChargeStatus.Cancelled,
+            linkGatewayPayment: false);
+
+        SetupAdapter("ORDTST01LATE", "approved", amount: charge.Amount, externalReference: charge.Id.ToString());
+
+        var logger = new CapturingLogger<SubscriptionPaymentReconciler>();
+        var sut = CreateService(logger);
+
+        await sut.ProcessMercadoPagoWebhookAsync(Payload("ORDTST01LATE"), null);
+
+        var error = logger.Errors.Should().ContainSingle().Subject;
+        error.Should()
+            .Contain("ORDTST01LATE")
+            .And.Contain(charge.Id.ToString())
+            .And.Contain(charge.StoreId.ToString())
+            .And.Contain("49.90")
+            .And.Contain("refund");
+    }
+
+    /// <summary>
     /// Mock do caminho atual da assinatura: o pagamento é uma order da Orders API, com id
     /// alfanumérico, e o adapter lê <c>GET /v1/orders/{id}</c>.
     /// </summary>
@@ -727,4 +819,27 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
 
     private static string Payload(string transactionId)
         => $"{{\"type\":\"payment\",\"data\":{{\"id\":\"{transactionId}\"}}}}";
+
+    private sealed class CapturingLogger<T> : ILogger<T>
+    {
+        public List<string> Errors { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error)
+            {
+                Errors.Add(formatter(state, exception));
+            }
+        }
+    }
 }

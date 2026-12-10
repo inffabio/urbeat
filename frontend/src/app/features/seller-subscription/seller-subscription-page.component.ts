@@ -1409,12 +1409,22 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
         case 404:
           return 'Não encontramos a loja ou o plano selecionado. Atualize a página e tente novamente.';
         case 409:
+          if (this.problemCode(error.error) === 'subscription_payment_in_progress') {
+            return 'Existe um pagamento em andamento do plano atual. Cancele o PIX em aberto ou, se o pagamento foi no cartão, aguarde a análise do Mercado Pago; depois refaça a troca.';
+          }
           return 'A troca é somente para um plano de nível superior. Downgrade não é permitido.';
         default:
           return 'Não foi possível concluir a alteração agora. Tente novamente em instantes.';
       }
     }
     return 'Não foi possível concluir a alteração agora. Tente novamente em instantes.';
+  }
+
+  /** O `ProblemDetails` do contrato carrega um `code` estável para a tela distinguir os 409. */
+  private problemCode(body: unknown): string | null {
+    if (!body || typeof body !== 'object') return null;
+    const record = body as { code?: unknown };
+    return typeof record.code === 'string' ? record.code : null;
   }
 }
 

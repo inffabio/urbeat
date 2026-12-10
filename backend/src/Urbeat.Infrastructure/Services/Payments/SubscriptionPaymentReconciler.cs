@@ -145,6 +145,54 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
             return false;
         }
 
+        // A cobrança cancelada (ciclo substituído por um upgrade) não volta atrás: o ciclo novo
+        // já cobra o plano superior e reabrir esta carga faria o lojista pagar de novo o valor
+        // antigo. O evento é consumido e auditado — um pagamento aprovado depois do cancelamento
+        // vira conferência de estorno, nunca quitação deste ciclo.
+        if (charge.Status == SellerSubscriptionChargeStatus.Cancelled)
+        {
+            await RecordEventAsync(charge, payment, eventKey, payment.Status, cancellationToken);
+
+            await _dbContext.AuditLogs.AddAsync(new AuditLog
+            {
+                UserId = charge.SellerUserId,
+                Event = "SubscriptionCancelledChargePaymentIgnored",
+                Entity = nameof(SellerSubscriptionCharge),
+                EntityId = charge.Id,
+                Description = $"Mercado Pago payment {payment.PaymentId} reported {payment.Status} for " +
+                              $"cancelled charge {charge.Id}; charge left cancelled." +
+                              (payment.IsPaid ? " Review for refund." : string.Empty),
+                IpAddress = ipAddress
+            }, cancellationToken);
+
+            if (payment.IsPaid)
+            {
+                // Dinheiro aprovado numa cobrança que o upgrade já substituiu não quita este
+                // ciclo sem cobrar o plano novo em duplicidade: o operador precisa estornar. Um
+                // aviso em log some no tráfego; o erro leva pagamento, cobrança, loja e valor para
+                // o estorno ser localizado e tratado como incidente financeiro.
+                _logger.LogError(
+                    "Mercado Pago payment {PaymentId} approved for cancelled charge {ChargeId} " +
+                    "(store {StoreId}, {Amount:0.00} {Currency}); charge left cancelled and the cycle " +
+                    "is not settled. Manual refund required.",
+                    payment.PaymentId,
+                    charge.Id,
+                    charge.StoreId,
+                    charge.Amount,
+                    CurrencyBrl);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Mercado Pago payment {PaymentId} reported {Status} for cancelled charge {ChargeId}; ignored.",
+                    payment.PaymentId,
+                    payment.Status,
+                    charge.Id);
+            }
+
+            return false;
+        }
+
         // Uma tentativa anterior só pode falar pela cobrança enquanto for a tentativa corrente.
         // Sem esta guarda, o `rejected`/`cancelled`/reversal atrasado de um pagamento já
         // substituído apagaria o QR e o id da tentativa que o lojista está pagando agora — e, no

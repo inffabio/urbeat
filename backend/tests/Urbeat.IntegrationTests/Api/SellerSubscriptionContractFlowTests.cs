@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Json;
 using FluentAssertions;
 using Urbeat.Application.DTOs;
 using Urbeat.Domain.Entities;
@@ -75,7 +76,74 @@ public sealed class SellerSubscriptionContractFlowTests : IClassFixture<TestWebA
         persisted!.GatewayCustomerId.Should().BeEmpty();
         persisted.GatewaySubscriptionId.Should().BeEmpty();
         persisted.PlanLevelSnapshot.Should().Be(5);
-        dbContext.SellerSubscriptionCharges.Count(x => x.StoreId == storeId).Should().Be(2);
+        var charges = dbContext.SellerSubscriptionCharges
+            .Where(x => x.StoreId == storeId)
+            .ToList();
+        charges.Should().HaveCount(2);
+        // O upgrade substitui o ciclo anterior: a cobrança inicial não pode continuar
+        // aberta com o valor antigo, senão é ela que a loja paga.
+        var openCharges = charges
+            .Where(x => x.Status != SellerSubscriptionChargeStatus.Paid
+                        && x.Status != SellerSubscriptionChargeStatus.Cancelled)
+            .ToList();
+        openCharges.Should().ContainSingle();
+        openCharges[0].PlanId.Should().Be(plan.Id);
+        openCharges[0].Amount.Should().Be(59.90m);
+        charges.Where(x => x.Id != openCharges[0].Id)
+            .Should().OnlyContain(x => x.Status == SellerSubscriptionChargeStatus.Cancelled);
+    }
+
+    [Fact]
+    public async Task Contract_ShouldReturnConflictWithCode_WhenCurrentPlanHasPaymentInProgress()
+    {
+        var sellerClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        var (sellerToken, _, storeId) = await RegisterLoginAndCreateStoreAsync(sellerClient, "Pizza");
+        sellerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sellerToken);
+
+        var adminClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
+        var adminToken = await LoginAdminAsync(adminClient);
+        adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var currentPlan = await CreatePlanAsync(adminClient, "Plano Base Pagamento", 59.90m, isActive: true, level: 1);
+        var superiorPlan = await CreatePlanAsync(adminClient, "Plano Pro Pagamento", 99.90m, isActive: true, level: 3);
+
+        var initial = await sellerClient.PostAsJsonAsync("/api/subscriptions/contract", new ContractSellerSubscriptionRequestDto
+        {
+            StoreId = storeId,
+            PlanId = currentPlan.Id,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly
+        });
+        initial.StatusCode.Should().Be(HttpStatusCode.Created, await initial.Content.ReadAsStringAsync());
+
+        // Simula um PIX já criado no gateway para a cobrança aberta do plano atual.
+        using var scope = _factory.Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var charge = await dbContext.SellerSubscriptionCharges
+            .FirstAsync(x => x.StoreId == storeId
+                             && x.Status != SellerSubscriptionChargeStatus.Paid
+                             && x.Status != SellerSubscriptionChargeStatus.Cancelled);
+        charge.Status = SellerSubscriptionChargeStatus.Pending;
+        charge.GatewayPaymentId = "mp-payment-1";
+        await dbContext.SaveChangesAsync();
+
+        var response = await sellerClient.PostAsJsonAsync("/api/subscriptions/contract", new ContractSellerSubscriptionRequestDto
+        {
+            StoreId = storeId,
+            PlanId = superiorPlan.Id,
+            BillingPeriod = SubscriptionBillingPeriod.Monthly
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        document.RootElement.GetProperty("code").GetString()
+            .Should().Be("subscription_payment_in_progress");
+        document.RootElement.TryGetProperty("detail", out _).Should().BeTrue();
+
+        using var verifyScope = _factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        (await verifyDb.SellerSubscriptions.SingleAsync(x => x.StoreId == storeId))
+            .PlanId.Should().Be(currentPlan.Id);
+        (await verifyDb.SellerSubscriptionCharges.SingleAsync(x => x.Id == charge.Id))
+            .Status.Should().Be(SellerSubscriptionChargeStatus.Pending);
     }
 
     [Fact]

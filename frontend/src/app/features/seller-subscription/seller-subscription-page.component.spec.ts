@@ -1810,6 +1810,50 @@ describe('SellerSubscriptionPageComponent', () => {
     expect(subscriptionServiceMock.getMySubscription).toHaveBeenCalledTimes(2);
   });
 
+  it('explains the pending payment when the upgrade is blocked by a payment in progress', () => {
+    subscriptionServiceMock.getMySubscription.mockReturnValue(of({
+      hasSubscription: true,
+      storeId: 'store-1',
+      planId: 'plan-base',
+      planName: 'Começar',
+      planAmount: 19.9,
+      billingPeriod: SubscriptionBillingPeriod.Monthly,
+      planLevel: 0,
+      billingStatus: SellerSubscriptionBillingStatus.Active,
+      hasGatewaySubscription: false,
+      storeBlocked: false,
+      regularizationMessage: '',
+    }));
+    subscriptionServiceMock.listPlans.mockReturnValue(of([BASE_PLAN, GROWTH_PLAN]));
+    subscriptionServiceMock.contract.mockReturnValue(throwError(() => new HttpErrorResponse({
+      status: 409,
+      error: {
+        type: 'https://httpstatuses.com/409',
+        title: 'Conflict',
+        status: 409,
+        detail: 'There is a payment in progress for the current plan.',
+        code: 'subscription_payment_in_progress',
+      },
+    })));
+
+    const fixture = create();
+    const growthRadio = fixture.nativeElement.querySelector('.plan-radio') as HTMLInputElement;
+    growthRadio.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Solicitar upgrade')!.click();
+    fixture.detectChanges();
+
+    buttonByText(fixture, 'Confirmar')!.click();
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('pagamento em andamento');
+    expect(text).toContain('Cancele o PIX em aberto');
+    expect(text).toContain('aguarde a análise do Mercado Pago');
+    expect(text).not.toContain('A troca é somente para um plano de nível superior.');
+  });
+
   it('shows retry state when subscription data fails to load', () => {
     subscriptionServiceMock.getMySubscription.mockReturnValue(throwError(() => new Error('network')));
 

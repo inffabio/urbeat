@@ -88,6 +88,15 @@ public sealed class SubscriptionsController : ControllerBase
             return Conflict(new { error = "Plan changes are upgrade-only." });
         }
 
+        if (result.PaymentInProgress)
+        {
+            return Conflict(new
+            {
+                error = "There is a payment in progress for the current plan. Cancel the PIX or wait for the payment confirmation before upgrading.",
+                code = "subscription_payment_in_progress"
+            });
+        }
+
         if (result.AlreadyContracted)
         {
             return Conflict(new { error = "Store already has a contracted subscription." });

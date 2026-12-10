@@ -48,6 +48,25 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ListMyChargeHistoryAsync_ShouldMapSupersededChargeAsCancelled()
+    {
+        var sellerUserId = Guid.NewGuid();
+        // Vencimento no passado: sem o mapeamento correto a linha seria exibida
+        // como "Aguardando pagamento" e vencida, embora tenha sido substituída.
+        await SeedDomainCharge(
+            sellerUserId,
+            new DateTime(2026, 6, 10, 0, 0, 0, DateTimeKind.Utc),
+            SellerSubscriptionChargeStatus.Cancelled);
+
+        var result = await _sut.ListMyChargeHistoryAsync(sellerUserId);
+
+        result.Should().ContainSingle();
+        result[0].GatewayStatus.Should().Be("cancelled");
+        result[0].BillingStatus.Should().Be(SellerSubscriptionBillingStatus.Active);
+        result[0].IsGatewayPending.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ListMyChargeHistoryAsync_ShouldKeepSellerIsolation()
     {
         var sellerA = Guid.NewGuid();
