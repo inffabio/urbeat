@@ -292,6 +292,159 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     }
 
     /// <summary>
+    /// O marco só é procurado no dia exato em que o vencimento está a <c>n</c> dias. Se o SMTP
+    /// falhar nesse dia, o aviso fica no banco sem marca de envio e a passagem seguinte — já
+    /// fora de marco — precisa reencontrá-lo, em vez de deixar o lojista sem o lembrete.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldRetryTheLastDaysUnsentNotice_OnALaterDay()
+    {
+        var seller = SeedScenario(dueInLocalDays: 4);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        var dueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc);
+        var staleNotice = new SellerInboxItem
+        {
+            RecipientUserId = seller.SellerUserId,
+            StoreId = seller.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua fatura vence em 5 dias",
+            Message = "Sua fatura vence em breve.",
+            LinkUrl = "https://app.urbeat.test/app/mensalidade",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{dueLocal:yyyy-MM-dd}:d5"
+        };
+        _db.SellerInboxItems.Add(staleNotice);
+        _db.SaveChanges();
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(1, "o dia atual não é marco: nenhum aviso novo");
+        var afterRetry = await _db.SellerInboxItems.SingleAsync();
+        afterRetry.Id.Should().Be(staleNotice.Id);
+        afterRetry.EmailSentAtUtc.Should().NotBeNull();
+        _email.Verify(x => x.SendAsync(
+            "lojista@teste.com",
+            It.IsAny<string>(),
+            "Faltam 4 dias para vencer sua assinatura urbeat",
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            $"sub-notice-{staleNotice.Id:N}",
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// A retentativa tem janela: um aviso antigo e sem marca não pode voltar a ser enviado
+    /// indefinidamente a cada passagem.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldNotRetryUnsentNotice_OlderThanTheRetryWindow()
+    {
+        var seller = SeedScenario(dueInLocalDays: 4);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        var dueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc);
+        var staleNotice = new SellerInboxItem
+        {
+            RecipientUserId = seller.SellerUserId,
+            StoreId = seller.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua fatura vence em 5 dias",
+            Message = "Sua fatura vence em breve.",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{dueLocal:yyyy-MM-dd}:d5"
+        };
+        _db.SellerInboxItems.Add(staleNotice);
+        _db.Entry(staleNotice).Property(nameof(BaseEntity.CreatedAtUtc)).CurrentValue = DateTime.UtcNow.AddHours(-49);
+        _db.SaveChanges();
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var afterPass = await _db.SellerInboxItems.SingleAsync();
+        afterPass.EmailSentAtUtc.Should().BeNull();
+        _email.Verify(x => x.SendAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// A retentativa não pode ressuscitar o marco de um ciclo já pago: com o vencimento novo a
+    /// 30 dias, o aviso antigo de 5 dias seria enviado como se o ciclo atual estivesse no marco.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldNotEmailTheRetriedMilestone_WhenTheCycleAlreadyAdvanced()
+    {
+        var seller = SeedScenario(dueInLocalDays: 30);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        var previousDueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc).AddDays(-30);
+        _db.SellerInboxItems.Add(new SellerInboxItem
+        {
+            RecipientUserId = seller.SellerUserId,
+            StoreId = seller.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua fatura vence em 5 dias",
+            Message = "Sua fatura vence em breve.",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{previousDueLocal:yyyy-MM-dd}:d5"
+        });
+        _db.SaveChanges();
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.SingleAsync()).EmailSentAtUtc.Should().BeNull();
+        _email.Verify(x => x.SendAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// O aviso de bloqueio só vale enquanto a assinatura continua bloqueada; regularizada, a
+    /// linha antiga sem marca não pode voltar como e-mail dizendo que a loja foi bloqueada.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldNotEmailTheRetriedBlockedNotice_WhenTheSubscriptionIsNoLongerBlocked()
+    {
+        var seller = SeedScenario(dueInLocalDays: 30);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        var previousDueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc).AddDays(-30);
+        _db.SellerInboxItems.Add(new SellerInboxItem
+        {
+            RecipientUserId = seller.SellerUserId,
+            StoreId = seller.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua loja foi bloqueada por falta de pagamento",
+            Message = "Regularize a assinatura.",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{previousDueLocal:yyyy-MM-dd}:blocked"
+        });
+        _db.SaveChanges();
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.SingleAsync()).EmailSentAtUtc.Should().BeNull();
+        _email.Verify(x => x.SendAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
     /// Duas execuções em sequência, em contextos distintos, não reenviam o lembrete: a marca
     /// persistida é lida antes do envio. A concorrência real entre workers do Hangfire é barrada
     /// pelo <c>[DisableConcurrentExecution]</c> do job.

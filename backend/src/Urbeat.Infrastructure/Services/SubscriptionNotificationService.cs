@@ -30,6 +30,12 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
     /// <summary>Usado quando a configuração não define nenhum marco de aviso.</summary>
     private const int DefaultDueSoonDays = 5;
 
+    /// <summary>
+    /// Janela em que um aviso de cobrança sem marca de e-mail volta a ser tentado: cobre o dia
+    /// do marco e a passagem seguinte, sem ressuscitar avisos de ciclos já encerrados.
+    /// </summary>
+    private const int NoticeEmailRetryWindowHours = 48;
+
     private const string SubscriptionPagePath = "/app/mensalidade";
 
     private readonly ApplicationDbContext _dbContext;
@@ -102,6 +108,18 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
 
         var noticesToEmail = new List<SellerInboxItem>();
         var createdInboxItems = new List<SellerInboxItem>();
+
+        // Um marco (:d{n}) só é reencontrado no dia em que o vencimento está a exatamente n
+        // dias. Se o envio falhar nesse dia, a linha fica sem marca e a passagem seguinte — já
+        // fora do marco — precisa reenfileirar o aviso. A janela curta evita ressuscitar avisos
+        // antigos; os guards de TrySendNoticeEmailAsync descartam o que é de um ciclo encerrado.
+        var retryWindowStartUtc = now.AddHours(-NoticeEmailRetryWindowHours);
+        var recentUnsentNotices = await _dbContext.SellerInboxItems
+            .Where(x => x.Kind == SellerInboxItemKind.Billing
+                && x.EmailSentAtUtc == null
+                && x.CreatedAtUtc >= retryWindowStartUtc
+                && (x.Channel == NotificationChannel.Email || x.Channel == NotificationChannel.Both))
+            .ToListAsync(cancellationToken);
 
         foreach (var item in items)
         {
@@ -220,6 +238,16 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
         // EmailSentAtUtc do aviso só pode existir depois do save, e uma retentativa por corrida
         // (que refaz a passagem inteira) reencontra o aviso já marcado e não repete o e-mail.
         await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+        // Os avisos reenfileirados entram depois do laço para não duplicarem o que ele já
+        // rastreou nesta passagem (por exemplo, o atraso do dia reencontrado pela chave).
+        foreach (var notice in recentUnsentNotices)
+        {
+            if (noticesToEmail.TrueForAll(x => x.Id != notice.Id))
+            {
+                noticesToEmail.Add(notice);
+            }
+        }
 
         await PushInboxItemsAsync(createdInboxItems, cancellationToken);
 
@@ -444,9 +472,11 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
     /// O SMTP não deduplica por chave (`idempotencyKey` só vira o `Message-Id`); um aviso
     /// repetido é aceitável — perder o aviso de vencimento não é.
     /// A chave de marco (<c>:d{n}</c>) só é procurada enquanto o vencimento está a exatamente
-    /// <c>n</c> dias: uma falha de envio nesse dia e nada mais só é retentada numa nova passagem
-    /// no mesmo dia local. Atraso e bloqueio recorrem em chaves por dia e por ciclo e por isso
-    /// se recuperam sozinhos.
+    /// <c>n</c> dias, mas o aviso sem marca continua elegível por
+    /// <see cref="NoticeEmailRetryWindowHours"/> horas: a passagem seguinte do dia ainda o
+    /// reenfileira, e os guards de <see cref="TrySendNoticeEmailAsync"/> descartam o que já
+    /// pertence a um ciclo encerrado (marco vencido pelo ciclo novo e bloqueio já regularizado).
+    /// Atraso e bloqueio recorrem em chaves por dia e por ciclo e por isso se recuperam sozinhos.
     /// </summary>
     private async Task SendNoticeEmailsAsync(
         IReadOnlyList<SellerInboxItem> notices,
@@ -528,6 +558,16 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
 
         if (occurrenceKey.EndsWith(":blocked", StringComparison.Ordinal))
         {
+            // Um aviso reenfileirado só vale enquanto a assinatura continua bloqueada: depois da
+            // regularização ele contaria um estado que não existe mais.
+            var status = await _dbContext.SellerSubscriptionStatuses
+                .SingleOrDefaultAsync(x => x.SellerUserId == notice.RecipientUserId, cancellationToken);
+
+            if (status?.BillingStatus != SellerSubscriptionBillingStatus.Blocked)
+            {
+                return;
+            }
+
             email = EmailTemplates.BuildSubscriptionPaymentBlocked(
                 subscription.PlanName,
                 subscription.PlanAmount,
@@ -559,6 +599,13 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
             var daysUntilDue = dueLocal.DayNumber - todayLocal.DayNumber;
 
             if (daysUntilDue < 0)
+            {
+                return;
+            }
+
+            // Reenfileirado de um ciclo já encerrado (a contagem voltou a ~30 dias), o marco do
+            // vencimento antigo não pode ser enviado com a contagem do ciclo novo.
+            if (TryGetMilestoneDay(occurrenceKey, out var milestoneDay) && daysUntilDue > milestoneDay)
             {
                 return;
             }
@@ -596,6 +643,16 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
 
         notice.EmailSentAtUtc = DateTime.UtcNow;
         notice.MarkAsUpdated();
+    }
+
+    /// <summary>Lê o <c>n</c> da chave de marco (<c>...:d{n}</c>); falso para atraso e bloqueio.</summary>
+    private static bool TryGetMilestoneDay(string occurrenceKey, out int milestoneDay)
+    {
+        milestoneDay = 0;
+        var markerIndex = occurrenceKey.LastIndexOf(":d", StringComparison.Ordinal);
+
+        return markerIndex >= 0
+            && int.TryParse(occurrenceKey.AsSpan(markerIndex + 2), out milestoneDay);
     }
 
     /// <summary>
