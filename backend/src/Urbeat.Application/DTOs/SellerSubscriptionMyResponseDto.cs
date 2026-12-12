@@ -66,6 +66,9 @@ public sealed class SellerSubscriptionMyResponseDto
 
     public DateTime? NextDueDateUtc { get; init; }
 
+    /// <summary>Dia de vencimento preferencial (1 a 28) escolhido pelo lojista; nulo quando não definido.</summary>
+    public int? PreferredDueDay { get; init; }
+
     public string LastChargeStatus { get; init; } = "Nao contratado";
 
     public bool StoreBlocked { get; init; }

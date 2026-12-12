@@ -216,13 +216,23 @@ internal static class EmailTemplates
     {
         var safePlanName = WebUtility.HtmlEncode(planName);
         var amountLabel = amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
-        var subject = daysUntilDue > 0
-            ? $"Faltam {daysUntilDue} dias para vencer sua assinatura urbeat"
-            : "Sua assinatura urbeat vence hoje";
+        var subject = daysUntilDue switch
+        {
+            1 => "Sua assinatura urbeat vence amanhã",
+            > 1 => $"Faltam {daysUntilDue} dias para vencer sua assinatura urbeat",
+            _ => "Sua assinatura urbeat vence hoje"
+        };
+
+        var title = daysUntilDue switch
+        {
+            1 => "Sua assinatura vence amanhã",
+            > 1 => "Sua assinatura está perto de vencer",
+            _ => "Sua assinatura vence hoje"
+        };
 
         var html = BaseLayout(
             preheader: $"Pagamento da assinatura {billingPeriodLabel} de {amountLabel} vence em {dueDateLabel}.",
-            title: daysUntilDue > 0 ? "Sua assinatura está perto de vencer" : "Sua assinatura vence hoje",
+            title: title,
             greeting: "Olá, lojista!",
             body: $"""
                 <p style="margin:0 0 16px 0;">O próximo pagamento da sua assinatura <strong>urbeat</strong> está chegando:</p>
@@ -242,6 +252,96 @@ internal static class EmailTemplates
             notice: "Após o vencimento a loja pode ser bloqueada para novos pedidos até a regularização.",
             footer: """
                 <p style="margin:0 0 8px 0;">Se você já pagou, desconsidere esta mensagem — a confirmação chega em instantes pelo Mercado Pago.</p>
+                <p style="margin:0;">Em caso de dúvida, fale com o suporte pelo painel do lojista.</p>
+                """);
+
+        return (subject, html);
+    }
+
+    /// <summary>
+    /// Fatura vencida dentro da tolerância: o e-mail é o mesmo aviso que entra no sininho e
+    /// informa o prazo antes do bloqueio da loja.
+    /// </summary>
+    public static (string Subject, string HtmlBody) BuildSubscriptionPaymentLate(
+        string planName,
+        decimal amount,
+        string billingPeriodLabel,
+        int daysLate,
+        string dueDateLabel,
+        string graceEndLabel,
+        string paymentUrl)
+    {
+        var safePlanName = WebUtility.HtmlEncode(planName);
+        var amountLabel = amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+        var subject = daysLate == 1
+            ? "Sua fatura venceu ontem"
+            : $"Sua fatura está em atraso há {daysLate} dias";
+
+        var html = BaseLayout(
+            preheader: $"A fatura {billingPeriodLabel} de {amountLabel} venceu em {dueDateLabel} e continua em aberto.",
+            title: "Sua fatura está em atraso",
+            greeting: "Olá, lojista!",
+            body: $"""
+                <p style="margin:0 0 16px 0;">A fatura da sua assinatura <strong>urbeat</strong> venceu e ainda não foi identificada:</p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F8FAF7;border:1px solid #E8EDE6;border-radius:12px;margin:0 0 20px 0;">
+                  <tr>
+                    <td style="padding:16px 20px;font-size:14px;line-height:1.7;color:#3F3F46;">
+                      <strong>Plano:</strong> {safePlanName} ({billingPeriodLabel})<br />
+                      <strong>Valor:</strong> {amountLabel}<br />
+                      <strong>Vencimento:</strong> {dueDateLabel}
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0;">Regularize até <strong>{graceEndLabel}</strong> para manter a loja recebendo pedidos.</p>
+                """,
+            buttonText: "Pagar minha assinatura",
+            buttonUrl: paymentUrl,
+            notice: "Passado esse prazo a loja pode ser bloqueada para novos pedidos até a regularização.",
+            footer: """
+                <p style="margin:0 0 8px 0;">Se você já pagou, desconsidere esta mensagem — a confirmação chega em instantes pelo Mercado Pago.</p>
+                <p style="margin:0;">Em caso de dúvida, fale com o suporte pelo painel do lojista.</p>
+                """);
+
+        return (subject, html);
+    }
+
+    /// <summary>
+    /// Loja bloqueada por inadimplência. O assunto é o mesmo título do aviso no sininho: o
+    /// lojista reconhece o bloqueio pelo nome em qualquer canal.
+    /// </summary>
+    public static (string Subject, string HtmlBody) BuildSubscriptionPaymentBlocked(
+        string planName,
+        decimal amount,
+        string billingPeriodLabel,
+        string dueDateLabel,
+        string paymentUrl)
+    {
+        const string subject = "Sua loja foi bloqueada por falta de pagamento";
+        var safePlanName = WebUtility.HtmlEncode(planName);
+        var amountLabel = amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+
+        var html = BaseLayout(
+            preheader: $"A assinatura {billingPeriodLabel} de {amountLabel} venceu em {dueDateLabel} e a loja foi bloqueada.",
+            title: "Sua loja foi bloqueada",
+            greeting: "Olá, lojista!",
+            body: $"""
+                <p style="margin:0 0 16px 0;">Não identificamos o pagamento da assinatura vencida e sua loja ficou bloqueada para novos pedidos:</p>
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F8FAF7;border:1px solid #E8EDE6;border-radius:12px;margin:0 0 20px 0;">
+                  <tr>
+                    <td style="padding:16px 20px;font-size:14px;line-height:1.7;color:#3F3F46;">
+                      <strong>Plano:</strong> {safePlanName} ({billingPeriodLabel})<br />
+                      <strong>Valor:</strong> {amountLabel}<br />
+                      <strong>Vencimento:</strong> {dueDateLabel}
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0;">A loja volta a receber pedidos assim que o pagamento for confirmado.</p>
+                """,
+            buttonText: "Pagar minha assinatura",
+            buttonUrl: paymentUrl,
+            notice: "O bloqueio é levantado automaticamente após a conciliação do pagamento.",
+            footer: """
+                <p style="margin:0 0 8px 0;">Se você já pagou, a confirmação chega em instantes pelo Mercado Pago e a loja é liberada em seguida.</p>
                 <p style="margin:0;">Em caso de dúvida, fale com o suporte pelo painel do lojista.</p>
                 """);
 
@@ -268,6 +368,43 @@ internal static class EmailTemplates
                 <p style="margin:0;">Se você não reconhece esta alteração, procure outro administrador do urbeat.</p>
                 """,
             signature: string.Empty);
+
+        return (subject, html);
+    }
+
+    /// <summary>
+    /// Comunicado manual do administrador para os lojistas. Título e mensagem são texto livre
+    /// do painel administrativo e são codificados aqui antes de entrar no layout — sem isso um
+    /// comunicado poderia injetar markup no e-mail. Quebras de linha viram parágrafos visíveis.
+    /// </summary>
+    public static (string Subject, string HtmlBody) BuildPlatformAnnouncement(
+        string title,
+        string message,
+        string actionUrl)
+    {
+        var normalizedTitle = string.Join(
+            ' ',
+            title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var subject = string.IsNullOrWhiteSpace(normalizedTitle)
+            ? "Comunicado UrBeat"
+            : normalizedTitle;
+        var safeMessage = WebUtility
+            .HtmlEncode(message.Replace("\r\n", "\n"))
+            .Replace("\n", "<br />");
+
+        var html = BaseLayout(
+            preheader: WebUtility.HtmlEncode(normalizedTitle),
+            title: WebUtility.HtmlEncode(normalizedTitle),
+            greeting: "Olá, lojista!",
+            body: $"""
+                <p style="margin:0 0 16px 0;">{safeMessage}</p>
+                """,
+            buttonText: "Abrir o painel",
+            buttonUrl: actionUrl,
+            notice: "Este comunicado foi enviado pela equipe UrBeat.",
+            footer: """
+                <p style="margin:0;">Dúvidas? Fale com o suporte pelo painel do lojista.</p>
+                """);
 
         return (subject, html);
     }

@@ -6,7 +6,13 @@ import { SellerNotificationService } from '../../core/services/seller-notificati
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
-import { NotificationType, SellerNotification } from '../../shared/models/seller-notification.model';
+import {
+  NotificationType,
+  SellerInboxItemEvent,
+  SellerInboxItemKind,
+  SellerNotification,
+  SellerNotificationSource,
+} from '../../shared/models/seller-notification.model';
 import { SellerPrintingService } from '../seller-printing/seller-printing.service';
 import { OrderSoundAlertService } from './order-sound-alert.service';
 import { SellerShellFacade } from './seller-shell.facade';
@@ -14,7 +20,7 @@ import { SellerShellFacade } from './seller-shell.facade';
 describe('SellerShellFacade', () => {
   let facade: SellerShellFacade;
   let storeServiceMock: { getMyStore: jest.Mock };
-  let notificationServiceMock: { list: jest.Mock };
+  let notificationServiceMock: { list: jest.Mock; markAsRead: jest.Mock; markAllAsRead: jest.Mock };
   let signalRServiceMock: {
     startSellerHub: jest.Mock;
     stopSellerHub: jest.Mock;
@@ -35,7 +41,7 @@ describe('SellerShellFacade', () => {
 
   beforeEach(() => {
     storeServiceMock = { getMyStore: jest.fn() };
-    notificationServiceMock = { list: jest.fn() };
+    notificationServiceMock = { list: jest.fn(), markAsRead: jest.fn(), markAllAsRead: jest.fn() };
     signalRServiceMock = {
       startSellerHub: jest.fn().mockResolvedValue(undefined),
       stopSellerHub: jest.fn(),
@@ -271,8 +277,15 @@ describe('SellerShellFacade', () => {
     await facade.init();
     facade.reset();
 
-    expect(signalRServiceMock.onSellerEvent).toHaveBeenCalledTimes(2);
-    expect(signalRServiceMock.removeSellerListener).toHaveBeenCalledTimes(2);
+    // One listener per real-time event (orders and the inbox), registered once per session.
+    const registeredEvents = signalRServiceMock.onSellerEvent.mock.calls.map(([name]: [string]) => name);
+    expect(registeredEvents).toEqual([
+      'ReceiveSellerNotification',
+      'ReceiveSellerInboxItem',
+      'ReceiveSellerNotification',
+      'ReceiveSellerInboxItem',
+    ]);
+    expect(signalRServiceMock.removeSellerListener).toHaveBeenCalledTimes(4);
   });
 
   it('does not block the application during an automatic store status refresh', () => {
@@ -685,6 +698,228 @@ describe('SellerShellFacade', () => {
     expect(notificationServiceMock.list).not.toHaveBeenCalled();
     expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
     expect(printingServiceMock.setLogoUrl).not.toHaveBeenCalled();
+  });
+
+  describe('notification center', () => {
+    const storeFixture = {
+      id: 'store1',
+      ownerUserId: 'owner1',
+      name: 'Loja Teste',
+      slug: 'loja-teste',
+      phoneNumber: '11999999999',
+      cuisineType: 'Pizzaria',
+      isOpen: true,
+      isSubscriptionBlocked: false,
+      supportsDelivery: true,
+      supportsPickup: false,
+      minimumOrderValue: 20,
+      deliveryAreas: [],
+      averageRating: 0,
+      totalReviews: 0,
+    };
+
+    const unreadNotification: SellerNotification = {
+      id: 'n1',
+      orderId: 'o1',
+      source: SellerNotificationSource.Order,
+      type: NotificationType.NewOrder,
+      title: 'Novo pedido recebido',
+      message: 'Pedido #123',
+      isRead: false,
+      createdAtUtc: '2026-07-29T10:00:00Z',
+    };
+
+    beforeEach(() => {
+      storeServiceMock.getMyStore.mockReturnValue(of(storeFixture));
+    });
+
+    afterEach(() => {
+      facade.reset();
+    });
+
+    it('adds an unread billing notice from the real-time inbox event', async () => {
+      let inboxCallback: ((item: SellerInboxItemEvent) => void) | undefined;
+      signalRServiceMock.onSellerEvent.mockImplementation(
+        (eventName: string, cb: (item: SellerInboxItemEvent) => void) => {
+          if (eventName === 'ReceiveSellerInboxItem') inboxCallback = cb;
+        },
+      );
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 0, items: [] }));
+
+      await facade.init();
+      expect(signalRServiceMock.onSellerEvent).toHaveBeenCalledWith(
+        'ReceiveSellerInboxItem',
+        expect.any(Function),
+      );
+
+      inboxCallback?.({
+        id: 'inbox-1',
+        kind: SellerInboxItemKind.Billing,
+        channel: 1,
+        title: 'Sua fatura vence amanhã',
+        message: 'Pague até amanhã para manter a loja no ar.',
+        linkUrl: '/app/mensalidade',
+        isRead: false,
+        createdAtUtc: '2026-07-29T11:00:00Z',
+      });
+
+      expect(facade.notifications()[0]).toMatchObject({
+        id: 'inbox-1',
+        source: SellerNotificationSource.Billing,
+        title: 'Sua fatura vence amanhã',
+        message: 'Pague até amanhã para manter a loja no ar.',
+        linkUrl: '/app/mensalidade',
+        isRead: false,
+      });
+      expect(facade.unreadCount()).toBe(1);
+    });
+
+    it('maps an announcement to its own source so the bell can label it', async () => {
+      let inboxCallback: ((item: SellerInboxItemEvent) => void) | undefined;
+      signalRServiceMock.onSellerEvent.mockImplementation(
+        (eventName: string, cb: (item: SellerInboxItemEvent) => void) => {
+          if (eventName === 'ReceiveSellerInboxItem') inboxCallback = cb;
+        },
+      );
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 0, items: [] }));
+
+      await facade.init();
+      inboxCallback?.({
+        id: 'inbox-2',
+        kind: SellerInboxItemKind.Announcement,
+        channel: 1,
+        title: 'Novidade na plataforma',
+        message: 'Agora o painel mostra o dia de vencimento.',
+        isRead: false,
+        createdAtUtc: '2026-07-29T12:00:00Z',
+      });
+
+      expect(facade.notifications()[0].source).toBe(SellerNotificationSource.Announcement);
+      expect(facade.notifications()[0].linkUrl).toBeNull();
+    });
+
+    it('marks a notification as read and decrements the badge in the same turn', async () => {
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 1, items: [unreadNotification] }));
+      notificationServiceMock.markAsRead.mockReturnValue(of(undefined));
+
+      await facade.init();
+      facade.markAsRead('n1');
+
+      expect(notificationServiceMock.markAsRead).toHaveBeenCalledWith('n1');
+      expect(facade.notifications()[0].isRead).toBe(true);
+      expect(facade.unreadCount()).toBe(0);
+    });
+
+    it('does not call the server again for an already read notification', async () => {
+      notificationServiceMock.list.mockReturnValue(of({
+        unreadCount: 1,
+        items: [{ ...unreadNotification, isRead: true }],
+      }));
+
+      await facade.init();
+      facade.markAsRead('n1');
+
+      expect(notificationServiceMock.markAsRead).not.toHaveBeenCalled();
+      expect(facade.unreadCount()).toBe(1);
+    });
+
+    it('restores the unread state when marking as read fails', async () => {
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 1, items: [unreadNotification] }));
+      notificationServiceMock.markAsRead.mockReturnValue(throwError(() => new Error('offline')));
+
+      await facade.init();
+      facade.markAsRead('n1');
+
+      expect(facade.notifications()[0].isRead).toBe(false);
+      expect(facade.unreadCount()).toBe(1);
+    });
+
+    it('marks every notification as read and clears the badge', async () => {
+      notificationServiceMock.list
+        .mockReturnValueOnce(of({
+          unreadCount: 2,
+          items: [
+            unreadNotification,
+            {
+              id: 'inbox-1',
+              source: SellerNotificationSource.Billing,
+              title: 'Sua fatura vence amanhã',
+              message: 'Pague até amanhã.',
+              isRead: false,
+              createdAtUtc: '2026-07-29T11:00:00Z',
+            },
+          ],
+        }))
+        .mockReturnValueOnce(of({
+          unreadCount: 0,
+          items: [
+            { ...unreadNotification, isRead: true },
+            {
+              id: 'inbox-1',
+              source: SellerNotificationSource.Billing,
+              title: 'Sua fatura vence amanhã',
+              message: 'Pague até amanhã.',
+              isRead: true,
+              createdAtUtc: '2026-07-29T11:00:00Z',
+            },
+          ],
+        }));
+      notificationServiceMock.markAllAsRead.mockReturnValue(of(undefined));
+
+      await facade.init();
+      facade.markAllAsRead();
+
+      expect(notificationServiceMock.markAllAsRead).toHaveBeenCalledTimes(1);
+      expect(notificationServiceMock.list).toHaveBeenCalledTimes(2);
+      expect(facade.notifications().every((item) => item.isRead)).toBe(true);
+      expect(facade.unreadCount()).toBe(0);
+    });
+
+    it('calls the server when the badge counts unread notices outside the loaded page', async () => {
+      notificationServiceMock.list
+        .mockReturnValueOnce(of({
+          unreadCount: 3,
+          items: [{ ...unreadNotification, isRead: true }],
+        }))
+        .mockReturnValueOnce(of({
+          unreadCount: 0,
+          items: [{ ...unreadNotification, isRead: true }],
+        }));
+      notificationServiceMock.markAllAsRead.mockReturnValue(of(undefined));
+
+      await facade.init();
+      facade.markAllAsRead();
+
+      expect(notificationServiceMock.markAllAsRead).toHaveBeenCalledTimes(1);
+      expect(facade.unreadCount()).toBe(0);
+    });
+
+    it('reloads the list when marking all as read fails', async () => {
+      notificationServiceMock.list
+        .mockReturnValueOnce(of({ unreadCount: 1, items: [unreadNotification] }))
+        .mockReturnValueOnce(of({ unreadCount: 1, items: [unreadNotification] }));
+      notificationServiceMock.markAllAsRead.mockReturnValue(throwError(() => new Error('offline')));
+
+      await facade.init();
+      facade.markAllAsRead();
+
+      expect(notificationServiceMock.list).toHaveBeenCalledTimes(2);
+      expect(facade.notifications()[0].isRead).toBe(false);
+      expect(facade.unreadCount()).toBe(1);
+    });
+
+    it('keeps the last known state when the reload after a failure also fails', async () => {
+      notificationServiceMock.list
+        .mockReturnValueOnce(of({ unreadCount: 1, items: [unreadNotification] }))
+        .mockReturnValueOnce(throwError(() => new Error('offline')));
+      notificationServiceMock.markAllAsRead.mockReturnValue(throwError(() => new Error('offline')));
+
+      await facade.init();
+      facade.markAllAsRead();
+
+      expect(facade.notifications()[0].isRead).toBe(false);
+      expect(facade.unreadCount()).toBe(1);
+    });
   });
 
   describe('printer warning', () => {

@@ -108,6 +108,9 @@
   </div>
 
   <div class="sidebar-actions">
+    @if (!isAdminDelegated()) {
+      <app-seller-notification-bell tone="dark" [row]="!sidebarCollapsed() || mobile" />
+    }
     <a
       class="mini-btn support-card"
       href="https://wa.me/5522992095497"
@@ -199,6 +202,9 @@
           </a>
           <span>{{ facade.storeName() }}</span>
         </div>
+        @if (!isAdminDelegated()) {
+          <app-seller-notification-bell />
+        }
       </header>
 
       @if (!isAdminDelegated() && facade.store()?.isSubscriptionBlocked) {

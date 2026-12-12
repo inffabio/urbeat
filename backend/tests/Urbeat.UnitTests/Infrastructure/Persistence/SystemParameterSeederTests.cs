@@ -119,6 +119,63 @@ public sealed class SystemParameterSeederTests : IDisposable
         row.Value.Should().Be("60");
     }
 
+    /// <summary>
+    /// Bancos criados antes desta feature não passam pelo semeio completo. A régua de
+    /// cobrança lê os três parâmetros globais em todo boot, então as linhas precisam
+    /// nascer com os padrões de produto mesmo em um banco já povoado.
+    /// </summary>
+    [Fact]
+    public async Task SeedAsync_ShouldCreateTheBillingParameterRowsOnAnExistingDatabaseWithoutThem()
+    {
+        await SeedExistingUploadRowAsync();
+
+        await CreateSeeder(pixExpirationMinutes: null).SeedAsync();
+
+        var warningDays = await _db.SystemParameters.SingleAsync(
+            x => x.Key == SystemParameterCatalog.SubscriptionWarningDaysKey);
+        warningDays.Value.Should().Be("10,5,2,1");
+        warningDays.Group.Should().Be("Business");
+
+        var graceDays = await _db.SystemParameters.SingleAsync(
+            x => x.Key == SystemParameterCatalog.SubscriptionGraceDaysKey);
+        graceDays.Value.Should().Be("5");
+        graceDays.Type.Should().Be(SystemParameterType.Int32);
+
+        var channel = await _db.SystemParameters.SingleAsync(
+            x => x.Key == SystemParameterCatalog.SubscriptionDefaultChannelKey);
+        channel.Value.Should().Be("Both");
+        channel.Type.Should().Be(SystemParameterType.String);
+    }
+
+    [Fact]
+    public async Task SeedAsync_ShouldNeverOverwriteTheBillingParametersAdjustedInTheDashboard()
+    {
+        await SeedExistingUploadRowAsync();
+        _db.SystemParameters.Add(new SystemParameter
+        {
+            Key = SystemParameterCatalog.SubscriptionWarningDaysKey,
+            Value = "3,1",
+            Type = SystemParameterType.String,
+            Group = "Business"
+        });
+        _db.SystemParameters.Add(new SystemParameter
+        {
+            Key = SystemParameterCatalog.SubscriptionGraceDaysKey,
+            Value = "2",
+            Type = SystemParameterType.Int32,
+            Group = "Business"
+        });
+        await _db.SaveChangesAsync();
+
+        await CreateSeeder(pixExpirationMinutes: null).SeedAsync();
+        await CreateSeeder(pixExpirationMinutes: null).SeedAsync();
+
+        (await _db.SystemParameters.SingleAsync(x => x.Key == SystemParameterCatalog.SubscriptionWarningDaysKey))
+            .Value.Should().Be("3,1", "o valor do dashboard vence o padrão semeado");
+        (await _db.SystemParameters.SingleAsync(x => x.Key == SystemParameterCatalog.SubscriptionGraceDaysKey))
+            .Value.Should().Be("2", "o seeder não pode reescrever um ajuste do operador");
+    }
+
     private async Task SeedExistingUploadRowAsync()
     {
         _db.SystemParameters.Add(new SystemParameter

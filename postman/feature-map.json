@@ -399,6 +399,10 @@
       "feature": "05",
       "subfolder": "Assinatura"
     },
+    "PUT /api/subscriptions/my/due-day": {
+      "feature": "05",
+      "subfolder": "Assinatura"
+    },
     "GET /api/subscriptions/my/charges": {
       "feature": "05",
       "subfolder": "Assinatura"
@@ -452,6 +456,10 @@
       "subfolder": "Notificações do vendedor"
     },
     "PATCH /api/seller/notifications/{notificationId}/read": {
+      "feature": "06",
+      "subfolder": "Notificações do vendedor"
+    },
+    "PATCH /api/seller/notifications/read-all": {
       "feature": "06",
       "subfolder": "Notificações do vendedor"
     },
@@ -748,6 +756,22 @@
       "subfolder": "Assinaturas e cobranças"
     },
     "POST /api/admin/subscriptions/notifications/process": {
+      "feature": "12",
+      "subfolder": "Assinaturas e cobranças"
+    },
+    "GET /api/admin/billing/settings": {
+      "feature": "12",
+      "subfolder": "Assinaturas e cobranças"
+    },
+    "PUT /api/admin/billing/settings": {
+      "feature": "12",
+      "subfolder": "Assinaturas e cobranças"
+    },
+    "GET /api/admin/announcements": {
+      "feature": "12",
+      "subfolder": "Assinaturas e cobranças"
+    },
+    "POST /api/admin/announcements": {
       "feature": "12",
       "subfolder": "Assinaturas e cobranças"
     },

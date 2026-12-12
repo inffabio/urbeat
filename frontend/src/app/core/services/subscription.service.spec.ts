@@ -277,4 +277,23 @@ describe('SubscriptionService', () => {
       notice: 'PIX cancelado. Escolha o cartão de crédito para concluir o pagamento.',
     });
   });
+
+  it('updates the preferred due day sending only the requested day', () => {
+    service.updateDueDay(10).subscribe((res) => {
+      expect(res.preferredDueDay).toBe(10);
+      expect(res.chargeMoved).toBeTrue();
+      expect(res.movedChargeId).toBe('charge-1');
+    });
+
+    const req = httpMock.expectOne('/api/subscriptions/my/due-day');
+    expect(req.request.method).toBe('PUT');
+    expect(req.request.body).toEqual({ preferredDueDay: 10 });
+    req.flush({
+      outcome: 1,
+      preferredDueDay: 10,
+      movedChargeId: 'charge-1',
+      dueDateUtc: '2026-08-10T00:00:00Z',
+      chargeMoved: true,
+    });
+  });
 });

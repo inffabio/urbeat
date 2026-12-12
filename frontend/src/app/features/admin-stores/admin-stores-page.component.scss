@@ -204,12 +204,25 @@
 }
 
 .col-owner small,
-td[data-label='Assinatura'] small {
+td[data-label='Assinatura'] small,
+.col-due small {
   margin-top: 2px;
 }
 
 .col-actions {
   min-width: 210px;
+}
+
+/* "Próximo ao Vencimento" is the widest of the four billing badges; give the column room so it
+   never breaks across two lines above the due date. */
+.col-due {
+  min-width: 150px;
+}
+
+.col-due small {
+  display: block;
+  color: var(--stores-muted);
+  font-size: 12px;
 }
 
 .row-actions {
@@ -396,6 +409,28 @@ td[data-label='Assinatura'] small {
 
   .stores-table td.col-logo {
     width: auto;
+  }
+
+  /* "Próximo ao Vencimento" plus a date does not fit beside the label at 360px, so the due cell
+     stacks: label on its own line, badge and date on the next. */
+  .stores-table td.col-due {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 12px;
+  }
+
+  .stores-table td.col-due::before {
+    grid-column: 1 / -1;
+  }
+
+  .stores-table td.col-due .badge {
+    justify-self: start;
+  }
+
+  .stores-table td.col-due small {
+    margin-top: 0;
+    text-align: right;
   }
 
   .stores-table td.col-actions {

@@ -1,12 +1,26 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, TestBed, fakeAsync, tick } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
+import { AdminAnnouncementsService } from '../../core/services/admin-announcements.service';
+import { AdminBillingSettingsService } from '../../core/services/admin-billing-settings.service';
 import { AdminPlansService } from '../../core/services/admin-plans.service';
+import { AdminStoresService } from '../../core/services/admin-stores.service';
 import { ToastService } from '../../core/services/toast.service';
+import {
+  AdminStoreSummary,
+  PagedAdminStoreSummary,
+} from '../../shared/models/admin-store.model';
+import {
+  AnnouncementAudience,
+  AnnouncementChannel,
+  PlatformAnnouncement,
+} from '../../shared/models/platform-announcement.model';
 import {
   AdminPlan,
   GatewayConfiguration,
   PagedAdminPlans,
+  SubscriptionBillingSettings,
 } from '../../shared/models/subscription.model';
 import { AdminPlansPageComponent } from './admin-plans-page.component';
 
@@ -39,6 +53,22 @@ const GATEWAY: GatewayConfiguration = {
   updatedAtUtc: '2026-11-18T00:00:00Z',
 };
 
+const BILLING: SubscriptionBillingSettings = {
+  warningDays: [10, 5, 2, 1],
+  graceDays: 5,
+  defaultChannel: 'Both',
+};
+
+const ANNOUNCEMENT: PlatformAnnouncement = {
+  id: 'announcement-1',
+  title: 'Manutenção programada',
+  message: 'Voltamos às 23h.',
+  channel: AnnouncementChannel.Both,
+  audience: AnnouncementAudience.AllSellers,
+  recipientCount: 12,
+  createdAtUtc: '2026-12-10T12:00:00Z',
+};
+
 function pagedPlans(
   items: AdminPlan[],
   overrides: Partial<PagedAdminPlans> = {},
@@ -50,6 +80,31 @@ function pagedPlans(
     totalPages: items.length > 0 ? 1 : 0,
     items,
     ...overrides,
+  };
+}
+
+const STORE: AdminStoreSummary = {
+  id: 'store-1',
+  name: 'Cantina do Zé',
+  slug: 'cantina-do-ze',
+  logoUrl: null,
+  owner: { userId: 'user-1', email: 'ze@example.com', name: 'Zé da Cantina' },
+  status: 'Active',
+  isPublished: true,
+  isOpen: true,
+  isSubscriptionBlocked: false,
+  subscription: { status: 'Active', planName: 'Crescer', nextDueDateUtc: '2026-12-20T00:00:00Z' },
+  createdAtUtc: '2026-01-05T12:00:00Z',
+  updatedAtUtc: '2026-11-05T12:00:00Z',
+};
+
+function pagedStores(items: AdminStoreSummary[]): PagedAdminStoreSummary {
+  return {
+    page: 1,
+    pageSize: 20,
+    totalItems: items.length,
+    totalPages: items.length > 0 ? 1 : 0,
+    items,
   };
 }
 
@@ -65,6 +120,9 @@ describe('AdminPlansPageComponent', () => {
     updateGatewayConfiguration: jest.Mock;
   };
   let toastMock: { showSuccess: jest.Mock; showError: jest.Mock };
+  let settingsMock: { get: jest.Mock; update: jest.Mock };
+  let announcementsMock: { list: jest.Mock; create: jest.Mock };
+  let storesMock: { list: jest.Mock };
   let router: { navigate: jest.Mock };
   let queryParams: Record<string, string>;
 
@@ -79,12 +137,24 @@ describe('AdminPlansPageComponent', () => {
       getGatewayConfiguration: jest.fn().mockReturnValue(of(GATEWAY)),
       updateGatewayConfiguration: jest.fn(),
     };
+    settingsMock = {
+      get: jest.fn().mockReturnValue(of(BILLING)),
+      update: jest.fn(),
+    };
+    announcementsMock = {
+      list: jest.fn().mockReturnValue(of([ANNOUNCEMENT])),
+      create: jest.fn(),
+    };
+    storesMock = { list: jest.fn().mockReturnValue(of(pagedStores([STORE]))) };
     toastMock = { showSuccess: jest.fn(), showError: jest.fn() };
 
     await TestBed.configureTestingModule({
       imports: [AdminPlansPageComponent],
       providers: [
         { provide: AdminPlansService, useValue: serviceMock },
+        { provide: AdminBillingSettingsService, useValue: settingsMock },
+        { provide: AdminAnnouncementsService, useValue: announcementsMock },
+        { provide: AdminStoresService, useValue: storesMock },
         { provide: ToastService, useValue: toastMock },
         { provide: Router, useValue: router },
         {
@@ -223,6 +293,101 @@ describe('AdminPlansPageComponent', () => {
     expect(payload.isEnabled).toBe(true);
   });
 
+  it('renders the billing parameters card with the current global settings', () => {
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('Parâmetros de cobrança e tolerância');
+
+    const day10 = fixture.nativeElement.querySelector('#warning-day-10') as HTMLInputElement;
+    const day5 = fixture.nativeElement.querySelector('#warning-day-5') as HTMLInputElement;
+    const day2 = fixture.nativeElement.querySelector('#warning-day-2') as HTMLInputElement;
+    const day1 = fixture.nativeElement.querySelector('#warning-day-1') as HTMLInputElement;
+    expect([day10, day5, day2, day1].map((input) => input.checked)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    const grace = fixture.nativeElement.querySelector(
+      'input[name="graceDays"]',
+    ) as HTMLInputElement;
+    expect(grace.value).toBe('5');
+
+    const channel = fixture.nativeElement.querySelector(
+      'select[name="defaultChannel"]',
+    ) as HTMLSelectElement;
+    expect(channel.value).toBe('Both');
+  });
+
+  it('saves the billing rule with the warning days in descending order', () => {
+    settingsMock.update.mockReturnValue(
+      of<SubscriptionBillingSettings>({ warningDays: [10, 1], graceDays: 7, defaultChannel: 'Email' }),
+    );
+
+    component.toggleWarningDay(5, false);
+    component.toggleWarningDay(2, false);
+    component.updateBillingForm({ graceDays: '7', defaultChannel: 'Email' });
+    component.saveBillingSettings();
+
+    expect(settingsMock.update).toHaveBeenCalledWith({
+      warningDays: [10, 1],
+      graceDays: 7,
+      defaultChannel: 'Email',
+    });
+    expect(toastMock.showSuccess).toHaveBeenCalledWith('Parâmetros de cobrança atualizados.');
+  });
+
+  it('refuses to save a billing rule without any warning day', () => {
+    component.updateBillingForm({ warningDays: [] });
+    component.saveBillingSettings();
+
+    expect(component.billingFormError()).toContain('ao menos um dia');
+    expect(settingsMock.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses a grace period outside the server range', () => {
+    component.updateBillingForm({ graceDays: '31' });
+    component.saveBillingSettings();
+
+    expect(component.billingFormError()).toContain('entre 0 e 30');
+    expect(settingsMock.update).not.toHaveBeenCalled();
+  });
+
+  it('shows the billing card error and retries the request', () => {
+    settingsMock.get.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    const errored = TestBed.createComponent(AdminPlansPageComponent);
+    errored.detectChanges();
+
+    expect(errored.nativeElement.querySelector('.billing-card.is-error')).not.toBeNull();
+    expect(errored.nativeElement.textContent).toContain(
+      'Não foi possível carregar os parâmetros de cobrança.',
+    );
+
+    settingsMock.get.mockReturnValue(of(BILLING));
+    const retry = Array.from(errored.nativeElement.querySelectorAll('button')).find((button) =>
+      (button as HTMLButtonElement).textContent?.includes('Tentar novamente'),
+    ) as HTMLButtonElement | undefined;
+    retry?.click();
+    errored.detectChanges();
+
+    expect(errored.nativeElement.querySelector('input[name="graceDays"]')).not.toBeNull();
+  });
+
+  it('keeps the billing form open and shows the server message when saving fails', () => {
+    settingsMock.update.mockReturnValue(
+      throwError(() => ({
+        status: 400,
+        error: { error: 'Os dias de aviso devem estar entre 1 e 365.' },
+      })),
+    );
+
+    component.saveBillingSettings();
+
+    expect(component.billingFormError()).toContain('entre 1 e 365');
+    expect(toastMock.showSuccess).not.toHaveBeenCalled();
+  });
+
   it('rejects invalid form combinations before calling the server', () => {
     component.startCreate();
     component.updateForm({ name: 'Sem período', monthlyAmount: '10', monthlyEnabled: false, annualEnabled: false });
@@ -300,5 +465,215 @@ describe('AdminPlansPageComponent', () => {
 
     expect(component.page()).toBe(2);
     expect(serviceMock.list).toHaveBeenLastCalledWith({ page: 2, pageSize: 10 });
+  });
+
+  describe('comunicado', () => {
+    it('opens the composer prefilled with the platform default channel', () => {
+      settingsMock.get.mockReturnValue(
+        of<SubscriptionBillingSettings>({ ...BILLING, defaultChannel: 'Email' }),
+      );
+      fixture = TestBed.createComponent(AdminPlansPageComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+
+      component.openAnnouncement();
+      fixture.detectChanges();
+
+      expect(component.announcementVisible()).toBe(true);
+      expect(component.announcementForm()).toEqual({
+        audience: AnnouncementAudience.AllSellers,
+        channel: AnnouncementChannel.Email,
+        targetSellerUserId: null,
+        title: '',
+        message: '',
+      });
+      expect(fixture.nativeElement.textContent).toContain('Enviar comunicado');
+    });
+
+    it('finds the seller when the announcement targets a single store', fakeAsync(() => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ audience: AnnouncementAudience.SpecificSeller });
+      tick(300);
+      fixture.detectChanges();
+
+      expect(storesMock.list).toHaveBeenCalledWith({ search: '', pageSize: 20 });
+      expect(component.announcementStores()).toEqual([
+        { userId: 'user-1', label: 'Cantina do Zé', email: 'ze@example.com' },
+      ]);
+      expect(fixture.nativeElement.textContent).toContain('Cantina do Zé');
+      expect(fixture.nativeElement.textContent).toContain('ze@example.com');
+    }));
+
+    it('debounces the seller search and keeps only the last term', fakeAsync(() => {
+      component.openAnnouncement();
+      component.searchAnnouncementStores('cant');
+      component.searchAnnouncementStores('cantina');
+
+      tick(299);
+      expect(storesMock.list).not.toHaveBeenCalled();
+
+      tick(1);
+      expect(storesMock.list).toHaveBeenCalledTimes(1);
+      expect(storesMock.list).toHaveBeenCalledWith({ search: 'cantina', pageSize: 20 });
+    }));
+
+    it('requires a seller when the audience is a single store', () => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({
+        audience: AnnouncementAudience.SpecificSeller,
+        title: 'Aviso',
+        message: 'Tudo certo?',
+      });
+
+      component.requestSendAnnouncement();
+
+      expect(component.announcementFormError()).toContain('Selecione o lojista');
+      expect(component.announcementConfirming()).toBe(false);
+      expect(announcementsMock.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a title outside the server limit', () => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ title: 'x'.repeat(121), message: 'Tudo certo?' });
+
+      component.requestSendAnnouncement();
+
+      expect(component.announcementFormError()).toContain('120');
+      expect(announcementsMock.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects an empty title and an empty message', () => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ title: '   ', message: 'Tudo certo?' });
+      component.requestSendAnnouncement();
+      expect(component.announcementFormError()).toContain('Informe o título');
+
+      component.updateAnnouncementForm({ title: 'Aviso', message: '   ' });
+      component.requestSendAnnouncement();
+      expect(component.announcementFormError()).toContain('Informe a mensagem');
+
+      expect(announcementsMock.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a message outside the server limit', () => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ title: 'Aviso', message: 'x'.repeat(2001) });
+
+      component.requestSendAnnouncement();
+
+      expect(component.announcementFormError()).toContain('2000');
+      expect(announcementsMock.create).not.toHaveBeenCalled();
+    });
+
+    it('asks for confirmation before handing the announcement to the server', () => {
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ title: 'Manutenção', message: 'Voltamos às 23h.' });
+
+      component.requestSendAnnouncement();
+      fixture.detectChanges();
+
+      expect(component.announcementConfirming()).toBe(true);
+      expect(announcementsMock.create).not.toHaveBeenCalled();
+      expect(fixture.nativeElement.textContent).toContain('Confirmar envio');
+
+      component.cancelAnnouncementConfirmation();
+      expect(component.announcementConfirming()).toBe(false);
+    });
+
+    it('sends numeric channel and audience enums with the selected seller', () => {
+      announcementsMock.create.mockReturnValue(of({ ...ANNOUNCEMENT, recipientCount: 12 }));
+      component.openAnnouncement();
+      component.updateAnnouncementForm({
+        audience: AnnouncementAudience.SpecificSeller,
+        channel: AnnouncementChannel.Both,
+        targetSellerUserId: 'user-1',
+        title: 'Manutenção programada',
+        message: 'Voltamos às 23h.',
+      });
+
+      component.requestSendAnnouncement();
+      component.confirmSendAnnouncement();
+
+      expect(announcementsMock.create).toHaveBeenCalledWith({
+        title: 'Manutenção programada',
+        message: 'Voltamos às 23h.',
+        channel: AnnouncementChannel.Both,
+        audience: AnnouncementAudience.SpecificSeller,
+        targetSellerUserId: 'user-1',
+      });
+      expect(toastMock.showSuccess).toHaveBeenCalledWith(
+        expect.stringContaining('12'),
+      );
+      expect(component.announcementVisible()).toBe(false);
+      expect(component.announcementConfirming()).toBe(false);
+    });
+
+    it('does not leak a seller id when the announcement targets every store', () => {
+      announcementsMock.create.mockReturnValue(of(ANNOUNCEMENT));
+      component.openAnnouncement();
+      component.updateAnnouncementForm({
+        audience: AnnouncementAudience.AllSellers,
+        channel: AnnouncementChannel.InApp,
+        title: 'Novo horário',
+        message: 'Atendemos até 23h.',
+      });
+
+      component.requestSendAnnouncement();
+      component.confirmSendAnnouncement();
+
+      const [request] = announcementsMock.create.mock.calls[0];
+      expect(request.audience).toBe(AnnouncementAudience.AllSellers);
+      expect(request.channel).toBe(AnnouncementChannel.InApp);
+      expect(request).not.toHaveProperty('targetSellerUserId');
+    });
+
+    it('keeps the composer open with the server message when the seller is unknown', () => {
+      announcementsMock.create.mockReturnValue(
+        throwError(
+          () =>
+            new HttpErrorResponse({
+              status: 404,
+              error: { error: 'Lojista não encontrado.', code: 'seller_not_found' },
+            }),
+        ),
+      );
+      component.openAnnouncement();
+      component.updateAnnouncementForm({
+        audience: AnnouncementAudience.SpecificSeller,
+        targetSellerUserId: 'user-x',
+        title: 'Aviso',
+        message: 'Tudo certo?',
+      });
+
+      component.requestSendAnnouncement();
+      component.confirmSendAnnouncement();
+
+      expect(component.announcementFormError()).toContain('Lojista não encontrado');
+      expect(component.announcementVisible()).toBe(true);
+      expect(component.announcementConfirming()).toBe(false);
+      expect(toastMock.showSuccess).not.toHaveBeenCalled();
+    });
+
+    it('blocks the composer while the announcement is in flight', () => {
+      const pending = new Subject<PlatformAnnouncement>();
+      announcementsMock.create.mockReturnValue(pending.asObservable());
+      component.openAnnouncement();
+      component.updateAnnouncementForm({ title: 'Aviso', message: 'Tudo certo?' });
+
+      component.requestSendAnnouncement();
+      component.confirmSendAnnouncement();
+
+      expect(component.announcementSending()).toBe(true);
+      component.confirmSendAnnouncement();
+      component.closeAnnouncement();
+      expect(announcementsMock.create).toHaveBeenCalledTimes(1);
+      expect(component.announcementVisible()).toBe(true);
+
+      pending.next(ANNOUNCEMENT);
+      pending.complete();
+
+      expect(component.announcementSending()).toBe(false);
+      expect(component.announcementVisible()).toBe(false);
+    });
   });
 });

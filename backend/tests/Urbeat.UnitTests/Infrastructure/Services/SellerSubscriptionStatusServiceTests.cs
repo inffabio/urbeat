@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Urbeat.Application.DTOs;
 using Urbeat.Application.Interfaces;
 using Urbeat.Domain.Entities;
 using Urbeat.Domain.Services;
@@ -336,12 +337,246 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
         result.BillingPeriodLabel.Should().Be("Anual");
     }
 
+    [Fact]
+    public async Task GetMySubscriptionAsync_ShouldExposeThePreferredDueDay()
+    {
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            preferredDueDay: 12);
+
+        var result = await _sut.GetMySubscriptionAsync(sellerUserId);
+
+        result.PreferredDueDay.Should().Be(12);
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldMoveAFutureOpenChargeToThePreferredDay()
+    {
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var originalDueUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(10));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: originalDueUtc);
+        var charge = await SeedDomainCharge(
+            sellerUserId, originalDueUtc, SellerSubscriptionChargeStatus.AwaitingGateway);
+
+        var result = await _sut.UpdateMyDueDayAsync(sellerUserId, 15);
+
+        var expectedLocal = NextOccurrence(todayLocal, 15);
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.Updated);
+        result.ChargeMoved.Should().BeTrue();
+        result.PreviousDueDateUtc.Should().Be(originalDueUtc);
+        result.DueDateUtc.Should().Be(SaoPauloCalendar.StartOfDayUtc(expectedLocal));
+
+        var persistedCharge = await _db.SellerSubscriptionCharges.SingleAsync(x => x.Id == charge.Id);
+        persistedCharge.DueDateUtc.Should().Be(SaoPauloCalendar.StartOfDayUtc(expectedLocal));
+
+        var persistedStatus = await _db.SellerSubscriptionStatuses
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedStatus.NextDueDateUtc.Should().Be(SaoPauloCalendar.StartOfDayUtc(expectedLocal));
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.PreferredDueDay.Should().Be(15);
+        persistedSubscription.NextBillingDateUtc.Should().Be(SaoPauloCalendar.StartOfDayUtc(expectedLocal));
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldKeepAnOverdueChargeOnItsOriginalDate()
+    {
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var overdueUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(-3));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: overdueUtc);
+        var charge = await SeedDomainCharge(
+            sellerUserId, overdueUtc, SellerSubscriptionChargeStatus.AwaitingGateway);
+
+        var result = await _sut.UpdateMyDueDayAsync(sellerUserId, 15);
+
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.Updated);
+        result.ChargeMoved.Should().BeFalse();
+        result.DueDateUtc.Should().Be(overdueUtc);
+
+        var persistedCharge = await _db.SellerSubscriptionCharges.SingleAsync(x => x.Id == charge.Id);
+        persistedCharge.DueDateUtc.Should().Be(overdueUtc);
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.PreferredDueDay.Should().Be(15);
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldMoveTheNextBillingDate_WhenThereIsNoOpenCharge()
+    {
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var originalDueUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(10));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: originalDueUtc);
+
+        var result = await _sut.UpdateMyDueDayAsync(sellerUserId, 15);
+
+        // Sem cobrança em aberto não há o que mover, mas o vencimento exibido seguiria no dia
+        // antigo — precisa acompanhar a preferência do lojista.
+        var expectedLocal = NextOccurrence(todayLocal, 15);
+        var expectedUtc = SaoPauloCalendar.StartOfDayUtc(expectedLocal);
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.Updated);
+        result.ChargeMoved.Should().BeFalse();
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.NextBillingDateUtc.Should().Be(expectedUtc);
+
+        var persistedStatus = await _db.SellerSubscriptionStatuses
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedStatus.NextDueDateUtc.Should().Be(expectedUtc);
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldKeepAnOverdueNextBillingDateWhereItIs()
+    {
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var overdueUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(-3));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: overdueUtc);
+
+        await _sut.UpdateMyDueDayAsync(sellerUserId, 15);
+
+        // Regra "vencida fica": a fatura atrasada não muda de data por causa da preferência.
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.PreferredDueDay.Should().Be(15);
+        persistedSubscription.NextBillingDateUtc.Should().Be(overdueUtc);
+
+        var persistedStatus = await _db.SellerSubscriptionStatuses
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedStatus.NextDueDateUtc.Should().Be(overdueUtc);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_ShouldMoveTheSubscriptionBillingDateWithTheStatus()
+    {
+        var originalUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(10));
+        var newDueUtc = SaoPauloCalendar.StartOfDayUtc(
+            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(3));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: originalUtc);
+
+        await _sut.UpsertAsync(new UpsertSellerSubscriptionStatusRequestDto
+        {
+            SellerUserId = sellerUserId,
+            NextDueDateUtc = newDueUtc,
+            BillingStatus = SellerSubscriptionBillingStatus.Active,
+        });
+
+        // A régua lê o status e o e-mail lê a assinatura: divergir as duas datas faz o
+        // aviso de atraso ser criado com um vencimento e o e-mail sair com outro (ou não sair).
+        var persistedStatus = await _db.SellerSubscriptionStatuses
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedStatus.NextDueDateUtc.Should().Be(newDueUtc);
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.NextBillingDateUtc.Should().Be(newDueUtc);
+    }
+
+    [Fact]
+    public async Task UpsertAsync_ShouldCreateTheStatusOnly_WhenTheSellerHasNoSubscription()
+    {
+        var sellerUserId = Guid.NewGuid();
+        var dueUtc = SaoPauloCalendar.StartOfDayUtc(SaoPauloCalendar.GetLocalDate(DateTime.UtcNow));
+
+        await _sut.UpsertAsync(new UpsertSellerSubscriptionStatusRequestDto
+        {
+            SellerUserId = sellerUserId,
+            NextDueDateUtc = dueUtc,
+            BillingStatus = SellerSubscriptionBillingStatus.Active,
+        });
+
+        var persistedStatus = await _db.SellerSubscriptionStatuses
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedStatus.NextDueDateUtc.Should().Be(dueUtc);
+
+        (await _db.SellerSubscriptions.AnyAsync(x => x.SellerUserId == sellerUserId))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldReturnPaymentInProgress_WhenTheOpenChargeHasAGatewayPayment()
+    {
+        var todayLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow);
+        var futureDueUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(10));
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30),
+            nextBillingDateUtc: futureDueUtc);
+        var charge = await SeedDomainCharge(
+            sellerUserId, futureDueUtc, SellerSubscriptionChargeStatus.Pending);
+        charge.GatewayPaymentId = "mp-payment-in-progress";
+        await _db.SaveChangesAsync();
+
+        var result = await _sut.UpdateMyDueDayAsync(sellerUserId, 15);
+
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.PaymentInProgress);
+
+        var persistedCharge = await _db.SellerSubscriptionCharges.SingleAsync(x => x.Id == charge.Id);
+        persistedCharge.DueDateUtc.Should().Be(futureDueUtc);
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.PreferredDueDay.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(29)]
+    [InlineData(31)]
+    public async Task UpdateMyDueDayAsync_ShouldRejectDaysOutsideOneToTwentyEight(int preferredDueDay)
+    {
+        var (sellerUserId, _, _) = await SeedSubscriptionAsync(
+            trialDays: 0,
+            startUtc: DateTime.UtcNow.AddDays(-30));
+
+        var result = await _sut.UpdateMyDueDayAsync(sellerUserId, preferredDueDay);
+
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.InvalidDueDay);
+
+        var persistedSubscription = await _db.SellerSubscriptions
+            .SingleAsync(x => x.SellerUserId == sellerUserId);
+        persistedSubscription.PreferredDueDay.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task UpdateMyDueDayAsync_ShouldReturnSubscriptionNotFound_WhenTheSellerHasNoSubscription()
+    {
+        var result = await _sut.UpdateMyDueDayAsync(Guid.NewGuid(), 10);
+
+        result.Outcome.Should().Be(SellerDueDayUpdateOutcome.SubscriptionNotFound);
+    }
+
+    private static DateOnly NextOccurrence(DateOnly today, int day)
+    {
+        var candidate = new DateOnly(today.Year, today.Month, day);
+        return candidate < today ? candidate.AddMonths(1) : candidate;
+    }
+
     private async Task<(Guid SellerUserId, Guid StoreId, Plan Plan)> SeedSubscriptionAsync(
         int trialDays,
         DateTime startUtc,
         string gatewaySubscriptionId = "",
         DateTime? nextBillingDateUtc = null,
-        SubscriptionBillingPeriod billingPeriod = SubscriptionBillingPeriod.Monthly)
+        SubscriptionBillingPeriod billingPeriod = SubscriptionBillingPeriod.Monthly,
+        int? preferredDueDay = null)
     {
         var sellerUserId = Guid.NewGuid();
         var store = new Store
@@ -375,6 +610,7 @@ public sealed class SellerSubscriptionStatusServiceTests : IDisposable
             StartDateUtc = startUtc,
             NextBillingDateUtc = nextBilling,
             BillingPeriod = billingPeriod,
+            PreferredDueDay = preferredDueDay,
             GatewayCustomerId = string.IsNullOrWhiteSpace(gatewaySubscriptionId) ? string.Empty : "cus_existing",
             GatewaySubscriptionId = gatewaySubscriptionId,
         });

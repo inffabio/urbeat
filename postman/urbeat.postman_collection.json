@@ -3491,6 +3491,53 @@ Captura: nenhuma"
               ]
             },
             {
+              "id": "2b2f6d13-d839-429c-bf50-19f0e434c3ff",
+              "name": "PUT /api/subscriptions/my/due-day",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/subscriptions/my/due-day",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "subscriptions",
+                    "my",
+                    "due-day"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 05 · Publicação e assinatura / Assinatura\nController: Subscriptions.UpdateMyDueDay\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken; conta de lojista com assinatura contratada. Policy SellerOnly: pagar a mensalidade não é delegável ao administrador.\nEfeitos: grava o dia de vencimento preferencial (1–28). Uma cobrança em aberto com vencimento hoje ou no futuro acompanha o novo dia (nova data, período e ConcurrencyStamp rotacionado); uma cobrança já vencida não é movida, só o dia preferencial muda. A alteração gera AuditLog SellerSubscriptionDueDayUpdated.\nCaptura: nenhuma\nResposta: SellerSubscriptionDueDayUpdateResultDto (outcome numérico, preferredDueDay, movedChargeId, previousDueDateUtc, dueDateUtc, chargeMoved). outcome é SellerDueDayUpdateOutcome (Updated=1, SubscriptionNotFound=2, PaymentInProgress=3, InvalidDueDay=4); dueDateUtc é o vencimento vigente após a troca e pode ser null sem cobrança em aberto.\nErros: 400 para dia fora de 1–28; 404 para lojista sem assinatura; 409 com code=subscription_payment_in_progress quando a cobrança em aberto tem pagamento iniciado no gateway (PIX gerado ou cartão em análise), bloqueando a troca até o pagamento concluir ou o PIX ser cancelado.\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"preferredDueDay\": 15\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
               "id": "b4f9482e-0661-5183-b980-45c4938ca960",
               "name": "GET /api/subscriptions/my/charges",
               "request": {
@@ -4198,7 +4245,7 @@ Captura: nenhuma"
                     }
                   ]
                 },
-                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.List\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nResposta: { unreadCount, items[] }; cada item traz id, orderId, type, title, message, isRead e createdAtUtc. type é o NotificationType numérico (1–11), e o valor 11 (PrintAgentOffline) chega com orderId zerado e título \"Impressão automática parou\" quando o celular pareado para impressão automática fica 10 min sem contato (job print-agent-offline-watch, a cada 5 min).\nCaptura: sellerNotificationId ← items[0].id (se vazio)"
+                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.List\nAuth: sellerToken\nClassificação: read\nPré-requisitos: token válido em sellerToken.\nEfeitos: nenhum.\nResposta: { unreadCount, items[] }; cada item traz id, source, orderId, type, title, message, isRead, linkUrl e createdAtUtc. unreadCount soma as duas origens e é exato, não só a página; o sininho esconde o badge quando dá 0. source 1 (Order) vem de Notifications, 2 (Billing) e 3 (Announcement) vêm de SellerInboxItems. type só existe nos itens de pedido e é o NotificationType numérico (1–11); nos de cobrança e comunicado vem null, e o valor 11 (PrintAgentOffline) chega com orderId zerado e título \"Impressão automática parou\" quando o celular pareado para impressão automática fica 10 min sem contato (job print-agent-offline-watch, a cada 5 min). orderId é null em cobrança e comunicado; linkUrl é o destino opcional do item.\nCaptura: sellerNotificationId ← items[0].id (se vazio)"
               },
               "response": [],
               "event": [
@@ -4248,7 +4295,45 @@ Captura: nenhuma"
                     }
                   ]
                 },
-                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.MarkAsRead\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{sellerNotificationId}} preenchidas.\nEfeitos: marca a notificação do vendedor como lida.\nCaptura: nenhuma"
+                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.MarkAsRead\nAuth: sellerToken\nClassificação: write\nPré-requisitos: token válido em sellerToken; variáveis {{sellerNotificationId}} preenchidas.\nEfeitos: marca uma notificação do vendedor como lida, procurando primeiro em Notifications (pedidos) e depois em SellerInboxItems (régua de cobrança e comunicados); responde 204.\nContrato de erro: 404 quando o id não existe ou pertence a outro lojista — o corpo não revela a linha.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "97f38ed0-b174-4114-b301-86be18bf58dc",
+              "name": "PATCH /api/seller/notifications/read-all",
+              "request": {
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/seller/notifications/read-all",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "seller",
+                    "notifications",
+                    "read-all"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{sellerToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 06 · Impressão e notificações / Notificações do vendedor\nController: SellerNotifications.MarkAllAsRead\nAuth: sellerToken\nClassificação: destructive\nPré-requisitos: token válido em sellerToken.\nEfeitos: marca como lidas todas as notificações do vendedor nas duas origens (pedidos e sininho de cobrança/comunicados) e zera o contador de não lidas; responde 204 mesmo quando não havia nada a atualizar.\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
             }
@@ -8499,6 +8584,174 @@ Captura: nenhuma"
                 "description": "Feature: 12 · Administração / Assinaturas e cobranças\nController: Admin.ProcessSubscriptionNotifications\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken.\nEfeitos: dispara o processamento de notificações/cobranças de assinatura.\nCaptura: nenhuma\nManual: sim"
               },
               "response": []
+            },
+            {
+              "id": "b7ce6ce5-afad-4abb-bca7-c98ab21a2a50",
+              "name": "GET /api/admin/billing/settings",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/billing/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "billing",
+                    "settings"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Assinaturas e cobranças\nController: AdminBillingSettings.Get\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum; lê os parâmetros globais da régua de cobrança da assinatura.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "b3deb940-3b9e-4ad6-bca7-b1d5eec998f5",
+              "name": "PUT /api/admin/billing/settings",
+              "request": {
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/billing/settings",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "billing",
+                    "settings"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Assinaturas e cobranças\nController: AdminBillingSettings.Update\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; warningDays entre 1 e 365 sem repetição, graceDays entre 0 e 30 e defaultChannel InApp, Email ou Both.\nEfeitos: grava a régua global de avisos, tolerância e canal padrão da cobrança da assinatura e registra auditoria.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"warningDays\": [10, 5, 2, 1],\n  \"graceDays\": 5,\n  \"defaultChannel\": \"Both\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
+            },
+            {
+              "id": "a8a7fcea-9190-40fa-934f-bdf1eddfb51f",
+              "name": "GET /api/admin/announcements",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/announcements",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "announcements"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Assinaturas e cobranças\nController: AdminAnnouncements.List\nAuth: adminToken\nClassificação: read\nPré-requisitos: token válido em adminToken.\nEfeitos: nenhum; lista os comunicados já enviados, do mais recente para o mais antigo.\nResposta: id, title, message, channel (número: 1=InApp, 2=Email, 3=Both), audience (número: 1=AllSellers, 2=SpecificSeller), targetSellerUserId, createdByUserId, recipientCount e createdAtUtc. O WebApi não registra conversor global de enums, então channel e audience trafegam como número — como no POST.\nCaptura: nenhuma"
+              },
+              "response": []
+            },
+            {
+              "id": "8452971f-b200-44de-aff7-e705c90e9b1c",
+              "name": "POST /api/admin/announcements",
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Accept",
+                    "value": "application/json",
+                    "type": "text"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/admin/announcements",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "admin",
+                    "announcements"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{adminToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "description": "Feature: 12 · Administração / Assinaturas e cobranças\nController: AdminAnnouncements.Create\nAuth: adminToken\nClassificação: destructive\nPré-requisitos: token válido em adminToken; title e message preenchidos; channel e audience numéricos (1=InApp, 2=Email, 3=Both; 1=AllSellers, 2=SpecificSeller) — string resulta em 400; audience 2 exige targetSellerUserId de um lojista existente.\nEfeitos: grava o comunicado, entrega no sininho e/ou por e-mail para os lojistas do público e registra auditoria; responde 201 com o comunicado criado.\nContrato de erro: 404 seller_not_found quando o lojista alvo não existe; 400 com ValidationProblemDetails quando title, message, channel, audience ou targetSellerUserId são inválidos.\nCaptura: nenhuma\nManual: sim",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"title\": \"Aviso de manutenção programada\",\n  \"message\": \"A plataforma ficará indisponível no domingo, das 2h às 4h, para manutenção.\",\n  \"channel\": 3,\n  \"audience\": 1,\n  \"targetSellerUserId\": null\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "response": []
             }
           ]
         },
@@ -10819,6 +11072,7 @@ Captura: nenhuma"
           "    'POST /api/subscriptions/contract',",
           "    'POST /api/subscriptions/charges/{chargeId}/payments',",
           "    'POST /api/subscriptions/charges/{chargeId}/pix/cancel',",
+          "    'PUT /api/subscriptions/my/due-day',",
           "    'POST /api/stores/{storeId}/publish',",
           "    'POST /api/printer-config/wifi-print',",
           "    'DELETE /api/stores/{storeId}/additionals/{additionalId}',",
@@ -10877,6 +11131,9 @@ Captura: nenhuma"
           "    'POST /api/admin/cloudinary/orphan-images/cleanup',",
           "    'PUT /api/admin/system-parameters/business/{key}',",
           "    'PUT /api/admin/plans/{planId}/gateway-configuration',",
+          "    'PUT /api/admin/billing/settings',",
+          "    'POST /api/admin/announcements',",
+          "    'PATCH /api/seller/notifications/read-all',",
           "    'POST /api/admin/stores/{storeId}/access-context',",
           "    'DELETE /api/admin/stores/{storeId}/access-context',",
           "    'POST /api/admin/whatsapp/profile-picture',",

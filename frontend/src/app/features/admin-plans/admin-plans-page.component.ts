@@ -9,13 +9,29 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
+import { Subject, debounceTime } from 'rxjs';
+import { AdminAnnouncementsService } from '../../core/services/admin-announcements.service';
+import { AdminBillingSettingsService } from '../../core/services/admin-billing-settings.service';
 import { AdminPlansService } from '../../core/services/admin-plans.service';
+import { AdminStoresService } from '../../core/services/admin-stores.service';
 import { ToastService } from '../../core/services/toast.service';
+import { ModalDialogComponent } from '../../shared/components/modal-dialog/modal-dialog.component';
+import {
+  ANNOUNCEMENT_AUDIENCE_OPTIONS,
+  ANNOUNCEMENT_CHANNEL_OPTIONS,
+  AnnouncementAudience,
+  AnnouncementChannel,
+  CreatePlatformAnnouncementRequest,
+} from '../../shared/models/platform-announcement.model';
 import {
   AdminPlan,
   CreatePlanRequest,
   GatewayConfiguration,
+  SUBSCRIPTION_BILLING_CHANNEL_LABELS,
+  SubscriptionBillingChannel,
+  SubscriptionBillingSettings,
   UpdateGatewayConfigurationRequest,
   UpdatePlanRequest,
 } from '../../shared/models/subscription.model';
@@ -43,6 +59,44 @@ interface GatewayFormState {
   isEnabled: boolean;
 }
 
+interface BillingFormState {
+  warningDays: number[];
+  graceDays: string;
+  defaultChannel: SubscriptionBillingChannel;
+}
+
+interface AnnouncementFormState {
+  audience: AnnouncementAudience;
+  channel: AnnouncementChannel;
+  targetSellerUserId: string | null;
+  title: string;
+  message: string;
+}
+
+interface AnnouncementStoreOption {
+  userId: string;
+  label: string;
+  email: string | null;
+}
+
+/** Mirrors `CreatePlatformAnnouncementRequestValidator`: the server rejects anything outside this. */
+const ANNOUNCEMENT_TITLE_MAX = 120;
+const ANNOUNCEMENT_MESSAGE_MAX = 2000;
+
+/** The seller picker loads once the operator pauses typing. */
+const ANNOUNCEMENT_SEARCH_DEBOUNCE_MS = 300;
+const ANNOUNCEMENT_SELLER_PAGE_SIZE = 20;
+
+/** The régua warns on these fixed milestones; the admin turns each one on or off. */
+const BILLING_WARNING_DAY_OPTIONS: ReadonlyArray<number> = [10, 5, 2, 1];
+
+/** Mirrors `SubscriptionBillingSettingsDtoValidator`: the server rejects anything outside this. */
+const BILLING_MAX_GRACE_DAYS = 30;
+
+const BILLING_CHANNEL_OPTIONS: ReadonlyArray<{ value: SubscriptionBillingChannel; label: string }> = (
+  ['InApp', 'Email', 'Both'] as const
+).map((value) => ({ value, label: SUBSCRIPTION_BILLING_CHANNEL_LABELS[value] }));
+
 function emptyPlanForm(): PlanFormState {
   return {
     name: '',
@@ -61,13 +115,16 @@ function emptyPlanForm(): PlanFormState {
 @Component({
   selector: 'app-admin-plans-page',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, ModalDialogComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './admin-plans-page.component.html',
   styleUrl: './admin-plans-page.component.scss',
 })
 export class AdminPlansPageComponent implements OnInit {
   private readonly plansService = inject(AdminPlansService);
+  private readonly billingService = inject(AdminBillingSettingsService);
+  private readonly announcementsService = inject(AdminAnnouncementsService);
+  private readonly storesService = inject(AdminStoresService);
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
@@ -102,6 +159,43 @@ export class AdminPlansPageComponent implements OnInit {
     isEnabled: false,
   });
 
+  readonly billingWarningDayOptions = BILLING_WARNING_DAY_OPTIONS;
+  readonly billingChannelOptions = BILLING_CHANNEL_OPTIONS;
+  readonly billingLoading = signal(false);
+  readonly billingLoadError = signal(false);
+  readonly billingSaving = signal(false);
+  readonly billingFormError = signal<string | null>(null);
+  readonly billingSuccess = signal<string | null>(null);
+  readonly billingForm = signal<BillingFormState>({
+    warningDays: [...BILLING_WARNING_DAY_OPTIONS],
+    graceDays: '5',
+    defaultChannel: 'Both',
+  });
+
+  readonly announcementChannelOptions = ANNOUNCEMENT_CHANNEL_OPTIONS;
+  readonly announcementAudienceOptions = ANNOUNCEMENT_AUDIENCE_OPTIONS;
+  readonly announcementVisible = signal(false);
+  readonly announcementConfirming = signal(false);
+  readonly announcementSending = signal(false);
+  readonly announcementFormError = signal<string | null>(null);
+  readonly announcementStores = signal<AnnouncementStoreOption[]>([]);
+  readonly announcementSellerSearch = signal('');
+  readonly announcementForm = signal<AnnouncementFormState>({
+    audience: AnnouncementAudience.AllSellers,
+    channel: AnnouncementChannel.Both,
+    targetSellerUserId: null,
+    title: '',
+    message: '',
+  });
+
+  private readonly announcementSearch$ = new Subject<string>();
+
+  constructor() {
+    this.announcementSearch$
+      .pipe(debounceTime(ANNOUNCEMENT_SEARCH_DEBOUNCE_MS), takeUntilDestroyed())
+      .subscribe((term) => this.loadAnnouncementStores(term));
+  }
+
   readonly hasPrevious = computed(() => this.page() > 1);
   readonly hasNext = computed(() => this.page() < this.totalPages());
   readonly pages = computed(() => {
@@ -113,6 +207,9 @@ export class AdminPlansPageComponent implements OnInit {
     return Array.from({ length: 7 }, (_, index) => start + index);
   });
   readonly formTitle = computed(() => (this.editingId() ? 'Editar plano' : 'Novo plano'));
+  readonly announcementNeedsSeller = computed(
+    () => this.announcementForm().audience === AnnouncementAudience.SpecificSeller,
+  );
   readonly annualPreview = computed(() => {
     const state = this.form();
     const monthly = Number(state.monthlyAmount);
@@ -125,6 +222,265 @@ export class AdminPlansPageComponent implements OnInit {
   ngOnInit(): void {
     this.readUrlState();
     this.load();
+    this.loadBillingSettings();
+  }
+
+  loadBillingSettings(): void {
+    this.billingLoading.set(true);
+    this.billingLoadError.set(false);
+    this.billingService.get().subscribe({
+      next: (settings) => {
+        this.billingForm.set({
+          warningDays: [...settings.warningDays].sort((left, right) => right - left),
+          graceDays: String(settings.graceDays),
+          defaultChannel: settings.defaultChannel,
+        });
+        this.billingLoading.set(false);
+      },
+      error: () => {
+        this.billingLoadError.set(true);
+        this.billingLoading.set(false);
+      },
+    });
+  }
+
+  toggleWarningDay(day: number, checked: boolean): void {
+    this.billingForm.update((state) => {
+      const days = new Set(state.warningDays);
+      if (checked) days.add(day);
+      else days.delete(day);
+      return { ...state, warningDays: [...days].sort((left, right) => right - left) };
+    });
+  }
+
+  updateBillingForm(patch: Partial<BillingFormState>): void {
+    this.billingForm.update((state) => ({ ...state, ...patch }));
+  }
+
+  saveBillingSettings(): void {
+    if (this.billingSaving()) return;
+
+    const state = this.billingForm();
+    const warningDays = [...state.warningDays].sort((left, right) => right - left);
+    if (warningDays.length === 0) {
+      this.billingFormError.set('Informe ao menos um dia de aviso.');
+      return;
+    }
+    if (
+      warningDays.some(
+        (day) => !Number.isInteger(day) || day < 1 || day > 365,
+      ) ||
+      new Set(warningDays).size !== warningDays.length
+    ) {
+      this.billingFormError.set('Os dias de aviso devem estar entre 1 e 365 e sem repetição.');
+      return;
+    }
+
+    const graceDays = Number(state.graceDays);
+    if (!Number.isInteger(graceDays) || graceDays < 0 || graceDays > BILLING_MAX_GRACE_DAYS) {
+      this.billingFormError.set(`A carência deve estar entre 0 e ${BILLING_MAX_GRACE_DAYS} dias.`);
+      return;
+    }
+
+    this.billingSaving.set(true);
+    this.billingFormError.set(null);
+    this.billingSuccess.set(null);
+    this.billingService
+      .update({ warningDays, graceDays, defaultChannel: state.defaultChannel })
+      .subscribe({
+        next: (settings) => {
+          this.billingForm.set({
+            warningDays: [...settings.warningDays].sort((left, right) => right - left),
+            graceDays: String(settings.graceDays),
+            defaultChannel: settings.defaultChannel,
+          });
+          this.billingSaving.set(false);
+          this.billingSuccess.set('Os parâmetros valem para todas as lojas a partir do próximo ciclo.');
+          this.toast.showSuccess('Parâmetros de cobrança atualizados.');
+        },
+        error: (error: unknown) => {
+          this.billingSaving.set(false);
+          this.billingFormError.set(
+            this.errorMessage(error, 'Não foi possível salvar os parâmetros de cobrança.', {
+              badRequest: 'Revise os dias de aviso e a carência e tente novamente.',
+            }),
+          );
+        },
+      });
+  }
+
+  openAnnouncement(): void {
+    this.announcementForm.set({
+      audience: AnnouncementAudience.AllSellers,
+      channel: this.defaultAnnouncementChannel(),
+      targetSellerUserId: null,
+      title: '',
+      message: '',
+    });
+    this.announcementSellerSearch.set('');
+    this.announcementStores.set([]);
+    this.announcementFormError.set(null);
+    this.announcementConfirming.set(false);
+    this.announcementSending.set(false);
+    this.announcementVisible.set(true);
+  }
+
+  closeAnnouncement(): void {
+    if (this.announcementSending()) return;
+    this.announcementVisible.set(false);
+    this.announcementConfirming.set(false);
+    this.announcementFormError.set(null);
+  }
+
+  updateAnnouncementForm(patch: Partial<AnnouncementFormState>): void {
+    const previousAudience = this.announcementForm().audience;
+    this.announcementForm.update((state) => ({ ...state, ...patch }));
+    this.announcementFormError.set(null);
+
+    // Switching to a single seller needs the picker; the first load lists the newest stores.
+    if (
+      previousAudience !== AnnouncementAudience.SpecificSeller &&
+      this.announcementForm().audience === AnnouncementAudience.SpecificSeller
+    ) {
+      this.searchAnnouncementStores('');
+    }
+  }
+
+  searchAnnouncementStores(term: string): void {
+    this.announcementSellerSearch.set(term);
+    this.announcementSearch$.next(term);
+  }
+
+  selectAnnouncementSeller(option: AnnouncementStoreOption): void {
+    this.announcementForm.update((state) => ({ ...state, targetSellerUserId: option.userId }));
+    this.announcementFormError.set(null);
+  }
+
+  announcementChannelLabel(): string {
+    const channel = this.announcementForm().channel;
+    return ANNOUNCEMENT_CHANNEL_OPTIONS.find((option) => option.value === channel)?.label ?? '';
+  }
+
+  announcementAudienceLabel(): string {
+    const form = this.announcementForm();
+    if (form.audience !== AnnouncementAudience.SpecificSeller) return 'Todos os lojistas';
+    const seller = this.announcementStores().find(
+      (option) => option.userId === form.targetSellerUserId,
+    );
+    return seller ? `${seller.label} (${seller.email ?? 'sem e-mail'})` : 'Um lojista específico';
+  }
+
+  requestSendAnnouncement(): void {
+    if (this.announcementSending()) return;
+
+    const state = this.announcementForm();
+    const title = state.title.trim();
+    const message = state.message.trim();
+
+    if (!title) {
+      this.announcementFormError.set('Informe o título do comunicado.');
+      return;
+    }
+    if (title.length > ANNOUNCEMENT_TITLE_MAX) {
+      this.announcementFormError.set(
+        `O título deve ter no máximo ${ANNOUNCEMENT_TITLE_MAX} caracteres.`,
+      );
+      return;
+    }
+    if (!message) {
+      this.announcementFormError.set('Informe a mensagem do comunicado.');
+      return;
+    }
+    if (message.length > ANNOUNCEMENT_MESSAGE_MAX) {
+      this.announcementFormError.set(
+        `A mensagem deve ter no máximo ${ANNOUNCEMENT_MESSAGE_MAX} caracteres.`,
+      );
+      return;
+    }
+    if (
+      state.audience === AnnouncementAudience.SpecificSeller &&
+      !state.targetSellerUserId
+    ) {
+      this.announcementFormError.set('Selecione o lojista que receberá o comunicado.');
+      return;
+    }
+
+    this.announcementFormError.set(null);
+    this.announcementConfirming.set(true);
+  }
+
+  cancelAnnouncementConfirmation(): void {
+    this.announcementConfirming.set(false);
+  }
+
+  confirmSendAnnouncement(): void {
+    if (this.announcementSending() || !this.announcementConfirming()) return;
+
+    const state = this.announcementForm();
+    const request: CreatePlatformAnnouncementRequest = {
+      title: state.title.trim(),
+      message: state.message.trim(),
+      channel: state.channel,
+      audience: state.audience,
+    };
+    // Only attach the seller id when the audience actually needs one: the server rejects a
+    // target on the broadcast path.
+    if (state.audience === AnnouncementAudience.SpecificSeller && state.targetSellerUserId) {
+      request.targetSellerUserId = state.targetSellerUserId;
+    }
+
+    this.announcementSending.set(true);
+    this.announcementFormError.set(null);
+    this.announcementsService.create(request).subscribe({
+      next: (announcement) => {
+        this.announcementSending.set(false);
+        this.announcementConfirming.set(false);
+        this.announcementVisible.set(false);
+        this.toast.showSuccess(
+          `Comunicado enviado para ${announcement.recipientCount} lojista(s).`,
+        );
+      },
+      error: (error: unknown) => {
+        this.announcementSending.set(false);
+        this.announcementConfirming.set(false);
+        this.announcementFormError.set(
+          this.errorMessage(error, 'Não foi possível enviar o comunicado.', {
+            badRequest: 'Revise o título, a mensagem e o destinatário.',
+          }),
+        );
+      },
+    });
+  }
+
+  private defaultAnnouncementChannel(): AnnouncementChannel {
+    switch (this.billingForm().defaultChannel) {
+      case 'InApp':
+        return AnnouncementChannel.InApp;
+      case 'Email':
+        return AnnouncementChannel.Email;
+      default:
+        return AnnouncementChannel.Both;
+    }
+  }
+
+  private loadAnnouncementStores(term: string): void {
+    this.storesService
+      .list({ search: term, pageSize: ANNOUNCEMENT_SELLER_PAGE_SIZE })
+      .subscribe({
+        next: (response) => {
+          this.announcementStores.set(
+            response.items.map((store) => ({
+              userId: store.owner.userId,
+              label: store.name,
+              email: store.owner.email,
+            })),
+          );
+        },
+        error: () => {
+          this.announcementStores.set([]);
+          this.announcementFormError.set('Não foi possível carregar os lojistas.');
+        },
+      });
   }
 
   load(): void {
@@ -420,7 +776,14 @@ export class AdminPlansPageComponent implements OnInit {
     this.formError.set(this.errorMessage(error, 'Não foi possível salvar o plano.'));
   }
 
-  private errorMessage(error: unknown, fallback: string): string {
+  private errorMessage(
+    error: unknown,
+    fallback: string,
+    statusMessages: { badRequest?: string; conflict?: string } = {
+      badRequest: 'Revise os dados do plano e tente novamente.',
+      conflict: 'Já existe um plano com este nome.',
+    },
+  ): string {
     if (error instanceof HttpErrorResponse || (typeof error === 'object' && error !== null && 'status' in error)) {
       const httpError = error as HttpErrorResponse;
       const body = httpError.error as { error?: string; errors?: Record<string, string[]> } | null;
@@ -429,8 +792,8 @@ export class AdminPlansPageComponent implements OnInit {
         const messages = Object.values(body.errors).flat().filter(Boolean);
         if (messages.length > 0) return messages.join(' ');
       }
-      if (httpError.status === 409) return 'Já existe um plano com este nome.';
-      if (httpError.status === 400) return 'Revise os dados do plano e tente novamente.';
+      if (httpError.status === 409 && statusMessages.conflict) return statusMessages.conflict;
+      if (httpError.status === 400 && statusMessages.badRequest) return statusMessages.badRequest;
     }
     return fallback;
   }

@@ -14,4 +14,9 @@ export class SellerNotificationService {
   markAsRead(notificationId: string): Observable<void> {
     return this.api.patch<void>(`/api/seller/notifications/${notificationId}/read`, {});
   }
+
+  /** Zera o contador marcando como lidos pedidos, cobranças e comunicados de uma vez. */
+  markAllAsRead(): Observable<void> {
+    return this.api.patch<void>('/api/seller/notifications/read-all', {});
+  }
 }

@@ -8,7 +8,18 @@ public interface INotificationService
         Guid customerUserId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Lista a central de notificações do lojista, unindo as notificações transacionais
+    /// (<c>Notifications</c>) e a caixa de entrada de cobrança/comunicados
+    /// (<c>SellerInboxItems</c>). <c>UnreadCount</c> é exato: conta as duas fontes inteiras,
+    /// não apenas a página devolvida.
+    /// </summary>
     Task<SellerNotificationsResponseDto> ListSellerNotificationsAsync(
+        Guid sellerUserId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Marca como lidas todas as notificações não lidas do lojista, nas duas fontes.</summary>
+    Task MarkAllSellerNotificationsAsReadAsync(
         Guid sellerUserId,
         CancellationToken cancellationToken = default);
 
@@ -41,6 +52,16 @@ public interface INotificationService
     Task<bool> PushSellerNotificationAsync(
         Guid sellerUserId,
         Domain.Entities.Notification notification,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Pushes a seller inbox item (sininho) over the live channel. The item is already persisted;
+    /// this only saves the client from waiting for the next poll. Returns <c>false</c> when a real
+    /// delivery attempt failed — the item stays in the inbox either way.
+    /// </summary>
+    Task<bool> PushSellerInboxItemAsync(
+        Guid sellerUserId,
+        Domain.Entities.SellerInboxItem item,
         CancellationToken cancellationToken = default);
 
     Task<bool> PushCustomerNotificationAsync(

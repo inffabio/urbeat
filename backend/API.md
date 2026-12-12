@@ -1691,6 +1691,113 @@ segredo já está configurado.
 segredo. Ausente preserva a referência atual; string vazia remove. **Response 200:**
 `GatewayConfigurationResponseDto`; **400** validação; **404** plano inexistente.
 
+### GET `/api/admin/billing/settings`
+Lê, em uma única chamada, os três parâmetros globais da régua de cobrança da assinatura usados
+pelo cartão **Parâmetros de Cobrança e Tolerância** da tela de Planos. A tela não precisa mais
+consultar chave por chave.
+
+**Response 200:** `SubscriptionBillingSettingsDto`
+```json
+{
+  "warningDays": [10, 5, 2, 1],
+  "graceDays": 5,
+  "defaultChannel": "Both"
+}
+```
+
+- `warningDays`: dias antes do vencimento em que o lojista é avisado (`1..365`), distintos e em ordem decrescente. Vem de `Subscription.WarningDays`.
+- `graceDays`: dias de tolerância após o vencimento antes do bloqueio (`0..30`). Vem de `Subscription.GraceDays`.
+- `defaultChannel`: `InApp`, `Email` ou `Both`, serializado pelo nome. Vem de `Subscription.DefaultChannel`.
+
+Sem configuração persistida, a resposta cai nos padrões do produto (`[10,5,2,1]`, `5`, `Both`).
+
+### PUT `/api/admin/billing/settings`
+Grava os três parâmetros de uma vez. O servidor normaliza antes de persistir: `warningDays` vira
+CSV decrescente e distinto (valores fora de `1..365` são descartados; lista vazia volta ao padrão
+`[10,5,2,1]`), `graceDays` é limitado a `0..30` e um canal desconhecido volta a `Both`. A resposta
+ecoa o valor canônico gravado.
+
+**Request:**
+```json
+{
+  "warningDays": [10, 5, 2, 1],
+  "graceDays": 5,
+  "defaultChannel": "Both"
+}
+```
+
+- **400** quando `warningDays` está vazio, fora de `1..365`, repetido, ou `graceDays` está fora de
+  `0..30`, ou `defaultChannel` não é `InApp`/`Email`/`Both`.
+- **200** com `SubscriptionBillingSettingsDto` canônico; o cache de `SystemParameterService` é
+  recarregado na mesma requisição.
+- A alteração é registrada em `AuditLogs` (`SubscriptionBillingSettingsUpdated`, sem copiar valores
+  secretos) com usuário e IP do administrador.
+
+### GET `/api/admin/announcements`
+Histórico das campanhas de comunicado enviadas pelo botão **Enviar Comunicado / Suporte**. Policy
+`AdminOnly`. Ordenado do mais recente para o mais antigo.
+
+**Response 200:** `PlatformAnnouncementResponseDto[]`
+```json
+[
+  {
+    "id": "0199c0de-...",
+    "title": "Manutenção programada",
+    "message": "No domingo, entre 2h e 4h, o painel ficará fora do ar para atualização.",
+    "channel": 3,
+    "audience": 1,
+    "targetSellerUserId": null,
+    "createdByUserId": "0199b0a1-...",
+    "recipientCount": 42,
+    "createdAtUtc": "2026-12-10T11:00:00Z"
+  }
+]
+```
+
+### POST `/api/admin/announcements`
+Cria e **entrega na mesma requisição** um comunicado aos lojistas. Policy `AdminOnly`.
+
+**Request:** `CreatePlatformAnnouncementRequest`
+```json
+{
+  "title": "Manutenção programada",
+  "message": "No domingo, entre 2h e 4h, o painel ficará fora do ar para atualização.",
+  "channel": 3,
+  "audience": 1,
+  "targetSellerUserId": null
+}
+```
+
+- `channel` (`NotificationChannel`): **número** — `1` (`InApp`) só grava no sininho, `2` (`Email`)
+  só enfileira e-mail, `3` (`Both`) faz as duas coisas. Padrão `3`. O `WebApi` não registra
+  conversor global de enums, então string aqui resulta em **400**.
+- `audience` (`AnnouncementAudience`): **número** — `1` (`AllSellers`) alcança o dono de cada loja
+  cadastrada (`Stores.OwnerUserId`, sem repetição); `2` (`SpecificSeller`) exige
+  `targetSellerUserId`.
+- `targetSellerUserId` é obrigatório quando `audience` é `2`. É o **id do usuário
+  lojista** (o mesmo `sub` do JWT), não o id da loja.
+
+Cada destinatário do canal `InApp`/`Both` recebe uma linha em `SellerInboxItems` com
+`OccurrenceKey = "announcement:{announcementId}:{recipientUserId}"` — a reentrega não duplica — e um
+push ao vivo pelo hub `/hubs/seller-notifications` no evento **`ReceiveSellerInboxItem`**
+(`{ id, kind, channel, title, message, linkUrl, isRead, createdAtUtc }`). O e-mail sai por job do
+Hangfire na fila `communications`; o carimbo `EmailSentAtUtc` fica no item do sininho, então
+campanha só-e-mail não reescreve histórico no sininho.
+
+**Response 201:** `PlatformAnnouncementResponseDto` da campanha criada, em `Location` apontando para
+`GET /api/admin/announcements`.
+
+**Erros:**
+- **400** quando `title` está vazio ou passa de 120 caracteres, `message` está vazio ou passa de
+  2000, `channel`/`audience` fora do enum, ou `audience = 2` sem
+  `targetSellerUserId`. Corpo no formato `ValidationProblemDetails`.
+- **404** com `{ "error": "Lojista não encontrado.", "code": "seller_not_found" }` quando o
+  `targetSellerUserId` não é dono de nenhuma loja — nada é entregue.
+- **401** sem sessão; **403** para usuário sem papel Admin.
+
+A criação é auditada em `AuditLogs` (`PlatformAnnouncementCreated`) com público, canal e contagem de
+destinatários; a falha de auditoria é registrada em log e não desfaz uma campanha já entregue.
+
 ### POST `/api/admin/subscriptions/status`
 Insere/atualiza status de assinatura manualmente.
 
@@ -1705,7 +1812,14 @@ O catálogo é fechado no servidor (`BusinessSystemParameterCatalog`) e contém 
 `Customer.MaxAddresses`, `Order.DefaultPageSize`, `Order.MaxPageSize`, `Notification.MaxReturned`,
 `Store.DefaultDeliveryFee`, `Store.DefaultMinimumOrderValue`, `Subscription.DueSoonDays`,
 `Subscription.DefaultBillingCycleDays`, `Subscription.BillingType`, `Subscription.Cycle`,
-`Subscription.Description`, `Payment.MercadoPagoPixExpirationMinutes`.
+`Subscription.Description`, `Subscription.WarningDays`, `Subscription.GraceDays`,
+`Subscription.DefaultChannel`, `Payment.MercadoPagoPixExpirationMinutes`.
+
+Os três parâmetros da régua (`Subscription.WarningDays`, `Subscription.GraceDays`,
+`Subscription.DefaultChannel`) são os mesmos expostos pelo cartão **Parâmetros de Cobrança e
+Tolerância**; edite-os por `GET`/`PUT /api/admin/billing/settings`, que normaliza os valores de uma
+vez. Valores aceitos: `WarningDays` em CSV de dias `1..365` (ex.: `10,5,2,1`), `GraceDays` inteiro
+`0..30` e `DefaultChannel` em `InApp`, `Email` ou `Both`.
 
 Os parâmetros legados `Order.CodePrefix`, `Order.CodeLength`, `Order.CodeChars` e
 `Order.CodeMaxAttempts` permanecem no banco por compatibilidade, mas não são editáveis nem usados
@@ -2203,26 +2317,61 @@ Atualiza o nome do vendedor. **Request:** `UpdateSellerProfileRequestDto`
 
 ## 14. Notificações do Vendedor
 
-### GET `/api/seller/notifications`
-**`[SellerOnly]`** — Lista notificações.
+Central de notificações do painel do lojista (o "sininho"). A lista une **duas tabelas de
+origem** — `Notifications` (pedidos) e `SellerInboxItems` (avisos da régua de cobrança e
+comunicados do administrador) — e o contador de não lidas soma as duas.
 
-**Response 200:**
+### GET `/api/seller/notifications`
+**`[SellerOnly]`** — Lista as 50 notificações mais recentes das duas fontes em ordem cronológica
+decrescente.
+
+**Response 200:** `SellerNotificationsResponseDto`
 ```json
 {
-  "unreadCount": 1,
+  "unreadCount": 3,
   "items": [
     {
       "id": "0199a1b2-...",
       "orderId": "00000000-0000-0000-0000-000000000000",
+      "source": 1,
       "type": 11,
       "title": "Impressão automática parou",
       "message": "O celular \"Celular da cozinha\" parou de responder (sem contato desde 18/08 às 12:30). Os pedidos aceitos não estão saindo no papel. Confira o aparelho na tela de impressão.",
+      "linkUrl": null,
       "isRead": false,
       "createdAtUtc": "2026-08-18T15:40:00Z"
+    },
+    {
+      "id": "0199c0de-...",
+      "orderId": null,
+      "source": 2,
+      "type": null,
+      "title": "Sua fatura vence amanhã",
+      "message": "Sua fatura de R$ 149,90 vence amanhã (11/12/2026). Pague hoje para evitar o bloqueio da loja.",
+      "linkUrl": "/app/mensalidade",
+      "isRead": false,
+      "createdAtUtc": "2026-12-10T11:00:00Z"
     }
   ]
 }
 ```
+
+- `unreadCount` é **exato**: conta as duas tabelas inteiras, não apenas a página devolvida. O
+  cliente esconde o badge do sininho quando é `0`.
+- `source` (`SellerNotificationSource`, **número** como os demais enums do `WebApi`) diz de qual
+  tabela o item veio e escolhe ícone/destino:
+
+  | Valor | Nome | Origem |
+  |---|---|---|
+  | 1 | `Order` | `Notifications` — eventos de pedido |
+  | 2 | `Billing` | `SellerInboxItems` — régua de cobrança da assinatura |
+  | 3 | `Announcement` | `SellerInboxItems` — comunicado do administrador |
+
+- `type` (enum `NotificationType`) só existe em itens `Order`; avisos de cobrança e comunicados
+  vêm com `type: null`.
+- `orderId` é `null` em avisos de cobrança, comunicados e no `PrintAgentOffline` zerado.
+- `linkUrl` é o destino opcional ao abrir o item (por exemplo `/app/mensalidade`); `null` quando o
+  item não leva a lugar nenhum.
 
 **`type`** (enum `NotificationType`):
 
@@ -2248,8 +2397,29 @@ partir dele. É gerado por um job recorrente (`print-agent-offline-watch`, a cad
 volta a responder, a próxima queda gera uma nova. Também é publicado ao vivo pelo hub
 `/hubs/seller-notifications` no evento `ReceiveSellerNotification`.
 
+A régua de cobrança roda uma vez por dia (`seller-subscription-notifications`, `0 11 * * *` em UTC —
+08:00 em `America/Sao_Paulo`, fila `business`) e grava um item por **marco** com
+`OccurrenceKey` determinística, então o mesmo aviso nunca aparece duas vezes:
+
+| Marco | Título | Quando |
+|---|---|---|
+| `…:d{N}` | "Sua fatura vence em {N} dias" | `NextDueDateUtc` cai em um dos `Subscription.WarningDays` |
+| `…:d1` | "Sua fatura vence amanhã" | um dia antes do vencimento (aviso urgente) |
+| `…:late:{dia}` | "Sua fatura está em atraso" | vencida, ainda dentro da tolerância; um por dia |
+| `…:blocked` | "Sua loja foi bloqueada por falta de pagamento" | passou a tolerância de `Subscription.GraceDays` |
+
+O canal segue `Subscription.DefaultChannel`: `InApp` só escreve no sininho, `Email` só manda
+e-mail (sem item no sininho) e `Both` faz as duas coisas. Ao regravar chave ou ciclo a
+`OccurrenceKey` muda, então a nova configuração já produz o aviso do próximo marco.
+
+### PATCH `/api/seller/notifications/read-all`
+**`[SellerOnly]`** — Marca **todas** as notificações do lojista como lidas, nas duas tabelas
+(`IsRead = true`, `ReadAtUtc = agora`). **Response:** 204 (também quando não havia nenhuma).
+
 ### PATCH `/api/seller/notifications/{notificationId}/read`
-**`[SellerOnly]`** — Marca como lida. **Response:** 204
+**`[SellerOnly]`** — Marca uma notificação como lida; procura primeiro em `Notifications` e depois
+em `SellerInboxItems`, sempre filtrando pelo destinatário do token. **Response:** 204; **404**
+quando o id não existe ou pertence a outro lojista (não revela a existência da linha).
 
 ---
 
@@ -2650,8 +2820,8 @@ Campos: `hasSubscription`, `storeId`, `planId`, `planName`, `planDescription`, `
 `trialDays`, `trialEndsAtUtc`, `isTrialActive`, `isTrialExpired`, `trialDaysRemaining`,
 `isDueSoon`, `hasGatewaySubscription`, `hasPendingGatewayCharge`, `pendingChargeAmount`,
 `pendingChargeDueDateUtc`, `currentCharge`, `billingStatus`, `nextDueDateUtc`,
-`lastChargeStatus`, `storeBlocked`, `regularizationMessage`. Todos os campos de plano são nulos
-quando `hasSubscription` é `false`.
+`preferredDueDay`, `lastChargeStatus`, `storeBlocked`, `regularizationMessage`. Todos os campos de
+plano são nulos quando `hasSubscription` é `false`.
 
 - `isTrialExpired` / `trialDaysRemaining` são calculados com datas locais de São Paulo; o número de
   dias restantes vem da diferença entre o vencimento e o dia local atual.
@@ -2660,6 +2830,42 @@ quando `hasSubscription` é `false`.
 - `currentCharge` é a cobrança em aberto mais urgente (`AwaitingGateway`/`Pending`) com o estado de
   pagamento vigente; é a fonte da verdade do painel de pagamento. `lastChargeStatus` não carrega
   mais o texto fixo "Boleto aguardando integração" nem "Nao contratado".
+- `preferredDueDay` é o dia do mês escolhido pelo lojista (1–28) ou `null` quando nunca escolheu.
+
+### PUT `/api/subscriptions/my/due-day`
+Lojista escolhe o **dia de vencimento preferencial** da assinatura (1–28; 29–31 não existem em todo
+mês). Policy `SellerOnly`. O dia desejado fica gravado na assinatura e, quando existe uma cobrança
+em aberto com vencimento **hoje ou no futuro**, ela acompanha o novo dia (nova data, período e
+`ConcurrencyStamp` rotacionado) e `SellerSubscriptionStatus.NextDueDateUtc` /
+`SellerSubscription.NextBillingDateUtc` passam a apontar para ela. Una cobrança **já vencida não é
+movida** — só o dia preferencial muda —, e uma cobrança com pagamento em andamento no gateway
+(`Pending` com `GatewayPaymentId`) bloqueia a troca. A alteração é registrada em `AuditLog`
+(`SellerSubscriptionDueDayUpdated`).
+
+**Request:** `UpdateSellerSubscriptionDueDayRequestDto`
+```json
+{ "preferredDueDay": 15 }
+```
+
+**Response 200:** `SellerSubscriptionDueDayUpdateResultDto`
+```json
+{
+  "outcome": 1,
+  "preferredDueDay": 15,
+  "movedChargeId": "guid...",
+  "previousDueDateUtc": "2026-12-08T03:00:00Z",
+  "dueDateUtc": "2026-12-15T03:00:00Z",
+  "chargeMoved": true
+}
+```
+`outcome` é o enum `SellerDueDayUpdateOutcome` (`Updated = 1`, `SubscriptionNotFound = 2`,
+`PaymentInProgress = 3`, `InvalidDueDay = 4`); `chargeMoved` é derivado de `movedChargeId`.
+`dueDateUtc` é o vencimento vigente após a troca (o mesmo da cobrança quando ela não se move) e pode
+ser `null` quando não há cobrança em aberto.
+
+**Erros:** `400` para dia fora de 1–28; `401` sem sessão; `403` para usuário sem papel Seller;
+`404` para lojista sem assinatura; `409` com `{ "error": "...", "code": "subscription_payment_in_progress" }`
+quando há pagamento em andamento aguardando confirmação.
 
 ### GET `/api/subscriptions/payment-brick?chargeId={guid}`
 Configuração pública para montar o Payment Brick do Mercado Pago. Policy `SellerOnly` — pagar a

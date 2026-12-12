@@ -33,6 +33,9 @@ public static class BusinessSystemParameterCatalog
         "Subscription.BillingType",
         "Subscription.Cycle",
         "Subscription.Description",
+        SystemParameterCatalog.SubscriptionWarningDaysKey,
+        SystemParameterCatalog.SubscriptionGraceDaysKey,
+        SystemParameterCatalog.SubscriptionDefaultChannelKey,
         SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey
     ];
 

@@ -20,7 +20,7 @@ public sealed class SubscriptionEnforcementFlowTests : IClassFixture<TestWebAppl
     }
 
     [Fact]
-    public async Task OverdueSubscription_ShouldBlockStore_FromPublicAndCheckout()
+    public async Task OverdueBeyondGrace_ShouldBlockStore_FromPublicAndCheckout()
     {
         var sellerClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
         var (sellerToken, sellerUserId, storeId) = await RegisterLoginAndCreateStoreAsync(sellerClient, "Pizza");
@@ -39,10 +39,13 @@ public sealed class SubscriptionEnforcementFlowTests : IClassFixture<TestWebAppl
         var adminToken = await LoginAdminAsync(adminClient);
         adminClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
 
+        // Vencimento há 10 dias: além da tolerância padrão de 5 dias
+        // (Subscription.GraceDays). Dentro da tolerância a loja continua ativa
+        // e o bloqueio só entra depois dela.
         var upsertStatusResponse = await adminClient.PostAsJsonAsync("/api/admin/subscriptions/status", new UpsertSellerSubscriptionStatusRequestDto
         {
             SellerUserId = sellerUserId,
-            NextDueDateUtc = DateTime.UtcNow.AddDays(-2),
+            NextDueDateUtc = DateTime.UtcNow.AddDays(-10),
             BillingStatus = SellerSubscriptionBillingStatus.Overdue
         });
 

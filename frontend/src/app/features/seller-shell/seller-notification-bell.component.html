@@ -1,0 +1,81 @@
+<div class="bell">
+  <button
+    #trigger
+    type="button"
+    class="bell-trigger"
+    aria-label="Notificações"
+    aria-haspopup="dialog"
+    aria-controls="seller-notification-panel"
+    [attr.aria-expanded]="open()"
+    (click)="toggle()"
+  >
+    <i class="bi bi-bell" aria-hidden="true"></i>
+    @if (row()) {
+      <span class="bell-label">Notificações</span>
+    }
+    @if (facade.unreadCount() > 0) {
+      <span class="bell-badge" aria-hidden="true">{{ badgeLabel() }}</span>
+    }
+  </button>
+  <span class="sr-only" aria-live="polite">{{ liveLabel() }}</span>
+
+  @if (open()) {
+    <div class="bell-backdrop" aria-hidden="true" (click)="closePanel()"></div>
+    <section
+      #panel
+      id="seller-notification-panel"
+      class="bell-panel"
+      role="dialog"
+      aria-labelledby="bell-panel-title"
+      tabindex="-1"
+      [style]="panelStyle()"
+    >
+      <header class="bell-head">
+        <h2 id="bell-panel-title" class="bell-title">Notificações</h2>
+        @if (facade.unreadCount() > 0) {
+          <button type="button" class="bell-mark-all" (click)="markAllAsRead()">
+            Marcar todas como lidas
+          </button>
+        }
+      </header>
+
+      <div class="bell-list">
+        @if (facade.notifications().length === 0) {
+          <p class="bell-empty">Nenhuma notificação por aqui.</p>
+        } @else {
+          @for (item of facade.notifications(); track item.id) {
+            <button
+              type="button"
+              class="bell-item"
+              [class.is-unread]="!item.isRead"
+              [class.is-read]="item.isRead"
+              (click)="openDetail(item)"
+            >
+              <span class="bell-item-body">
+                <span class="bell-item-title">{{ item.title }}</span>
+                <span class="bell-item-message">{{ item.message }}</span>
+                <span class="bell-item-time">{{ relative(item) }}</span>
+              </span>
+              @if (!item.isRead) {
+                <span class="bell-item-dot" aria-label="Não lida"></span>
+              }
+            </button>
+          }
+        }
+      </div>
+    </section>
+  }
+
+  @if (selected(); as item) {
+    <app-modal-dialog [labelledBy]="'bell-detail-title'" (dismiss)="closeDetail()">
+      <article class="bell-detail">
+        <p class="bell-detail-time">{{ relative(item) }}</p>
+        <h2 id="bell-detail-title" class="bell-detail-title">{{ item.title }}</h2>
+        <p class="bell-detail-message">{{ item.message }}</p>
+        @if (item.linkUrl) {
+          <a class="bell-detail-link" [routerLink]="item.linkUrl" (click)="closeAll()">Ver detalhes</a>
+        }
+      </article>
+    </app-modal-dialog>
+  }
+</div>

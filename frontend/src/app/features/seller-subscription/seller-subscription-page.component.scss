@@ -566,6 +566,58 @@
   margin-right: 8px;
 }
 
+/* Dia de vencimento preferencial */
+.due-day-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.due-day-form {
+  display: grid;
+  gap: 8px;
+}
+
+.due-day-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.due-day-select {
+  flex: 1 1 180px;
+  max-width: 240px;
+}
+
+.due-day-save {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+
+.due-day-notice,
+.due-day-error {
+  margin: 0;
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+@media (max-width: 767.98px) {
+  .due-day-row {
+    display: grid;
+    gap: 10px;
+  }
+
+  .due-day-select {
+    max-width: none;
+  }
+
+  .due-day-save {
+    width: 100%;
+    white-space: normal;
+    line-height: 1.3;
+  }
+}
+
 /* Pagamento do ciclo (PIX + cartão pelo Mercado Pago) */
 .payment-success {
   border-radius: 12px;

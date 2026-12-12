@@ -34,6 +34,16 @@ public sealed class SellerNotificationsController : ControllerBase
         return Ok(notifications);
     }
 
+    [HttpPatch("read-all")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> MarkAllAsRead(CancellationToken cancellationToken)
+    {
+        var userId = GetCurrentUserId();
+        if (userId is null) return Unauthorized();
+        await _notificationService.MarkAllSellerNotificationsAsReadAsync(userId.Value, cancellationToken);
+        return NoContent();
+    }
+
     [HttpPatch("{notificationId}/read")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

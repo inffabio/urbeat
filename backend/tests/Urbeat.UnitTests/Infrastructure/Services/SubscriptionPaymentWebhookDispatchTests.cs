@@ -82,6 +82,41 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
     }
 
     /// <summary>
+    /// O lojista escolheu um dia de vencimento preferencial: o próximo ciclo precisa cair nesse
+    /// dia do mês local, não no fim natural do período pago.
+    /// </summary>
+    [Fact]
+    public async Task ApprovedSubscriptionWebhook_ShouldPlaceTheNextCycleOnThePreferredDueDay()
+    {
+        var dueLocal = SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(-1);
+        var due = SaoPauloCalendar.StartOfDayUtc(dueLocal);
+        const int preferredDueDay = 15;
+        var charge = await SeedPendingChargeAsync(dueDateUtc: due, preferredDueDay: preferredDueDay);
+        SetupAdapter(charge.GatewayPaymentId!, "approved", amount: charge.Amount);
+
+        var result = await _sut.ProcessMercadoPagoWebhookAsync(Payload(charge.GatewayPaymentId!), null);
+
+        result.Processed.Should().BeTrue();
+
+        var periodEndLocal = SaoPauloCalendar.GetLocalDate(charge.BillingPeriodEndUtc);
+        var expectedCandidate = new DateOnly(periodEndLocal.Year, periodEndLocal.Month, preferredDueDay);
+        var expectedLocal = expectedCandidate < periodEndLocal
+            ? expectedCandidate.AddMonths(1)
+            : expectedCandidate;
+        var expectedUtc = SaoPauloCalendar.StartOfDayUtc(expectedLocal);
+
+        var nextCycle = await _db.SellerSubscriptionCharges.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id != charge.Id);
+        nextCycle.Should().NotBeNull();
+        nextCycle!.DueDateUtc.Should().Be(expectedUtc);
+        nextCycle.BillingPeriodStartUtc.Should().Be(expectedUtc);
+
+        var subscription = await _db.SellerSubscriptions.AsNoTracking().SingleAsync();
+        subscription.NextBillingDateUtc.Should().Be(expectedUtc);
+        (await _db.SellerSubscriptionStatuses.AsNoTracking().SingleAsync()).NextDueDateUtc.Should().Be(expectedUtc);
+    }
+
+    /// <summary>
     /// Assinatura em atraso bloqueia a loja e a deixa fora de operação. Quitada a cobrança, a loja
     /// volta a operar sozinha e passa a abrir e fechar pelos próprios horários — o lojista não
     /// precisa clicar em "Retomar operação" depois de pagar.
@@ -742,7 +777,8 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
         string paymentTypeId = "bank_transfer",
         DateTime? dueDateUtc = null,
         bool? storeIsOpen = null,
-        bool storeIsBlocked = false)
+        bool storeIsBlocked = false,
+        int? preferredDueDay = null)
     {
         var sellerUserId = Guid.NewGuid();
         var due = dueDateUtc
@@ -780,7 +816,8 @@ public sealed class SubscriptionPaymentWebhookDispatchTests : IDisposable
             BillingPeriod = SubscriptionBillingPeriod.Monthly,
             Status = SellerSubscriptionBillingStatus.Overdue,
             StartDateUtc = due.AddMonths(-1),
-            NextBillingDateUtc = periodEndUtc
+            NextBillingDateUtc = periodEndUtc,
+            PreferredDueDay = preferredDueDay
         };
 
         var charge = new SellerSubscriptionCharge

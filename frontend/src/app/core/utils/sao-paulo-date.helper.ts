@@ -103,6 +103,17 @@ export function saoPauloTodayIso(now = new Date()): string {
 }
 
 /**
+ * The São Paulo civil date of any instant, as yyyy-MM-dd. Used to count whole days between a
+ * business deadline and today: comparing instants a few hours apart would flip the count near
+ * local midnight, and comparing UTC days would flip it for anyone west of Greenwich.
+ */
+export function saoPauloDayIso(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return SAO_PAULO_DAY_FORMAT.format(date);
+}
+
+/**
  * Exclusive end of the current São Paulo civil day (next local midnight, expressed in UTC).
  *
  * The operational day board uses this as its upper bound instead of the browser's current

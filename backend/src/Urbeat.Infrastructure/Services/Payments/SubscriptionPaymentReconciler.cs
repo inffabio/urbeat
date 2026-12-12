@@ -269,10 +269,11 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
         var now = DateTime.UtcNow;
 
         var subscription = await FindSubscriptionAsync(charge, cancellationToken);
+        var nextDueDateUtc = ResolveNextDueDateUtc(periodEndUtc, subscription);
 
         if (subscription is not null)
         {
-            subscription.NextBillingDateUtc = periodEndUtc;
+            subscription.NextBillingDateUtc = nextDueDateUtc;
             subscription.Status = SellerSubscriptionBillingStatus.Active;
             subscription.MarkAsUpdated();
         }
@@ -285,13 +286,13 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
             await _dbContext.SellerSubscriptionStatuses.AddAsync(new SellerSubscriptionStatus
             {
                 SellerUserId = charge.SellerUserId,
-                NextDueDateUtc = periodEndUtc,
+                NextDueDateUtc = nextDueDateUtc,
                 BillingStatus = SellerSubscriptionBillingStatus.Active
             }, cancellationToken);
         }
         else
         {
-            status.NextDueDateUtc = periodEndUtc;
+            status.NextDueDateUtc = nextDueDateUtc;
             status.BillingStatus = SellerSubscriptionBillingStatus.Active;
             status.MarkAsUpdated();
         }
@@ -311,7 +312,7 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
 
         if (subscription is not null)
         {
-            await EnsureNextCycleChargeAsync(charge, subscription, periodEndUtc, cancellationToken);
+            await EnsureNextCycleChargeAsync(charge, subscription, periodEndUtc, nextDueDateUtc, cancellationToken);
         }
 
         await _dbContext.AuditLogs.AddAsync(new AuditLog
@@ -321,7 +322,7 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
             Entity = nameof(SellerSubscriptionCharge),
             EntityId = charge.Id,
             Description = $"Subscription charge of {charge.Amount} BRL paid with Mercado Pago payment {payment.PaymentId}. " +
-                          $"Next due date {periodEndUtc:yyyy-MM-dd} (UTC).",
+                          $"Next due date {nextDueDateUtc:yyyy-MM-dd} (UTC).",
             IpAddress = ipAddress
         }, cancellationToken);
 
@@ -469,10 +470,29 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
         return true;
     }
 
+    /// <summary>
+    /// Data do próximo ciclo: o fim do período pago, antecipado ou adiado para o dia
+    /// de vencimento preferencial quando o lojista escolheu um. A chave de idempotência
+    /// continua presa ao fim do período para o estorno achar a mesma linha.
+    /// </summary>
+    private static DateTime ResolveNextDueDateUtc(DateTime periodEndUtc, SellerSubscription? subscription)
+    {
+        if (subscription?.PreferredDueDay is not int preferredDueDay)
+        {
+            return periodEndUtc;
+        }
+
+        return SaoPauloCalendar.StartOfDayUtc(
+            SubscriptionBillingCalculator.CalculateDueDayLocalDate(
+                SaoPauloCalendar.GetLocalDate(periodEndUtc),
+                preferredDueDay));
+    }
+
     private async Task EnsureNextCycleChargeAsync(
         SellerSubscriptionCharge paidCharge,
         SellerSubscription subscription,
         DateTime periodEndUtc,
+        DateTime nextDueDateUtc,
         CancellationToken cancellationToken)
     {
         var idempotencyKey = BuildNextCycleKey(subscription.Id, periodEndUtc);
@@ -498,9 +518,9 @@ public sealed class SubscriptionPaymentReconciler : ISubscriptionPaymentReconcil
             Amount = subscription.PlanAmount,
             BillingPeriod = billingPeriod,
             Status = SellerSubscriptionChargeStatus.AwaitingGateway,
-            DueDateUtc = periodEndUtc,
-            BillingPeriodStartUtc = periodEndUtc,
-            BillingPeriodEndUtc = SubscriptionBillingCalculator.CalculatePeriodEndUtc(periodEndUtc, billingPeriod),
+            DueDateUtc = nextDueDateUtc,
+            BillingPeriodStartUtc = nextDueDateUtc,
+            BillingPeriodEndUtc = SubscriptionBillingCalculator.CalculatePeriodEndUtc(nextDueDateUtc, billingPeriod),
             IdempotencyKey = idempotencyKey
         }, cancellationToken);
     }

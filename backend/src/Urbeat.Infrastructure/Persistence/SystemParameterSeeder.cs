@@ -41,12 +41,14 @@ public sealed class SystemParameterSeeder
             }
 
             await EnsureMercadoPagoPixExpirationAsync(cancellationToken);
+            await EnsureSubscriptionBillingParametersAsync(cancellationToken);
             return;
         }
 
         if (await _dbContext.SystemParameters.AnyAsync(cancellationToken))
         {
             await EnsureMercadoPagoPixExpirationAsync(cancellationToken);
+            await EnsureSubscriptionBillingParametersAsync(cancellationToken);
             return;
         }
 
@@ -81,6 +83,9 @@ public sealed class SystemParameterSeeder
             new() { Key = "Subscription.BillingType", Value = "UNDEFINED", Type = SystemParameterType.String, Group = "Business", Description = "Tipo de cobrança no Asaas" },
             new() { Key = "Subscription.Cycle", Value = "MONTHLY", Type = SystemParameterType.String, Group = "Business", Description = "Ciclo de cobrança no Asaas" },
             new() { Key = "Subscription.Description", Value = "Assinatura Urbeat", Type = SystemParameterType.String, Group = "Business", Description = "Descrição da assinatura no Asaas" },
+            new() { Key = SystemParameterCatalog.SubscriptionWarningDaysKey, Value = "10,5,2,1", Type = SystemParameterType.String, Group = "Business", Description = "Dias antes do vencimento em que o lojista é avisado" },
+            new() { Key = SystemParameterCatalog.SubscriptionGraceDaysKey, Value = "5", Type = SystemParameterType.Int32, Group = "Business", Description = "Dias de tolerância após o vencimento antes do bloqueio" },
+            new() { Key = SystemParameterCatalog.SubscriptionDefaultChannelKey, Value = "Both", Type = SystemParameterType.String, Group = "Business", Description = "Canal padrão dos avisos de cobrança (InApp, Email ou Both)" },
 
             // ── URLs / Endpoints ─────────────────────────────────────
             new() { Key = "Url.FrontendBaseUrl", Value = "http://localhost:4200", Type = SystemParameterType.String, Group = "Url", Description = "URL base do frontend" },
@@ -183,6 +188,58 @@ public sealed class SystemParameterSeeder
             "SystemParameterSeeder: parâmetro {Key} criado a partir de {ConfigurationKey}.",
             SystemParameterCatalog.MercadoPagoPixExpirationMinutesKey,
             PixExpirationConfigurationKey);
+    }
+
+    /// <summary>
+    /// Bancos anteriores à feature da régua não passam pelo semeio completo. As três chaves
+    /// globais nascem com os padrões de produto e nunca sobrescrevem um ajuste do operador.
+    /// </summary>
+    private async Task EnsureSubscriptionBillingParametersAsync(CancellationToken cancellationToken)
+    {
+        var keys = new[]
+        {
+            SystemParameterCatalog.SubscriptionWarningDaysKey,
+            SystemParameterCatalog.SubscriptionGraceDaysKey,
+            SystemParameterCatalog.SubscriptionDefaultChannelKey
+        };
+
+        var existing = await _dbContext.SystemParameters
+            .Where(x => keys.Contains(x.Key))
+            .Select(x => x.Key)
+            .ToListAsync(cancellationToken);
+
+        var missing = keys.Except(existing, StringComparer.Ordinal).ToList();
+        if (missing.Count == 0)
+            return;
+
+        foreach (var key in missing)
+        {
+            _dbContext.SystemParameters.Add(new SystemParameter
+            {
+                Key = key,
+                Value = key switch
+                {
+                    SystemParameterCatalog.SubscriptionWarningDaysKey => "10,5,2,1",
+                    SystemParameterCatalog.SubscriptionGraceDaysKey => "5",
+                    _ => "Both"
+                },
+                Type = key == SystemParameterCatalog.SubscriptionGraceDaysKey
+                    ? SystemParameterType.Int32
+                    : SystemParameterType.String,
+                Group = "Business",
+                Description = key switch
+                {
+                    SystemParameterCatalog.SubscriptionWarningDaysKey => "Dias antes do vencimento em que o lojista é avisado",
+                    SystemParameterCatalog.SubscriptionGraceDaysKey => "Dias de tolerância após o vencimento antes do bloqueio",
+                    _ => "Canal padrão dos avisos de cobrança (InApp, Email ou Both)"
+                }
+            });
+        }
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation(
+            "SystemParameterSeeder: parâmetros de cobrança criados: {Keys}.",
+            string.Join(", ", missing));
     }
 
     /// <summary>

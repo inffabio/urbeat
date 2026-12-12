@@ -104,6 +104,7 @@
             <th scope="col">Publicação</th>
             <th scope="col">Abertura</th>
             <th scope="col">Assinatura</th>
+            <th scope="col">Dia de Vencimento</th>
             <th scope="col">Atualizada</th>
             <th scope="col" class="col-actions">Ações</th>
           </tr>
@@ -147,6 +148,11 @@
                 @if (item.subscription.planName) {
                   <small>{{ item.subscription.planName }}</small>
                 }
+              </td>
+              <td data-label="Dia de Vencimento" class="col-due">
+                @let badge = billingBadge(item);
+                <span [class]="badge.className">{{ badge.label }}</span>
+                <small>{{ dueDayLabel(item) }}</small>
               </td>
               <td data-label="Atualizada">{{ formatDate(item.updatedAtUtc) }}</td>
               <td data-label="Ações" class="col-actions">

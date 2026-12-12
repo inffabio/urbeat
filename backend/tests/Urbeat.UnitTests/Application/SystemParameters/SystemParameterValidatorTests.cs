@@ -231,4 +231,70 @@ public sealed class SystemParameterValidatorTests
             .Should().BeFalse();
         invalidError.Should().Contain("extensões");
     }
+
+    [Theory]
+    [InlineData("10,5,2,1")]
+    [InlineData("10, 5, 2, 1")]
+    [InlineData("1")]
+    [InlineData("365")]
+    public void WarningDays_ShouldAcceptCsvOfDayNumbers(string raw)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.SubscriptionWarningDaysKey,
+            SystemParameterType.String,
+            "Business");
+
+        SystemParameterValidator.TryNormalize(policy, SystemParameterType.String, raw, out _, out var error)
+            .Should().BeTrue(error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("abc")]
+    [InlineData("10,")]
+    [InlineData("10;;5")]
+    [InlineData("10.5,2")]
+    public void WarningDays_ShouldRejectAnythingThatIsNotADayList(string raw)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.SubscriptionWarningDaysKey,
+            SystemParameterType.String,
+            "Business");
+
+        var valid = SystemParameterValidator.TryNormalize(policy, SystemParameterType.String, raw, out _, out var error);
+
+        valid.Should().BeFalse();
+        error.Should().NotBeNullOrWhiteSpace("a recusa precisa orientar o operador");
+    }
+
+    [Theory]
+    [InlineData("InApp")]
+    [InlineData("Email")]
+    [InlineData("Both")]
+    public void DefaultChannel_ShouldAcceptTheThreeDeliveryChannels(string raw)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.SubscriptionDefaultChannelKey,
+            SystemParameterType.String,
+            "Business");
+
+        SystemParameterValidator.TryNormalize(policy, SystemParameterType.String, raw, out _, out var error)
+            .Should().BeTrue(error);
+    }
+
+    [Theory]
+    [InlineData("Sms")]
+    [InlineData("ambos")]
+    [InlineData("3")]
+    public void DefaultChannel_ShouldRejectValuesOutsideTheEnum(string raw)
+    {
+        var policy = SystemParameterCatalog.Resolve(
+            SystemParameterCatalog.SubscriptionDefaultChannelKey,
+            SystemParameterType.String,
+            "Business");
+
+        SystemParameterValidator.TryNormalize(policy, SystemParameterType.String, raw, out _, out var error)
+            .Should().BeFalse();
+        error.Should().Contain("InApp");
+    }
 }

@@ -122,6 +122,57 @@ public sealed class SubscriptionsController : ControllerBase
         return Ok(response);
     }
 
+    /// <summary>
+    /// Define o dia de vencimento preferencial (1 a 28). Uma cobrança futura em aberto
+    /// acompanha o novo dia; uma cobrança já vencida mantém a data original. Com um
+    /// pagamento iniciado no gateway responde 409 para não conflitar com o processamento.
+    /// </summary>
+    [HttpPut("my/due-day")]
+    [Authorize(Policy = AuthorizationPolicies.SellerOnly)]
+    [ProducesResponseType<SellerSubscriptionDueDayUpdateResultDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpdateMyDueDay(
+        [FromBody] UpdateSellerSubscriptionDueDayRequestDto request,
+        CancellationToken cancellationToken)
+    {
+        var sellerUserId = _storeContext.EffectiveSellerUserId;
+        if (sellerUserId is null)
+        {
+            return Unauthorized();
+        }
+
+        var result = await _sellerSubscriptionStatusService.UpdateMyDueDayAsync(
+            sellerUserId.Value,
+            request.PreferredDueDay,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        if (result.Outcome == SellerDueDayUpdateOutcome.SubscriptionNotFound)
+        {
+            return NotFound();
+        }
+
+        if (result.Outcome == SellerDueDayUpdateOutcome.PaymentInProgress)
+        {
+            return Conflict(new
+            {
+                error = "There is a payment in progress for the open charge. Wait for its confirmation before changing the due day.",
+                code = "subscription_payment_in_progress"
+            });
+        }
+
+        if (result.Outcome == SellerDueDayUpdateOutcome.InvalidDueDay)
+        {
+            return BadRequest(new { error = "PreferredDueDay must be between 1 and 28." });
+        }
+
+        return Ok(result);
+    }
+
     [HttpGet("my/charges")]
     [Authorize(Policy = AuthorizationPolicies.StoreAccess)]
     [ProducesResponseType<IReadOnlyList<SellerSubscriptionChargeHistoryItemDto>>(StatusCodes.Status200OK)]

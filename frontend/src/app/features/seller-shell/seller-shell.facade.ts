@@ -7,7 +7,7 @@ import { SellerNotificationService } from '../../core/services/seller-notificati
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
-import { NotificationType, SellerNotification } from '../../shared/models/seller-notification.model';
+import { NotificationType, SellerInboxItemEvent, SellerInboxItemKind, SellerNotification, SellerNotificationSource } from '../../shared/models/seller-notification.model';
 import { StoreResponse } from '../../shared/models/store.model';
 import { SellerPrintingService } from '../seller-printing/seller-printing.service';
 import { OrderSoundAlertService } from './order-sound-alert.service';
@@ -101,6 +101,7 @@ export class SellerShellFacade {
   private realtimeRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
   private sellerNotificationListener?: (notification: SellerNotification) => void;
+  private sellerInboxListener?: (item: SellerInboxItemEvent) => void;
   private sellerStateUnsubscribe?: () => void;
 
   async init(): Promise<void> {
@@ -169,6 +170,13 @@ export class SellerShellFacade {
       this.handleSellerNotification(notification);
     };
     this.signalR.onSellerEvent('ReceiveSellerNotification', this.sellerNotificationListener);
+
+    // Billing notices and platform announcements travel on their own event. The live payload names
+    // its origin through `kind`, so the facade derives the `source` the bell labels items with.
+    this.sellerInboxListener = (item: SellerInboxItemEvent) => {
+      this.handleSellerInboxItem(item);
+    };
+    this.signalR.onSellerEvent('ReceiveSellerInboxItem', this.sellerInboxListener);
   }
 
   private subscribeToSellerState(version: number): void {
@@ -345,6 +353,10 @@ export class SellerShellFacade {
       this.signalR.removeSellerListener('ReceiveSellerNotification', this.sellerNotificationListener);
       this.sellerNotificationListener = undefined;
     }
+    if (this.sellerInboxListener) {
+      this.signalR.removeSellerListener('ReceiveSellerInboxItem', this.sellerInboxListener);
+      this.sellerInboxListener = undefined;
+    }
     this.signalR.stopSellerHub();
     this.clearStatusRefreshTimer();
     this.initVersion++;
@@ -393,6 +405,65 @@ export class SellerShellFacade {
     }
   }
 
+  /**
+   * Marks one item as read. The badge drops immediately — a read receipt is not worth waiting a
+   * round trip for — and a failed request puts the item back so the count never lies.
+   */
+  markAsRead(notificationId: string): void {
+    const current = this.notifications().find((item) => item.id === notificationId);
+    if (!current || current.isRead) return;
+
+    this.applyReadState(notificationId);
+    this.notificationsApi.markAsRead(notificationId).subscribe({
+      error: () => this.restoreUnreadState(notificationId),
+    });
+  }
+
+  /**
+   * Clears the whole bell in one request. The badge is the authority on whether anything is unread
+   * — it can count notices older than the loaded page — so the request fires whenever it is above
+   * zero. The list is reloaded afterwards: only the server knows which items the page did not show.
+   */
+  markAllAsRead(): void {
+    if (this.unreadCount() <= 0) return;
+
+    this.notificationsApi.markAllAsRead().subscribe({
+      next: () => {
+        this.unreadCount.set(0);
+        this.refreshNotifications();
+      },
+      error: () => this.refreshNotifications(),
+    });
+  }
+
+  /** Re-reads the bell from the server; a failure keeps whatever state the screen already shows. */
+  private refreshNotifications(): void {
+    this.notificationsApi.list().subscribe({
+      next: (page) => {
+        this.notifications.set(page.items);
+        this.unreadCount.set(page.unreadCount);
+      },
+      error: () => undefined,
+    });
+  }
+
+  private applyReadState(notificationId: string): void {
+    this.notifications.update((items) => items.map((item) => (
+      item.id === notificationId ? { ...item, isRead: true } : item
+    )));
+    this.unreadCount.update((count) => Math.max(count - 1, 0));
+  }
+
+  private restoreUnreadState(notificationId: string): void {
+    const item = this.notifications().find((entry) => entry.id === notificationId);
+    if (!item || !item.isRead) return;
+
+    this.notifications.update((items) => items.map((entry) => (
+      entry.id === notificationId ? { ...entry, isRead: false } : entry
+    )));
+    this.unreadCount.update((count) => count + 1);
+  }
+
   private handleSellerNotification(notification: SellerNotification): void {
     const existing = this.notifications().find((item) => item.id === notification.id);
     this.notifications.update((items) => [notification, ...items.filter((item) => item.id !== notification.id)]);
@@ -407,5 +478,21 @@ export class SellerShellFacade {
       });
       void this.sound.playNewOrder();
     }
+  }
+
+  private handleSellerInboxItem(item: SellerInboxItemEvent): void {
+    this.handleSellerNotification({
+      id: item.id,
+      orderId: null,
+      source: item.kind === SellerInboxItemKind.Billing
+        ? SellerNotificationSource.Billing
+        : SellerNotificationSource.Announcement,
+      type: null,
+      title: item.title,
+      message: item.message,
+      linkUrl: item.linkUrl ?? null,
+      isRead: item.isRead,
+      createdAtUtc: item.createdAtUtc,
+    });
   }
 }

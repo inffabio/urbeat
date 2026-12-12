@@ -77,6 +77,16 @@ public static class SystemParameterCatalog
     public const string MercadoPagoPixExpirationMinutesKey = "Payment.MercadoPagoPixExpirationMinutes";
     public const int MercadoPagoPixExpirationMinimumMinutes = 30;
     public const int MercadoPagoPixExpirationMaximumMinutes = 30 * 24 * 60;
+
+    /// <summary>
+    /// Parâmetros globais da régua de cobrança da assinatura. Os padrões de produto são
+    /// 10/5/2/1 dias de aviso, 5 dias de tolerância e entrega pelo sininho e e-mail.
+    /// </summary>
+    public const string SubscriptionWarningDaysKey = "Subscription.WarningDays";
+    public const string SubscriptionGraceDaysKey = "Subscription.GraceDays";
+    public const string SubscriptionDefaultChannelKey = "Subscription.DefaultChannel";
+    public const int SubscriptionMaxGraceDays = 30;
+
     public const int DescriptionMaxLength = 500;
     public const int GroupMaxLength = 100;
     public const int KeyMaxLength = 200;
@@ -184,6 +194,17 @@ public static class SystemParameterCatalog
         AddText("Subscription.BillingType", 30);
         AddText("Subscription.Cycle", 20);
         AddText("Subscription.Description", 200);
+        Add(SubscriptionWarningDaysKey, new(
+            SystemParameterDisplayKind.Text,
+            60,
+            Pattern: @"^\s*([1-9]|[1-9]\d|[1-3]\d\d)(\s*,\s*([1-9]|[1-9]\d|[1-3]\d\d))*\s*$",
+            PatternMessage: "Informe os dias separados por vírgula, entre 1 e 365 (ex.: 10,5,2,1)."));
+        AddInt(SubscriptionGraceDaysKey, 0, SubscriptionMaxGraceDays, "dias");
+        Add(SubscriptionDefaultChannelKey, new(
+            SystemParameterDisplayKind.Text,
+            20,
+            Pattern: @"^(?i)(InApp|Email|Both)$",
+            PatternMessage: "Use InApp, Email ou Both."));
 
         // ── URLs / Endpoints ────────────────────────────────────────
         AddUrl("Url.FrontendBaseUrl");

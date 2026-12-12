@@ -292,6 +292,11 @@
   padding-top: 24px;
 }
 
+/* Com a sidebar recolhida o sininho perde o rótulo e vira só o botão de 44px, centralizado. */
+.seller-shell.is-collapsed .sidebar-actions app-seller-notification-bell {
+  justify-content: center;
+}
+
 .support-card {
   min-height: 62px;
   align-items: center;
@@ -612,6 +617,11 @@
     font-size: 16px;
     font-weight: 850;
     letter-spacing: -0.03em;
+  }
+
+  /* O topbar reparte o espaço entre menu, marca e sininho; o sininho não encolhe. */
+  .mobile-topbar app-seller-notification-bell {
+    flex: none;
   }
 
   .mobile-brand-mark {

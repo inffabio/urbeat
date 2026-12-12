@@ -27,9 +27,11 @@ import {
   BillingPeriodOption,
   CreateSubscriptionChargePaymentResponse,
   CurrentSubscriptionCharge,
+  SellerDueDayUpdateOutcome,
   SellerSubscriptionBillingStatus,
   SellerSubscriptionChargeHistoryItem,
   SellerSubscriptionChargeStatus,
+  SellerSubscriptionDueDayUpdateResult,
   SellerSubscriptionMyResponse,
   SellerSubscriptionPlan,
   SubscriptionBillingPeriod,
@@ -154,6 +156,18 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
    * fallback de falha continuam neutros.
    */
   readonly cancelPixNoticePositive = signal(false);
+
+  /**
+   * Dia de vencimento preferencial (1 a 28). O `preferredDueDay` do snapshot é a fonte;
+   * `dueDayDirty` protege a escolha do lojista de um reload de background (polling) que
+   * ainda não reflete a alteração.
+   */
+  readonly dueDaySelection = signal<number | null>(null);
+  readonly dueDaySaving = signal(false);
+  readonly dueDayError = signal<string | null>(null);
+  readonly dueDayNotice = signal<string | null>(null);
+  readonly dueDayOptions = Array.from({ length: 28 }, (_, index) => index + 1);
+  private readonly dueDayDirty = signal(false);
 
   /**
    * Sandbox do ambiente de teste do Mercado Pago. A cobrança carrega o próprio flag (`isSandbox`)
@@ -416,6 +430,10 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       next: ({ subscription, charges }) => {
         this.subscription.set(subscription);
         this.charges.set(charges);
+        // Um reload de background não pode descartar o dia que o lojista acabou de escolher.
+        if (!this.dueDayDirty()) {
+          this.dueDaySelection.set(subscription.preferredDueDay ?? null);
+        }
         // Reload de background (polling/verificação) não pode deixar o lojista numa
         // página que deixou de existir; o reload explícito volta para a página 1.
         const lastPage = Math.max(1, Math.ceil(charges.length / this.pageSize));
@@ -462,6 +480,9 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
     this.cardError.set(null);
     this.brickError.set(null);
     this.resetCancelPixState();
+    this.dueDayError.set(null);
+    this.dueDayNotice.set(null);
+    this.dueDayDirty.set(false);
     // Reload explícito do lojista: recomeça o histórico na primeira página.
     this.chargesPage.set(1);
     this.load();
@@ -470,6 +491,46 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
 
   goToChargesPage(page: number): void {
     this.chargesPage.set(Math.min(Math.max(1, page), this.chargesTotalPages()));
+  }
+
+  onDueDayChange(event: Event): void {
+    const raw = (event.target as HTMLSelectElement | null)?.value ?? '';
+    const day = Number(raw);
+    this.dueDaySelection.set(Number.isInteger(day) && day >= 1 && day <= 28 ? day : null);
+    this.dueDayDirty.set(true);
+    this.dueDayError.set(null);
+    this.dueDayNotice.set(null);
+  }
+
+  /**
+   * Altera o dia de vencimento. O servidor decide se a cobrança em aberto acompanha o novo dia
+   * (futura move, vencida fica) e a resposta diz exatamente o que aconteceu.
+   */
+  saveDueDay(): void {
+    const day = this.dueDaySelection();
+    if (day === null || this.dueDaySaving()) return;
+
+    this.dueDaySaving.set(true);
+    this.dueDayError.set(null);
+    this.dueDayNotice.set(null);
+
+    this.subscriptions.updateDueDay(day).subscribe({
+      next: (result) => {
+        this.dueDaySaving.set(false);
+        if (result.outcome !== SellerDueDayUpdateOutcome.Updated) {
+          this.dueDayError.set(this.dueDayOutcomeMessage(result.outcome));
+          return;
+        }
+        this.dueDayDirty.set(false);
+        this.dueDaySelection.set(result.preferredDueDay);
+        this.dueDayNotice.set(this.dueDaySuccessMessage(result));
+        this.load();
+      },
+      error: (error: unknown) => {
+        this.dueDaySaving.set(false);
+        this.dueDayError.set(this.dueDayErrorMessage(error));
+      },
+    });
   }
 
   selectPlan(plan: SellerSubscriptionPlan): void {
@@ -1397,6 +1458,51 @@ export class SellerSubscriptionPageComponent implements OnInit, OnDestroy {
       }
     }
     return 'Não foi possível cancelar o PIX agora. Tente novamente em instantes.';
+  }
+
+  private dueDaySuccessMessage(result: SellerSubscriptionDueDayUpdateResult): string {
+    const day = `dia ${result.preferredDueDay}`;
+    if (result.chargeMoved) {
+      const from = this.formatDate(result.previousDueDateUtc);
+      const to = this.formatDate(result.dueDateUtc);
+      return `Vencimento atualizado para o ${day}. A cobrança em aberto passou de ${from} para ${to}.`;
+    }
+    return `Vencimento atualizado para o ${day}. As faturas já vencidas mantêm a data original; a próxima cobrança seguirá esse dia.`;
+  }
+
+  private dueDayErrorMessage(error: unknown): string {
+    if (error instanceof HttpErrorResponse) {
+      switch (error.status) {
+        case 400:
+          return 'Escolha um dia de vencimento entre 1 e 28.';
+        case 401:
+        case 403:
+          return 'Sua sessão expirou. Entre novamente para alterar o vencimento.';
+        case 404:
+          return 'Não encontramos sua assinatura para alterar o vencimento. Atualize a página e tente novamente.';
+        case 409:
+          if (this.problemCode(error.error) === 'subscription_payment_in_progress') {
+            return 'Existe um pagamento em andamento na cobrança em aberto. Conclua ou cancele o PIX antes de mudar o dia de vencimento.';
+          }
+          return 'A cobrança em aberto não pode ser movida agora. Atualize a página e tente novamente.';
+        default:
+          return 'Não foi possível alterar o dia de vencimento. Tente novamente em instantes.';
+      }
+    }
+    return 'Não foi possível alterar o dia de vencimento. Tente novamente em instantes.';
+  }
+
+  private dueDayOutcomeMessage(outcome: SellerDueDayUpdateOutcome): string {
+    switch (outcome) {
+      case SellerDueDayUpdateOutcome.PaymentInProgress:
+        return 'Existe um pagamento em andamento na cobrança em aberto. Conclua ou cancele o PIX antes de mudar o dia de vencimento.';
+      case SellerDueDayUpdateOutcome.SubscriptionNotFound:
+        return 'Não encontramos sua assinatura para alterar o vencimento. Atualize a página e tente novamente.';
+      case SellerDueDayUpdateOutcome.InvalidDueDay:
+        return 'Escolha um dia de vencimento entre 1 e 28.';
+      default:
+        return 'Não foi possível alterar o dia de vencimento. Tente novamente em instantes.';
+    }
   }
 
   private contractErrorMessage(error: unknown): string {

@@ -94,26 +94,8 @@
 
 :host .btn-soft,
 :host .date-pill { padding: 0 14px; border-radius: 13px; }
-:host .icon-btn { position: relative; width: 44px; padding: 0; border-radius: 50%; }
 :host .btn-soft i,
 :host .date-pill i { font-size: 16px; }
-:host .notification-btn i { font-size: 18px; }
-:host .dot-badge {
-  position: absolute;
-  top: -6px;
-  right: -5px;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--orange);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-}
 
 :host .notice {
   display: flex;

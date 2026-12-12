@@ -2,9 +2,8 @@
 .additionals-page .page-title { font-size: 28px; line-height: 1.2; letter-spacing: -.04em; text-align: left; }
 .additionals-page .page-subtitle { margin-top: 6px; font-size: 14px; line-height: 1.45; }
 .additionals-page .top-actions { flex-wrap: nowrap; gap: 10px; }
-.additionals-page .top-actions .btn-soft, .additionals-page .top-actions .date-pill, .additionals-page .top-actions .icon-btn { min-height: 44px; height: 44px; border-color: var(--cardapio-line); background: #fff; color: #565b70; box-shadow: none; font-size: 13px; }
+.additionals-page .top-actions .btn-soft, .additionals-page .top-actions .date-pill { min-height: 44px; height: 44px; border-color: var(--cardapio-line); background: #fff; color: #565b70; box-shadow: none; font-size: 13px; }
 .additionals-page .top-actions .btn-soft, .additionals-page .top-actions .date-pill { border-radius: 13px; }
-.additionals-page .top-actions .icon-btn { border-radius: 50%; }
 .additionals-page .content-grid { display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(320px, 1fr); gap: 20px; align-items: start; }
 .additionals-page .content-grid > [class*='col-'] { width: auto; padding: 0; }
 .additionals-page .content-card { border: 1px solid var(--cardapio-line); border-radius: 18px; background: #fff; box-shadow: 0 14px 34px rgba(40,44,80,.07); }

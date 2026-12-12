@@ -4,6 +4,7 @@ using Urbeat.Application.Interfaces;
 using Urbeat.Application.Geo.Curation;
 using Urbeat.Application.Outbox;
 using Urbeat.Application.Security;
+using Urbeat.Application.Subscriptions;
 using Urbeat.Application.WhatsApp;
 using Urbeat.Domain.Repositories;
 using Urbeat.Infrastructure.Curation;
@@ -230,7 +231,10 @@ public static class InfrastructureServiceCollectionExtensions
             // live updates after the outbox was split into a dedicated host.
             provider.GetRequiredService<ILiveNotificationPublisher>()));
         services.AddScoped<ISellerSubscriptionStatusService, SellerSubscriptionStatusService>();
+        services.AddScoped<ISubscriptionBillingSettingsProvider, SubscriptionBillingSettingsProvider>();
+        services.AddScoped<ISubscriptionBillingSettingsService, SubscriptionBillingSettingsService>();
         services.AddScoped<ISubscriptionNotificationService, SubscriptionNotificationService>();
+        services.AddScoped<IPlatformAnnouncementService, PlatformAnnouncementService>();
         services.AddScoped<ISubscriptionPaymentReconciler, SubscriptionPaymentReconciler>();
         services.AddScoped<ISubscriptionPixApprovalSimulator, SubscriptionPixApprovalSimulator>();
         services.AddScoped<ISellerSubscriptionPaymentService, SellerSubscriptionPaymentService>();

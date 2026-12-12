@@ -72,6 +72,10 @@ public sealed class ApplicationDbContext
 
     public DbSet<Notification> Notifications => Set<Notification>();
 
+    public DbSet<SellerInboxItem> SellerInboxItems => Set<SellerInboxItem>();
+
+    public DbSet<PlatformAnnouncement> PlatformAnnouncements => Set<PlatformAnnouncement>();
+
     public DbSet<SellerSubscriptionStatus> SellerSubscriptionStatuses => Set<SellerSubscriptionStatus>();
 
     public DbSet<SellerSubscription> SellerSubscriptions => Set<SellerSubscription>();
@@ -796,6 +800,34 @@ public sealed class ApplicationDbContext
             entity.Property(x => x.Message).HasMaxLength(500);
         });
 
+        builder.Entity<SellerInboxItem>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            // A chave determinística (marco da régua ou campanha + destinatário) é o que torna
+            // a entrega idempotente; o índice único é o que garante isso entre execuções.
+            entity.HasIndex(x => x.OccurrenceKey).IsUnique();
+            entity.HasIndex(x => new { x.RecipientUserId, x.IsRead });
+            entity.HasIndex(x => new { x.RecipientUserId, x.CreatedAtUtc });
+            entity.HasIndex(x => x.AnnouncementId);
+            entity.Property(x => x.Title).HasMaxLength(120);
+            entity.Property(x => x.Message).HasMaxLength(2000);
+            entity.Property(x => x.LinkUrl).HasMaxLength(300);
+            entity.Property(x => x.OccurrenceKey).HasMaxLength(200);
+            entity.HasOne<PlatformAnnouncement>()
+                .WithMany()
+                .HasForeignKey(x => x.AnnouncementId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<PlatformAnnouncement>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.HasIndex(x => x.TargetSellerUserId);
+            entity.HasIndex(x => x.CreatedAtUtc);
+            entity.Property(x => x.Title).HasMaxLength(120);
+            entity.Property(x => x.Message).HasMaxLength(2000);
+        });
+
         builder.Entity<SellerSubscriptionStatus>(entity =>
         {
             entity.HasKey(x => x.Id);
@@ -817,6 +849,11 @@ public sealed class ApplicationDbContext
             entity.Property(x => x.TrialDaysSnapshot).HasDefaultValue(0);
             entity.Property(x => x.AnnualDiscountPercentSnapshot).HasDefaultValue(0);
             entity.Property(x => x.PlanLevelSnapshot).HasDefaultValue(0);
+            // 1 a 28: todo mês tem esses dias, então o vencimento nunca precisa ser deslocado
+            // para "o último dia do mês".
+            entity.ToTable(t => t.HasCheckConstraint(
+                "CK_SellerSubscriptions_PreferredDueDay",
+                "\"PreferredDueDay\" IS NULL OR (\"PreferredDueDay\" >= 1 AND \"PreferredDueDay\" <= 28)"));
         });
 
         builder.Entity<SellerPlanSelection>(entity =>

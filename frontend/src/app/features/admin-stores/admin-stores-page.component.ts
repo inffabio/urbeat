@@ -12,7 +12,18 @@ import {
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Subject, catchError, debounceTime, distinctUntilChanged, map, of, switchMap, tap } from 'rxjs';
+import {
+  EMPTY,
+  Subject,
+  catchError,
+  debounceTime,
+  distinctUntilChanged,
+  map,
+  of,
+  switchMap,
+  tap,
+} from 'rxjs';
+import { AdminBillingSettingsService } from '../../core/services/admin-billing-settings.service';
 import { AdminStoresService } from '../../core/services/admin-stores.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -26,6 +37,14 @@ import {
   AdminStoresStatusFilter,
   AdminStoresSubscriptionFilter,
 } from '../../shared/models/admin-store.model';
+import { StoreBillingBadge, StoreBillingRules, deriveStoreBillingBadge } from './billing-badge.utils';
+
+/**
+ * Régua usada até a resposta dos parâmetros globais chegar (e também se ela falhar): os mesmos
+ * 10/5/2/1 dias e 5 de carência que a régua diária assume por padrão. O selo é operacional, então
+ * atrasar um instante o ajuste fino é melhor do que pintar todo restaurante de "Sem assinatura".
+ */
+const DEFAULT_BILLING_RULES: StoreBillingRules = { warningDays: [10, 5, 2, 1], graceDays: 5 };
 
 const STATUS_FILTERS: ReadonlyArray<{ value: AdminStoresStatusFilter; label: string }> = [
   { value: 'all', label: 'Todos os status' },
@@ -70,6 +89,7 @@ const SUBSCRIPTION_FILTERS: ReadonlyArray<{ value: AdminStoresSubscriptionFilter
 })
 export class AdminStoresPageComponent implements OnInit {
   private readonly service = inject(AdminStoresService);
+  private readonly billingSettings = inject(AdminBillingSettingsService);
   private readonly session = inject(AdminStoreSessionService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
@@ -96,6 +116,7 @@ export class AdminStoresPageComponent implements OnInit {
   readonly publication = signal<AdminStoresPublicationFilter>('all');
   readonly openState = signal<AdminStoresOpenStateFilter>('all');
   readonly subscription = signal<AdminStoresSubscriptionFilter>('all');
+  readonly billingRules = signal<StoreBillingRules>(DEFAULT_BILLING_RULES);
 
   readonly hasPrevious = computed(() => this.page() > 1);
   readonly hasNext = computed(() => this.page() < this.totalPages());
@@ -170,6 +191,7 @@ export class AdminStoresPageComponent implements OnInit {
   ngOnInit(): void {
     this.readUrlState();
     this.syncUrl();
+    this.loadBillingRules();
     this.load();
   }
 
@@ -329,6 +351,25 @@ export class AdminStoresPageComponent implements OnInit {
     return saoPauloFormatter({ dateStyle: 'short' }).format(new Date(value));
   }
 
+  /**
+   * Selo operacional do vencimento: os quatro estados da cobrança saem do status persistido
+   * somado à régua global, então o mesmo `Active` aparece "Em Dia" ou "Próximo ao Vencimento"
+   * conforme a data. Chamado do template uma vez por linha — é aritmética pura, sem I/O.
+   */
+  billingBadge(item: AdminStoreSummary): StoreBillingBadge {
+    return deriveStoreBillingBadge(
+      {
+        status: item.subscription.status,
+        nextDueDateUtc: item.subscription.nextDueDateUtc,
+      },
+      this.billingRules(),
+    );
+  }
+
+  dueDayLabel(item: AdminStoreSummary): string {
+    return this.formatDate(item.subscription.nextDueDateUtc);
+  }
+
   private applyFilterChange(): void {
     this.page.set(1);
     this.syncUrl();
@@ -337,6 +378,24 @@ export class AdminStoresPageComponent implements OnInit {
 
   private load(): void {
     this.requests$.next();
+  }
+
+  /**
+   * A régua é só um refinamento do selo: se este GET falhar (ou expirar), o diretório continua
+   * listando com `DEFAULT_BILLING_RULES` em vez de trocar a tabela por um erro.
+   */
+  private loadBillingRules(): void {
+    this.billingSettings
+      .get()
+      .pipe(
+        map((settings): StoreBillingRules => ({
+          warningDays: settings.warningDays ?? DEFAULT_BILLING_RULES.warningDays,
+          graceDays: settings.graceDays,
+        })),
+        catchError(() => EMPTY),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((rules) => this.billingRules.set(rules));
   }
 
   private buildQuery(): AdminStoresQuery {

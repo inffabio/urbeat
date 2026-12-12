@@ -46,6 +46,7 @@ $expectedGuardNames = @(
     'POST /api/subscriptions/contract',
     'POST /api/subscriptions/charges/{chargeId}/payments',
     'POST /api/subscriptions/charges/{chargeId}/pix/cancel',
+    'PUT /api/subscriptions/my/due-day',
     'POST /api/stores/{storeId}/publish',
     'POST /api/printer-config/wifi-print',
     'DELETE /api/stores/{storeId}/additionals/{additionalId}',
@@ -104,6 +105,9 @@ $expectedGuardNames = @(
     'POST /api/admin/cloudinary/orphan-images/cleanup',
     'PUT /api/admin/system-parameters/business/{key}',
     'PUT /api/admin/plans/{planId}/gateway-configuration',
+    'PUT /api/admin/billing/settings',
+    'POST /api/admin/announcements',
+    'PATCH /api/seller/notifications/read-all',
     'POST /api/admin/stores/{storeId}/access-context',
     'DELETE /api/admin/stores/{storeId}/access-context',
     'POST /api/admin/whatsapp/profile-picture',
@@ -232,7 +236,7 @@ foreach ($folder in $folders) {
     }
 }
 if ($subfolderCount -ne 48) { Fail "subpastas esperadas=48 encontradas=$subfolderCount" }
-if ($requests.Count -ne 221) { Fail "requisicoes esperadas=221 encontradas=$($requests.Count)" }
+if ($requests.Count -ne 227) { Fail "requisicoes esperadas=227 encontradas=$($requests.Count)" }
 $localPixRequests = @($requests | Where-Object Name -eq $localPixApprovalName)
 if ($localPixRequests.Count -ne 1 -or $null -ne $localPixRequests[0].Request.body -or
     $localPixRequests[0].Item.protocolProfileBehavior.followRedirects -ne $false) {
@@ -502,7 +506,7 @@ if ($null -ne $guardText) {
 
     if ($readOnlyNames.Count -ne 6) { Fail "guard readOnlyPosts esperado=6 encontrado=$($readOnlyNames.Count)" }
     foreach ($n in $allowlistPosts) { if ($readOnlyNames -notcontains $n) { Fail "guard sem allowlist: $n" } }
-    if ($guardNames.Count -ne 87) { Fail "guard destructive esperado=87 encontrado=$($guardNames.Count)" }
+    if ($guardNames.Count -ne 91) { Fail "guard destructive esperado=91 encontrado=$($guardNames.Count)" }
     foreach ($n in $expectedGuardNames) { if ($guardNames -notcontains $n) { Fail "guard sem destrutiva: $n" } }
     foreach ($n in $guardNames) { if ($expectedGuardNames -notcontains $n) { Fail "guard com destrutiva inesperada: $n" } }
 

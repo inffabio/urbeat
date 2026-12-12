@@ -41,4 +41,10 @@ public sealed class SellerSubscription : BaseEntity
 
     /// <summary>Fim do período gratuito em UTC (snapshot). Nulo quando o plano não tem trial.</summary>
     public DateTime? TrialEndsAtUtc { get; set; }
+
+    /// <summary>
+    /// Dia preferencial de vencimento escolhido pelo lojista (1 a 28). Nulo mantém o dia herdado
+    /// do ciclo contratado. Só desloca cobranças em aberto que ainda não venceram.
+    /// </summary>
+    public int? PreferredDueDay { get; set; }
 }

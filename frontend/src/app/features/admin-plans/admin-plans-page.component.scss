@@ -11,6 +11,13 @@
   --plans-green-strong: var(--admin-green-800, #163f2b);
   --plans-green-soft: var(--admin-green-50, #f1f8f3);
 
+  /* app-modal-dialog reads --dash-* with no fallbacks; those live under .seller-shell. */
+  --dash-surface: var(--admin-surface, #ffffff);
+  --dash-text: var(--admin-ink, #14211a);
+  --dash-primary: var(--admin-green-700, #1f5138);
+  --dash-line: var(--admin-line, #dbe6de);
+  --dash-muted: var(--admin-muted, #5d6f63);
+
   display: grid;
   gap: 20px;
   padding: 28px clamp(16px, 4vw, 36px) 44px;
@@ -131,11 +138,59 @@ textarea:focus-visible {
 }
 
 .plan-form-panel,
-.gateway-panel {
+.gateway-panel,
+.billing-card {
   padding: 20px;
   border: 1px solid var(--plans-line);
   border-radius: 18px;
   background: var(--plans-surface);
+}
+
+.billing-card {
+  margin-bottom: 18px;
+}
+
+.billing-card.is-error {
+  border-color: var(--app-error, #b3261e);
+}
+
+.billing-card-heading {
+  min-width: 0;
+}
+
+.billing-lead {
+  max-width: 72ch;
+  margin: 6px 0 0;
+  color: var(--plans-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.billing-card .plans-skeleton {
+  margin-bottom: 0;
+}
+
+/* The warning milestones read as one row of chips: each is a 44px tap target. */
+.billing-card .check-row {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.billing-card .check {
+  padding: 0 14px 0 12px;
+  border: 1px solid var(--plans-line);
+  border-radius: 999px;
+  background: var(--plans-surface);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.billing-card .check:has(input:checked) {
+  border-color: var(--plans-green);
+  background: var(--plans-green-soft);
+}
+
+.billing-card .check:hover {
+  border-color: var(--plans-green);
 }
 
 .plan-form-head,
@@ -506,6 +561,136 @@ textarea:focus-visible {
 
 .status-item strong {
   font-weight: 800;
+}
+
+.announcement-intro {
+  max-width: 60ch;
+  margin: 6px 0 0;
+  color: var(--plans-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.announcement-body,
+.announcement-confirm {
+  display: grid;
+  gap: 16px;
+  margin-top: 18px;
+}
+
+.announcement-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--plans-line);
+  border-radius: 14px;
+}
+
+.announcement-group legend {
+  padding: 0 6px;
+  color: var(--plans-ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.announcement-group .check {
+  min-height: 44px;
+}
+
+.announcement-seller {
+  display: grid;
+  gap: 10px;
+}
+
+.announcement-store-list {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  border: 1px solid var(--plans-line);
+  border-radius: 14px;
+  list-style: none;
+}
+
+.announcement-store {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--plans-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.announcement-store:hover {
+  background: var(--plans-green-soft);
+}
+
+.announcement-store.is-selected {
+  border-color: var(--admin-green-600, #2f7a4e);
+  background: var(--admin-green-50, #f1f8f3);
+}
+
+.announcement-store:focus-visible {
+  outline: 2px solid var(--admin-green-600, #2f7a4e);
+  outline-offset: 2px;
+}
+
+.announcement-store-name {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.announcement-store-email {
+  color: var(--plans-muted);
+  font-size: 12px;
+}
+
+.announcement-empty {
+  margin: 0;
+  color: var(--plans-muted);
+  font-size: 13px;
+}
+
+.announcement-summary {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.announcement-summary dt {
+  color: var(--plans-muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.announcement-summary dd {
+  margin: 2px 0 0;
+  color: var(--plans-ink);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.announcement-confirm-note {
+  margin: 0;
+  color: var(--plans-muted);
+  font-size: 13px;
 }
 
 @media (max-width: 720px) {

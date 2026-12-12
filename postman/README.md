@@ -1,6 +1,6 @@
 # Coleção Postman do urbeat
 
-Coleção de homologação manual da API REST do urbeat. Cobre as 221 ações expostas
+Coleção de homologação manual da API REST do urbeat. Cobre as 227 ações expostas
 pelos controllers da WebApi do urbeat, incluindo os 3 webhooks, organizadas em 14
 features funcionais e 48 subpastas de fluxo.
 
@@ -37,7 +37,7 @@ ajuste `baseUrl` e `webBaseUrl` (seção 4); esse ambiente é pessoal e não dev
 versionado — `postman/urbeat.local.postman_environment.json` está no `.gitignore`
 justamente para isso.
 
-Resultado esperado: 14 features, 48 subpastas e 221 requisições. Nenhuma pasta
+Resultado esperado: 14 features, 48 subpastas e 227 requisições. Nenhuma pasta
 recebe nome de controller; a origem técnica aparece na linha `Controller:` de cada
 descrição.
 
@@ -45,15 +45,15 @@ Contagens de referência:
 
 | Métrica | Valor |
 | --- | ---: |
-| Ações REST + webhooks | 221 |
+| Ações REST + webhooks | 227 |
 | Anônimas (`No Auth`) | 51 |
-| `sellerToken` (`SellerOnly` + `StoreAccess`) | 101 |
+| `sellerToken` (`SellerOnly` + `StoreAccess`) | 103 |
 | `customerToken` (`CustomerOnly` + `[Authorize]`) | 20 |
 | `printAgentToken` (`PrintAgentOnly`) | 3 |
-| `adminToken` | 45 |
-| `read` | 91 |
+| `adminToken` | 50 |
+| `read` | 93 |
 | `write` | 43 |
-| `destructive` | 83 |
+| `destructive` | 88 |
 | `webhook` | 3 |
 
 ## 4. Ambiente (somente OCI)
@@ -226,7 +226,9 @@ Notas de captura:
   papel, pois o refresh não informa qual conta renovou.
 - `POST /api/auth/logout` limpa `lastLoginRole`; faça login novamente para renovar
   um papel específico.
-- Notificações e outbox capturam `items[0].id` (não `[0].id`).
+- Notificações e outbox capturam `items[0].id` (não `[0].id`). Em
+  `/api/seller/notifications` essa captura grava `sellerNotificationId`, que é a
+  variável de path de `PATCH /api/seller/notifications/{notificationId}/read`.
 - `administratorId` alimenta as ações de `12 · Administração > Contas administrativas`; `newAdminEmail` é o e-mail do convite e `newAdminPassword` a senha definida em `admin-account/invitation/accept` ou `admin-account/password-reset/confirm`.
 - `adminAccountToken` e `rolePromotionToken` são tokens de link, não de sessão: não substituem `adminToken` como bearer. `/api/auth/admin-account/*` e `POST /api/auth/role-promotion/confirm` são anônimas e recebem o token no corpo, por isso aparecem como `No Auth`.
 - `chargeId` é capturado por `GET /api/subscriptions/my` a partir de
@@ -411,8 +413,36 @@ pedido, que fica em `09`):
    `external_reference`; com o id da order em `data.id` ele lê
    `GET /v1/orders/{id}`, e só ids numéricos seguem para a API legada de payments.
 
+Ajuste do vencimento: `PUT /api/subscriptions/my/due-day` grava o dia preferencial (1–28) e, quando existe
+uma cobrança em aberto com vencimento hoje ou no futuro, desloca essa cobrança para o novo dia; uma
+cobrança já vencida não se move, só o dia preferencial muda. É `destructive` porque altera o vencimento
+de uma cobrança e grava `AuditLog` (`SellerSubscriptionDueDayUpdated`). Responde `400` fora de 1–28, `404`
+para lojista sem assinatura e `409` com `code=subscription_payment_in_progress` quando a cobrança em
+aberto tem pagamento iniciado no gateway (PIX gerado ou cartão em análise). O corpo do exemplo usa o dia
+literal `15`; não há variável de ambiente para ele.
+
 Passos 1, 4 e 7 são `destructive` e cobram de verdade fora de
 `MercadoPago:AllowSimulation=true`; nunca execute na OCI.
+
+### Central de notificações e comunicados
+
+- `GET /api/seller/notifications` (feature `06`) lê duas fontes: `Notifications`
+  (pedidos e avisos do agente de impressão, `source = 1`) e `SellerInboxItems`
+  (régua de cobrança `source = 2`, comunicados `source = 3`). Nos itens da caixa,
+  `type` e `orderId` podem vir nulos. `unreadCount` é a soma das não lidas das
+  duas fontes; a UI esconde o badge quando o valor é `0`.
+- `PATCH /api/seller/notifications/{notificationId}/read` marca um item como lido,
+  procurando primeiro em `Notifications` e depois em `SellerInboxItems`, e responde
+  `204`; `404` quando o id não existe ou é de outro lojista. É `write`.
+- `PATCH /api/seller/notifications/read-all` zera as não lidas das duas fontes e
+  responde `204` mesmo sem nada a atualizar. É `destructive` na coleção porque
+  altera o estado de vários registros de uma vez.
+- `GET /api/admin/announcements` lista o histórico de comunicados (feature `12`) e
+  `POST /api/admin/announcements` cria a campanha: `channel` (`InApp`, `Email` ou
+  `Both`), `audience` (`AllSellers` ou `SpecificSeller`, que exige
+  `targetSellerUserId`) e o par `title`/`message`. `404 seller_not_found` quando o
+  lojista específico não existe. O envio é `destructive` na coleção porque
+  entrega o comunicado ao sininho e/ou dispara e-mails de verdade.
 
 `PUT /api/admin/plans/{planId}` (feature `12`, também `destructive`) não é só
 edição de cadastro: aplica o novo nome/preço mensal/desconto anual aos contratos
@@ -583,7 +613,7 @@ preencha esse campo com uma URL de produção no ambiente OCI.
 Da raiz do repositório:
 
 ```powershell
-# Cobertura: controllers -> mapa -> coleção (221 ações, 14 features, 48 subpastas)
+# Cobertura: controllers -> mapa -> coleção (227 ações, 14 features, 48 subpastas)
 powershell -NoProfile -File scripts/postman/Test-PostmanCoverage.ps1
 
 # Estrutura, segredos, ambiente OCI e matriz determinística do guard
@@ -601,7 +631,7 @@ esperada em cada parâmetro de path, além de auth, classe, query obrigatória e
 chaves de DTO. Ele aceita `-MapOnly` (antes da coleção existir) e `-Feature 08`
 (recorte por feature).
 `Test-PostmanCollection.ps1 -VerifyGuard` executa a matriz de decisão do guard para
-as 221 requisições em `read-only`, `write`, `destructive`,
+as 227 requisições em `read-only`, `write`, `destructive`,
 `destructive+allowWebhooks` e `runMode` inválido, além de casos sintéticos de
 divergência entre nome, método, path, host e `baseUrl`.
 
@@ -675,7 +705,7 @@ Asserts dos GETs públicos:
 
 - Qualquer rota, DTO ou webhook criado, alterado ou removido no backend atualiza
   esta coleção, o mapa e este README na mesma tarefa; não é follow-up opcional.
-- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 221 ações e
+- O mapa autoritativo é `postman/feature-map.json` (1:1 entre as 227 ações e
   feature/subpasta).
 - IDs de requisição são estáveis; nunca regenere a coleção inteira. Crie IDs apenas
   para requisições novas.

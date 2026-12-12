@@ -3,6 +3,7 @@ import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { AdminStoresPageComponent } from './admin-stores-page.component';
+import { AdminBillingSettingsService } from '../../core/services/admin-billing-settings.service';
 import { AdminStoresService } from '../../core/services/admin-stores.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
 import { ToastService } from '../../core/services/toast.service';
@@ -11,6 +12,7 @@ import {
   AdminStoreSummary,
   PagedAdminStoreSummary,
 } from '../../shared/models/admin-store.model';
+import { SubscriptionBillingSettings } from '../../shared/models/subscription.model';
 
 function store(overrides: Partial<AdminStoreSummary> = {}): AdminStoreSummary {
   return {
@@ -48,6 +50,7 @@ describe('AdminStoresPageComponent', () => {
   let fixture: ComponentFixture<AdminStoresPageComponent>;
   let component: AdminStoresPageComponent;
   let stores: { list: jest.Mock; openContext: jest.Mock };
+  let billing: { get: jest.Mock };
   let session: { start: jest.Mock };
   let router: { url: string; navigate: jest.Mock; navigateByUrl: jest.Mock };
   let toast: { showError: jest.Mock; showWarning: jest.Mock };
@@ -58,6 +61,9 @@ describe('AdminStoresPageComponent', () => {
     stores = {
       list: jest.fn(() => of(page([store()]))),
       openContext: jest.fn(() => of(context)),
+    };
+    billing = {
+      get: jest.fn(() => of({ warningDays: [10, 5, 2, 1], graceDays: 5, defaultChannel: 'Both' })),
     };
     session = { start: jest.fn() };
     router = {
@@ -74,6 +80,7 @@ describe('AdminStoresPageComponent', () => {
       imports: [AdminStoresPageComponent],
       providers: [
         { provide: AdminStoresService, useValue: stores },
+        { provide: AdminBillingSettingsService, useValue: billing },
         { provide: AdminStoreSessionService, useValue: session },
         { provide: ToastService, useValue: toast },
         { provide: Router, useValue: router },
@@ -119,6 +126,100 @@ describe('AdminStoresPageComponent', () => {
     expect(text).toContain('Aberta');
     expect(fixture.nativeElement.querySelector('.store-logo-initial')?.textContent?.trim()).toBe('P');
     expect(fixture.nativeElement.querySelectorAll('.store-row')).toHaveLength(1);
+  });
+
+  it('renders the due day column with the operational billing badge', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-10T15:00:00Z'));
+    try {
+      stores.list.mockReturnValue(
+        of(
+          page([
+            store({
+              subscription: {
+                status: 'Active',
+                planName: 'Pro',
+                nextDueDateUtc: '2026-12-15T03:00:00Z',
+              },
+            }),
+          ]),
+        ),
+      );
+
+      render();
+
+      const headers = Array.from(
+        fixture.nativeElement.querySelectorAll('thead th') as NodeListOf<HTMLElement>,
+      ).map((th) => th.textContent?.trim());
+      expect(headers).toContain('Dia de Vencimento');
+
+      const cell = fixture.nativeElement.querySelector(
+        'td[data-label="Dia de Vencimento"]',
+      ) as HTMLElement;
+      expect(cell).not.toBeNull();
+      expect(cell.textContent).toContain('15/12/2026');
+      expect(cell.textContent).toContain('Próximo ao Vencimento');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the listing usable when the billing settings fail to load', () => {
+    billing.get.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    stores.list.mockReturnValue(
+      of(
+        page([
+          store({
+            subscription: { status: 'Blocked', planName: 'Pro', nextDueDateUtc: null },
+          }),
+        ]),
+      ),
+    );
+
+    render();
+
+    expect(fixture.nativeElement.querySelectorAll('.store-row')).toHaveLength(1);
+    expect(
+      fixture.nativeElement.querySelector('td[data-label="Dia de Vencimento"]')?.textContent,
+    ).toContain('Bloqueado');
+  });
+
+  it('re-derives the badge when the billing settings arrive after the listing', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-10T15:00:00Z'));
+    try {
+      const settings = new Subject<SubscriptionBillingSettings>();
+      billing.get.mockReturnValue(settings.asObservable());
+      stores.list.mockReturnValue(
+        of(
+          page([
+            store({
+              subscription: {
+                status: 'Active',
+                planName: 'Pro',
+                nextDueDateUtc: '2026-12-25T12:00:00Z',
+              },
+            }),
+          ]),
+        ),
+      );
+
+      render();
+
+      const cell = () =>
+        fixture.nativeElement.querySelector(
+          'td[data-label="Dia de Vencimento"]',
+        ) as HTMLElement;
+      expect(cell().textContent).toContain('Em Dia');
+
+      settings.next({ warningDays: [20], graceDays: 5, defaultChannel: 'Both' });
+      settings.complete();
+      fixture.detectChanges();
+
+      expect(cell().textContent).toContain('Próximo ao Vencimento');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('renders the empty state with a filter reset', () => {

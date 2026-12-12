@@ -21,6 +21,24 @@ public sealed partial class NotificationService
         }, cancellationToken);
     }
 
+    public Task<bool> PushSellerInboxItemAsync(
+        Guid sellerUserId,
+        SellerInboxItem item,
+        CancellationToken cancellationToken = default)
+    {
+        return SendToSellerAsync(sellerUserId, "ReceiveSellerInboxItem", new
+        {
+            id = item.Id,
+            kind = item.Kind,
+            channel = item.Channel,
+            title = item.Title,
+            message = item.Message,
+            linkUrl = item.LinkUrl,
+            isRead = item.IsRead,
+            createdAtUtc = item.CreatedAtUtc
+        }, cancellationToken);
+    }
+
     public Task<bool> PushCustomerNotificationAsync(
         Guid customerUserId,
         Notification notification,

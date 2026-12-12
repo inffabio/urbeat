@@ -42,7 +42,11 @@ public sealed class AsaasSubscriptionWebhookFlowTests : IClassFixture<TestWebApp
         var (sellerToken, sellerUserId) = await RegisterAndLoginSellerAsync(sellerClient);
         sellerClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sellerToken);
 
-        var webhookPayload = $"{{\"id\":\"evt_same_001\",\"event\":\"PAYMENT_OVERDUE\",\"sellerUserId\":\"{sellerUserId}\",\"payment\":{{\"id\":\"pay_001\",\"status\":\"OVERDUE\",\"dueDate\":\"2026-05-01\"}}}}";
+        // Vencimento dentro da tolerância (Subscription.GraceDays, padrão 5 dias):
+        // além dela a régua promove o status para Blocked, coberto pelo teste de
+        // enforcement. Aqui o contrato é o webhook atualizar o status para Overdue.
+        var overdueDueDate = DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var webhookPayload = $"{{\"id\":\"evt_same_001\",\"event\":\"PAYMENT_OVERDUE\",\"sellerUserId\":\"{sellerUserId}\",\"payment\":{{\"id\":\"pay_001\",\"status\":\"OVERDUE\",\"dueDate\":\"{overdueDueDate}\"}}}}";
 
         var webhookClient = _factory.CreateClient(new() { AllowAutoRedirect = false });
         webhookClient.DefaultRequestHeaders.Add("asaas-access-token", "test-asaas-token");

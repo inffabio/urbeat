@@ -21,6 +21,9 @@ public sealed class BusinessSystemParameterCatalogTests
             "Subscription.BillingType",
             "Subscription.Cycle",
             "Subscription.Description",
+            "Subscription.WarningDays",
+            "Subscription.GraceDays",
+            "Subscription.DefaultChannel",
             "Payment.MercadoPagoPixExpirationMinutes"
         ]);
     }

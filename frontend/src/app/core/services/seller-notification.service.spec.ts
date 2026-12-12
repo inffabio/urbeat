@@ -1,7 +1,10 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { NotificationType } from '../../shared/models/seller-notification.model';
+import {
+  NotificationType,
+  SellerNotificationSource,
+} from '../../shared/models/seller-notification.model';
 import { ApiService } from './api.service';
 import { SellerNotificationService } from './seller-notification.service';
 
@@ -44,5 +47,54 @@ describe('SellerNotificationService', () => {
         },
       ],
     });
+  });
+
+  it('should expose the source and link of inbox items', () => {
+    service.list().subscribe((res) => {
+      expect(res.items[0].source).toBe(SellerNotificationSource.Announcement);
+      expect(res.items[0].linkUrl).toBe('/app/mensalidade');
+      expect(res.items[0].orderId).toBeNull();
+      expect(res.items[0].type).toBeNull();
+    });
+
+    const req = httpMock.expectOne('/api/seller/notifications');
+    req.flush({
+      unreadCount: 2,
+      items: [
+        {
+          id: 'inbox-1',
+          orderId: null,
+          source: 3,
+          type: null,
+          title: 'Comunicado da plataforma',
+          message: 'Manutenção programada.',
+          linkUrl: '/app/mensalidade',
+          isRead: false,
+          createdAtUtc: '2026-07-29T10:00:00Z',
+        },
+      ],
+    });
+  });
+
+  it('should mark a single notification as read', () => {
+    let completed = false;
+    service.markAsRead('n1').subscribe({ complete: () => (completed = true) });
+
+    const req = httpMock.expectOne('/api/seller/notifications/n1/read');
+    expect(req.request.method).toBe('PATCH');
+    req.flush(null);
+
+    expect(completed).toBe(true);
+  });
+
+  it('should mark all notifications as read', () => {
+    let completed = false;
+    service.markAllAsRead().subscribe({ complete: () => (completed = true) });
+
+    const req = httpMock.expectOne('/api/seller/notifications/read-all');
+    expect(req.request.method).toBe('PATCH');
+    req.flush(null);
+
+    expect(completed).toBe(true);
   });
 });

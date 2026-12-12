@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Urbeat.Application.Interfaces;
+using Urbeat.Application.Subscriptions;
 using Urbeat.Domain.Entities;
 using Urbeat.Domain.Services;
 using Urbeat.Infrastructure.Persistence;
@@ -12,23 +13,30 @@ using Urbeat.Infrastructure.Services.Email;
 namespace Urbeat.Infrastructure.Services;
 
 /// <summary>
-/// Job diário da assinatura do lojista. Bloqueia/desbloqueia a loja pela situação
-/// de cobrança, publica as notificações in-app e envia o e-mail de lembrete de
-/// vencimento dentro da janela configurada em <c>Subscription.DueSoonDays</c>.
+/// Régua diária da assinatura do lojista. Avisa nos marcos configurados
+/// (<c>Subscription.WarningDays</c>), mantém a loja ativa durante a tolerância
+/// (<c>Subscription.GraceDays</c>), bloqueia só depois dela e respeita o canal global
+/// (<c>Subscription.DefaultChannel</c>) ao gravar no sininho e enviar e-mail.
 /// </summary>
+/// <remarks>
+/// O e-mail segue cada <b>aviso emitido</b>: cada marco, cada dia de atraso e o bloqueio
+/// têm o próprio e-mail, com idempotência na linha de <see cref="SellerInboxItem"/> que os
+/// representa (<see cref="SellerInboxItem.EmailSentAtUtc"/>). Dias que não são marco não
+/// geram aviso, portanto não geram e-mail. O canal <see cref="NotificationChannel.Email"/>
+/// continua sem entrar no sininho, mas agora escreve a linha que guarda a marca do envio.
+/// </remarks>
 public sealed class SubscriptionNotificationService : ISubscriptionNotificationService
 {
-    /// <summary>Usado quando o parâmetro não existe; o padrão do negócio é 5 dias.</summary>
+    /// <summary>Usado quando a configuração não define nenhum marco de aviso.</summary>
     private const int DefaultDueSoonDays = 5;
 
-    private const string DueSoonDaysParameterKey = "Subscription.DueSoonDays";
     private const string SubscriptionPagePath = "/app/mensalidade";
 
     private readonly ApplicationDbContext _dbContext;
     private readonly INotificationService _notificationService;
     private readonly IEfUnitOfWork _efUnitOfWork;
     private readonly IEmailService _emailService;
-    private readonly ISystemParameterService _systemParameterService;
+    private readonly ISubscriptionBillingSettingsProvider _billingSettings;
     private readonly UserManager<IdentityUser<Guid>> _userManager;
     private readonly IOptions<EmailConfirmationOptions> _emailOptions;
     private readonly ILogger<SubscriptionNotificationService> _logger;
@@ -38,7 +46,7 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
         INotificationService notificationService,
         IEfUnitOfWork efUnitOfWork,
         IEmailService emailService,
-        ISystemParameterService systemParameterService,
+        ISubscriptionBillingSettingsProvider billingSettings,
         UserManager<IdentityUser<Guid>> userManager,
         IOptions<EmailConfirmationOptions> emailOptions,
         ILogger<SubscriptionNotificationService> logger)
@@ -47,7 +55,7 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
         _notificationService = notificationService;
         _efUnitOfWork = efUnitOfWork;
         _emailService = emailService;
-        _systemParameterService = systemParameterService;
+        _billingSettings = billingSettings;
         _userManager = userManager;
         _emailOptions = emailOptions;
         _logger = logger;
@@ -79,28 +87,38 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
     {
         var now = DateTime.UtcNow;
         var todayLocal = SaoPauloCalendar.GetLocalDate(now);
-        var dueSoonDays = await ResolveDueSoonDaysAsync(cancellationToken);
+        var settings = await _billingSettings.GetAsync(cancellationToken);
+
+        // A janela de cobrança é o maior marco configurado: a carga do ciclo precisa existir
+        // desde o primeiro aviso para o lojista conseguir pagar quando for lembrado.
+        var maxWarningDay = settings.WarningDays.Count > 0 ? settings.WarningDays.Max() : DefaultDueSoonDays;
 
         // Comparação por dia local de São Paulo: "vence em até N dias" inclui o dia
         // inteiro do vencimento, sem depender da hora da execução do job.
-        var dueSoonLimitUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(dueSoonDays));
+        var dueSoonLimitUtc = SaoPauloCalendar.StartOfDayUtc(todayLocal.AddDays(maxWarningDay));
 
         var items = await _dbContext.SellerSubscriptionStatuses
             .ToListAsync(cancellationToken);
 
-        var reminderChargeIds = new List<Guid>();
+        var noticesToEmail = new List<SellerInboxItem>();
+        var createdInboxItems = new List<SellerInboxItem>();
 
         foreach (var item in items)
         {
-            var pendingCharge = await EnsureOpenChargeAsync(item, dueSoonLimitUtc, now, cancellationToken);
+            var subscription = await _dbContext.SellerSubscriptions
+                .SingleOrDefaultAsync(x => x.SellerUserId == item.SellerUserId, cancellationToken);
 
-            // Vencido só depois do fim do dia local de São Paulo: comparar o instante com
-            // `now` bloquearia a loja às 00:00 do dia do vencimento, antes de o lojista ter
-            // o dia inteiro para pagar (mesma convenção de SellerSubscriptionStatusService).
-            var isOverdueLocal = SaoPauloCalendar.GetLocalDate(item.NextDueDateUtc) < todayLocal;
+            var dueLocal = SaoPauloCalendar.GetLocalDate(item.NextDueDateUtc);
+            var daysUntilDue = dueLocal.DayNumber - todayLocal.DayNumber;
+            var daysLate = -daysUntilDue;
 
-            var shouldBlockStore = item.BillingStatus is SellerSubscriptionBillingStatus.Overdue or SellerSubscriptionBillingStatus.Blocked
-                || isOverdueLocal;
+            // A cobrança é só o meio de pagamento do ciclo: o aviso é que carrega o e-mail.
+            await EnsureOpenChargeAsync(item, subscription, dueSoonLimitUtc, now, cancellationToken);
+
+            // O bloqueio só entra depois de esgotada a tolerância: dentro dela a loja continua
+            // operando e o lojista é avisado do atraso.
+            var shouldBlockStore = item.BillingStatus == SellerSubscriptionBillingStatus.Blocked
+                || daysLate > settings.GraceDays;
 
             var store = await _dbContext.Stores
                 .SingleOrDefaultAsync(x => x.OwnerUserId == item.SellerUserId, cancellationToken);
@@ -123,63 +141,217 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
                 }
             }
 
-            if (item.BillingStatus == SellerSubscriptionBillingStatus.Blocked)
+            if (shouldBlockStore)
             {
-                await _notificationService.NotifySellerSubscriptionStatusAsync(
-                    item.SellerUserId,
-                    item.Id,
-                    NotificationType.StoreBlockedBySubscription,
-                    $"Sua loja foi bloqueada por inadimplencia. Vencimento em {ToLocalLabel(item.NextDueDateUtc)}.",
-                    cancellationToken);
-
-                item.LastNotifiedAtUtc = now;
-                item.MarkAsUpdated();
-
-                continue;
-            }
-
-            if (item.BillingStatus == SellerSubscriptionBillingStatus.Overdue || isOverdueLocal)
-            {
-                await _notificationService.NotifySellerSubscriptionStatusAsync(
-                    item.SellerUserId,
-                    item.Id,
-                    NotificationType.SubscriptionOverdue,
-                    $"Sua assinatura esta vencida desde {ToLocalLabel(item.NextDueDateUtc)}. Regularize para evitar bloqueio.",
-                    cancellationToken);
-
-                item.LastNotifiedAtUtc = now;
-                item.MarkAsUpdated();
-
-                continue;
-            }
-
-            if (item.NextDueDateUtc < dueSoonLimitUtc)
-            {
-                await _notificationService.NotifySellerSubscriptionStatusAsync(
-                    item.SellerUserId,
-                    item.Id,
-                    NotificationType.SubscriptionDueSoon,
-                    $"Sua assinatura vence em {ToLocalLabel(item.NextDueDateUtc)}.",
-                    cancellationToken);
-
-                item.LastNotifiedAtUtc = now;
-                item.MarkAsUpdated();
-
-                var reminderChargeId = await ResolveReminderChargeIdAsync(item, pendingCharge, cancellationToken);
-
-                if (reminderChargeId is not null)
+                if (item.BillingStatus != SellerSubscriptionBillingStatus.Blocked)
                 {
-                    reminderChargeIds.Add(reminderChargeId.Value);
+                    // Persistir o status é o que mantém a loja bloqueada até a conciliação do
+                    // pagamento: o bloqueio da loja e o status da assinatura contam a mesma história.
+                    item.BillingStatus = SellerSubscriptionBillingStatus.Blocked;
                 }
+
+                var blockedNotice = subscription is null
+                    ? null
+                    : await TryCreateInboxItemAsync(
+                        item,
+                        subscription,
+                        settings.DefaultChannel,
+                        title: "Sua loja foi bloqueada por falta de pagamento",
+                        message: $"Não identificamos o pagamento da assinatura vencida em {ToLocalLabel(item.NextDueDateUtc)}. A loja volta a receber pedidos assim que o pagamento for confirmado.",
+                        occurrenceKey: $"billing:{subscription.Id}:cycle:{dueLocal:yyyy-MM-dd}:blocked",
+                        cancellationToken);
+
+                if (blockedNotice is { } created)
+                {
+                    TrackNotice(created, createdInboxItems, noticesToEmail);
+                }
+
+                MarkNotified(item, now);
+                continue;
+            }
+
+            if (daysUntilDue < 0)
+            {
+                var graceEndLabel = ToLocalLabel(SaoPauloCalendar.StartOfDayUtc(dueLocal.AddDays(settings.GraceDays)));
+                var lateNotice = subscription is null
+                    ? null
+                    : await TryCreateInboxItemAsync(
+                        item,
+                        subscription,
+                        settings.DefaultChannel,
+                        title: "Sua fatura está em atraso",
+                        message: $"A fatura venceu em {ToLocalLabel(item.NextDueDateUtc)} e continua em aberto. Regularize até {graceEndLabel} para evitar o bloqueio da loja.",
+                        occurrenceKey: $"billing:{subscription.Id}:late:{dueLocal:yyyy-MM-dd}:{todayLocal:yyyy-MM-dd}",
+                        cancellationToken);
+
+                if (lateNotice is { } created)
+                {
+                    TrackNotice(created, createdInboxItems, noticesToEmail);
+                }
+
+                MarkNotified(item, now);
+                continue;
+            }
+
+            if (settings.WarningDays.Contains(daysUntilDue))
+            {
+                var (title, message) = BuildWarningCopy(subscription, item, daysUntilDue);
+                var milestoneNotice = subscription is null
+                    ? null
+                    : await TryCreateInboxItemAsync(
+                        item,
+                        subscription,
+                        settings.DefaultChannel,
+                        title,
+                        message,
+                        occurrenceKey: $"billing:{subscription.Id}:cycle:{dueLocal:yyyy-MM-dd}:d{daysUntilDue}",
+                        cancellationToken);
+
+                if (milestoneNotice is { } created)
+                {
+                    TrackNotice(created, createdInboxItems, noticesToEmail);
+                }
+
+                MarkNotified(item, now);
             }
         }
 
         // O estado da passagem é persistido antes de qualquer e-mail: a marca
-        // ReminderEmailSentAtUtc só pode existir depois do save, e uma retentativa por corrida
-        // (que refaz a passagem inteira) nunca chega aqui com um lembrete já enviado.
+        // EmailSentAtUtc do aviso só pode existir depois do save, e uma retentativa por corrida
+        // (que refaz a passagem inteira) reencontra o aviso já marcado e não repete o e-mail.
         await _efUnitOfWork.SaveChangesAsync(cancellationToken);
 
-        await SendRemindersAsync(reminderChargeIds, todayLocal, cancellationToken);
+        await PushInboxItemsAsync(createdInboxItems, cancellationToken);
+
+        await SendNoticeEmailsAsync(noticesToEmail, todayLocal, settings.GraceDays, cancellationToken);
+    }
+
+    /// <summary>
+    /// Separa o aviso recém-encontrado: só uma linha criada nesta passagem vai para o push, e o
+    /// e-mail é enfileirado para todo aviso cujo canal inclui e-mail e cuja marca ainda não existe
+    /// — inclusive o que já estava no banco e teve o envio anterior falhando.
+    /// </summary>
+    private static void TrackNotice(
+        (SellerInboxItem Notice, bool IsNew) created,
+        List<SellerInboxItem> createdInboxItems,
+        List<SellerInboxItem> noticesToEmail)
+    {
+        if (created.IsNew)
+        {
+            createdInboxItems.Add(created.Notice);
+        }
+
+        if (ShouldSendEmail(created.Notice.Channel) && created.Notice.EmailSentAtUtc is null)
+        {
+            noticesToEmail.Add(created.Notice);
+        }
+    }
+
+    private static void MarkNotified(SellerSubscriptionStatus status, DateTime nowUtc)
+    {
+        status.LastNotifiedAtUtc = nowUtc;
+        status.MarkAsUpdated();
+    }
+
+    private static (string Title, string Message) BuildWarningCopy(
+        SellerSubscription? subscription,
+        SellerSubscriptionStatus status,
+        int daysUntilDue)
+    {
+        var amount = subscription is null
+            ? "sua assinatura"
+            : subscription.PlanAmount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("pt-BR"));
+        var dueLabel = ToLocalLabel(status.NextDueDateUtc);
+
+        if (daysUntilDue == 1)
+        {
+            return (
+                "Sua fatura vence amanhã",
+                $"Sua fatura de {amount} vence amanhã ({dueLabel}). Pague hoje para evitar o bloqueio da loja.");
+        }
+
+        return (
+            $"Sua fatura vence em {daysUntilDue} dias",
+            $"Sua fatura de {amount} vence em {dueLabel}. Pague até a data para manter a loja sem bloqueios.");
+    }
+
+    private static bool ShouldSendEmail(NotificationChannel channel)
+        => channel is NotificationChannel.Email or NotificationChannel.Both;
+
+    /// <summary>
+    /// Obtém o aviso do sininho do lojista para o marco, respeitando a idempotência por
+    /// <see cref="SellerInboxItem.OccurrenceKey"/> — o mesmo marco nunca gera duas linhas.
+    /// Quando o aviso já existe ele volta rastreado, para que a marca de e-mail
+    /// (<see cref="SellerInboxItem.EmailSentAtUtc"/>) possa ser aplicada a ele; <c>IsNew</c>
+    /// diz se a linha é desta passagem. O canal <see cref="NotificationChannel.Email"/> grava a
+    /// linha (ela guarda a marca do envio) mas nunca aparece no sininho.
+    /// </summary>
+    private async Task<(SellerInboxItem Notice, bool IsNew)?> TryCreateInboxItemAsync(
+        SellerSubscriptionStatus status,
+        SellerSubscription subscription,
+        NotificationChannel channel,
+        string title,
+        string message,
+        string occurrenceKey,
+        CancellationToken cancellationToken)
+    {
+        var existing = await _dbContext.SellerInboxItems
+            .FirstOrDefaultAsync(x => x.OccurrenceKey == occurrenceKey, cancellationToken);
+
+        if (existing is not null)
+        {
+            return (existing, IsNew: false);
+        }
+
+        var inboxItem = new SellerInboxItem
+        {
+            RecipientUserId = status.SellerUserId,
+            StoreId = subscription.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = channel,
+            Title = title,
+            Message = message,
+            LinkUrl = BuildPaymentUrl(),
+            OccurrenceKey = occurrenceKey
+        };
+
+        await _dbContext.SellerInboxItems.AddAsync(inboxItem, cancellationToken);
+
+        return (inboxItem, IsNew: true);
+    }
+
+    /// <summary>
+    /// Publica os itens recém-criados no canal em tempo real, depois do commit. O item já está
+    /// persistido: uma falha de push não pode desfazer a passagem nem impedir o e-mail.
+    /// </summary>
+    private async Task PushInboxItemsAsync(
+        IReadOnlyList<SellerInboxItem> inboxItems,
+        CancellationToken cancellationToken)
+    {
+        foreach (var inboxItem in inboxItems)
+        {
+            if (inboxItem.Channel == NotificationChannel.Email)
+            {
+                // O canal E-mail não entra no sininho: a linha existe apenas para guardar o aviso
+                // e a marca do envio.
+                continue;
+            }
+
+            try
+            {
+                await _notificationService.PushSellerInboxItemAsync(
+                    inboxItem.RecipientUserId,
+                    inboxItem,
+                    cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Could not push subscription inbox item {InboxItemId}; it stays in the inbox.",
+                    inboxItem.Id);
+            }
+        }
     }
 
     /// <summary>
@@ -190,17 +362,16 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
     /// </summary>
     /// <returns>
     /// A cobrança criada nesta execução (ainda não salva) ou <see langword="null"/> quando já
-    /// existia uma carga em aberto. O chamador usa o id para o lembrete, enviado só depois do save.
+    /// existia uma carga em aberto. O e-mail não depende mais dela: o aviso emitido é quem
+    /// carrega a marca do envio.
     /// </returns>
     private async Task<SellerSubscriptionCharge?> EnsureOpenChargeAsync(
         SellerSubscriptionStatus status,
+        SellerSubscription? subscription,
         DateTime dueSoonLimitUtc,
         DateTime nowUtc,
         CancellationToken cancellationToken)
     {
-        var subscription = await _dbContext.SellerSubscriptions
-            .SingleOrDefaultAsync(x => x.SellerUserId == status.SellerUserId, cancellationToken);
-
         if (subscription is null
             || subscription.Status == SellerSubscriptionBillingStatus.Blocked
             || subscription.NextBillingDateUtc > dueSoonLimitUtc)
@@ -266,51 +437,31 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
     }
 
     /// <summary>
-    /// Cobrança que o lembrete representa: a criada nesta execução (ainda sem id persistido, mas
-    /// com <see cref="SellerSubscriptionCharge.Id"/> já atribuído) ou, quando já existia, a
-    /// cobrança em aberto mais antiga ainda sem lembrete enviado.
+    /// Envia o e-mail de cada aviso depois do save da passagem e persiste as marcas em um segundo
+    /// save. O envio é <b>ao menos uma vez</b>: se o segundo save falhar (ou o processo morrer
+    /// antes dele), o e-mail já saiu mas a marca não foi persistida, e o aviso volta a ser
+    /// enfileirado na próxima passagem que reencontrar a mesma chave de ocorrência.
+    /// O SMTP não deduplica por chave (`idempotencyKey` só vira o `Message-Id`); um aviso
+    /// repetido é aceitável — perder o aviso de vencimento não é.
+    /// A chave de marco (<c>:d{n}</c>) só é procurada enquanto o vencimento está a exatamente
+    /// <c>n</c> dias: uma falha de envio nesse dia e nada mais só é retentada numa nova passagem
+    /// no mesmo dia local. Atraso e bloqueio recorrem em chaves por dia e por ciclo e por isso
+    /// se recuperam sozinhos.
     /// </summary>
-    private async Task<Guid?> ResolveReminderChargeIdAsync(
-        SellerSubscriptionStatus status,
-        SellerSubscriptionCharge? pendingCharge,
-        CancellationToken cancellationToken)
-    {
-        if (pendingCharge is not null)
-        {
-            return pendingCharge.Id;
-        }
-
-        return await _dbContext.SellerSubscriptionCharges
-            .AsNoTracking()
-            .Where(x => x.SellerUserId == status.SellerUserId
-                && (x.Status == SellerSubscriptionChargeStatus.AwaitingGateway
-                    || x.Status == SellerSubscriptionChargeStatus.Pending)
-                && x.ReminderEmailSentAtUtc == null)
-            .OrderBy(x => x.DueDateUtc)
-            .Select(x => (Guid?)x.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    /// <summary>
-    /// Envia os lembretes depois do save da passagem e persiste as marcas em um segundo save.
-    /// O envio é <b>ao menos uma vez</b>: se o segundo save falhar (ou o processo morrer antes
-    /// dele), o e-mail já saiu mas a marca não foi persistida, e a próxima execução reenvia. O SMTP
-    /// não deduplica por chave (`idempotencyKey` só vira o `Message-Id`); um lembrete repetido é
-    /// aceitável — perder o aviso de vencimento não é.
-    /// </summary>
-    private async Task SendRemindersAsync(
-        IReadOnlyList<Guid> chargeIds,
+    private async Task SendNoticeEmailsAsync(
+        IReadOnlyList<SellerInboxItem> notices,
         DateOnly todayLocal,
+        int graceDays,
         CancellationToken cancellationToken)
     {
-        if (chargeIds.Count == 0)
+        if (notices.Count == 0)
         {
             return;
         }
 
-        foreach (var chargeId in chargeIds)
+        foreach (var notice in notices)
         {
-            await TrySendPaymentReminderAsync(chargeId, todayLocal, cancellationToken);
+            await TrySendNoticeEmailAsync(notice, todayLocal, graceDays, cancellationToken);
         }
 
         try
@@ -322,67 +473,114 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
             _dbContext.ChangeTracker.Clear();
             _logger.LogWarning(
                 exception,
-                "Subscription reminder marks could not be persisted; the next run may send the reminder again (at-least-once delivery).");
+                "Subscription notice e-mail marks could not be persisted; the next run may send the notice again (at-least-once delivery).");
         }
     }
 
     /// <summary>
-    /// Envia o e-mail de lembrete no máximo uma vez por cobrança. A cobrança é relida depois do
-    /// save da passagem e <c>ReminderEmailSentAtUtc</c> é a marca de idempotência persistida: uma
-    /// cobrança já marcada (inclusive por outra execução) nunca recebe um segundo lembrete.
+    /// Envia o e-mail de um aviso no máximo uma vez. O aviso é relido depois do save da passagem e
+    /// <see cref="SellerInboxItem.EmailSentAtUtc"/> é a marca de idempotência persistida: um aviso
+    /// já marcado (inclusive por outra execução) nunca recebe um segundo e-mail. O texto sai do tipo
+    /// do aviso — marco, atraso ou bloqueio — e dos dados da assinatura, não da cobrança.
     /// </summary>
-    private async Task TrySendPaymentReminderAsync(
-        Guid chargeId,
+    private async Task TrySendNoticeEmailAsync(
+        SellerInboxItem queued,
         DateOnly todayLocal,
+        int graceDays,
         CancellationToken cancellationToken)
     {
-        var charge = await _dbContext.SellerSubscriptionCharges
-            .SingleOrDefaultAsync(x => x.Id == chargeId, cancellationToken);
+        var notice = await _dbContext.SellerInboxItems
+            .SingleOrDefaultAsync(x => x.Id == queued.Id, cancellationToken);
 
-        if (charge is null || charge.ReminderEmailSentAtUtc is not null)
+        if (notice is null || notice.EmailSentAtUtc is not null)
         {
             return;
         }
 
-        // A contagem sai da própria cobrança escolhida: é a data que o e-mail mostra,
-        // e a cobrança em aberto pode ter vencimento anterior ao NextDueDate do status.
-        var daysUntilDue = SaoPauloCalendar.GetLocalDate(charge.DueDateUtc).DayNumber - todayLocal.DayNumber;
+        var subscription = await _dbContext.SellerSubscriptions
+            .SingleOrDefaultAsync(x => x.SellerUserId == notice.RecipientUserId, cancellationToken);
 
-        if (daysUntilDue < 0)
+        if (subscription is null)
         {
+            _logger.LogWarning(
+                "Subscription notice e-mail skipped: inbox item {InboxItemId} has no matching subscription.",
+                notice.Id);
             return;
         }
 
-        var user = await _userManager.FindByIdAsync(charge.SellerUserId.ToString());
+        var user = await _userManager.FindByIdAsync(notice.RecipientUserId.ToString());
 
         if (user is null || string.IsNullOrWhiteSpace(user.Email))
         {
             _logger.LogWarning(
-                "Subscription payment reminder skipped: seller {SellerUserId} has no e-mail address.",
-                charge.SellerUserId);
+                "Subscription notice e-mail skipped: seller {SellerUserId} has no e-mail address.",
+                notice.RecipientUserId);
             return;
         }
 
         var paymentUrl = BuildPaymentUrl();
-        var (subject, htmlBody) = EmailTemplates.BuildSubscriptionPaymentReminder(
-            charge.PlanNameSnapshot,
-            charge.Amount,
-            charge.BillingPeriod == SubscriptionBillingPeriod.Annual ? "anual" : "mensal",
-            daysUntilDue,
-            ToLocalLabel(charge.DueDateUtc),
-            paymentUrl);
+        var dueLocal = SaoPauloCalendar.GetLocalDate(subscription.NextBillingDateUtc);
+        var dueDateLabel = ToLocalLabel(subscription.NextBillingDateUtc);
+        var periodLabel = subscription.BillingPeriod == SubscriptionBillingPeriod.Annual ? "anual" : "mensal";
+        var occurrenceKey = notice.OccurrenceKey ?? string.Empty;
 
-        var idempotencyKey = $"sub-reminder:{charge.Id}:{SaoPauloCalendar.GetLocalDate(charge.DueDateUtc):yyyyMMdd}";
+        (string Subject, string HtmlBody) email;
+
+        if (occurrenceKey.EndsWith(":blocked", StringComparison.Ordinal))
+        {
+            email = EmailTemplates.BuildSubscriptionPaymentBlocked(
+                subscription.PlanName,
+                subscription.PlanAmount,
+                periodLabel,
+                dueDateLabel,
+                paymentUrl);
+        }
+        else if (occurrenceKey.Contains(":late:", StringComparison.Ordinal))
+        {
+            var daysLate = todayLocal.DayNumber - dueLocal.DayNumber;
+
+            if (daysLate <= 0)
+            {
+                return;
+            }
+
+            var graceEndLabel = ToLocalLabel(SaoPauloCalendar.StartOfDayUtc(dueLocal.AddDays(graceDays)));
+            email = EmailTemplates.BuildSubscriptionPaymentLate(
+                subscription.PlanName,
+                subscription.PlanAmount,
+                periodLabel,
+                daysLate,
+                dueDateLabel,
+                graceEndLabel,
+                paymentUrl);
+        }
+        else
+        {
+            var daysUntilDue = dueLocal.DayNumber - todayLocal.DayNumber;
+
+            if (daysUntilDue < 0)
+            {
+                return;
+            }
+
+            email = EmailTemplates.BuildSubscriptionPaymentReminder(
+                subscription.PlanName,
+                subscription.PlanAmount,
+                periodLabel,
+                daysUntilDue,
+                dueDateLabel,
+                paymentUrl);
+        }
 
         try
         {
             await _emailService.SendAsync(
                 user.Email,
                 user.UserName ?? user.Email,
-                subject,
-                htmlBody,
+                email.Subject,
+                email.HtmlBody,
                 textBody: null,
-                idempotencyKey: idempotencyKey,
+                idempotencyKey: $"sub-notice-{notice.Id:N}",
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -390,29 +588,14 @@ public sealed class SubscriptionNotificationService : ISubscriptionNotificationS
             // Uma falha de e-mail não pode impedir o bloqueio/desbloqueio das outras lojas.
             _logger.LogError(
                 ex,
-                "Subscription payment reminder failed for charge {ChargeId} of seller {SellerUserId}.",
-                charge.Id,
-                charge.SellerUserId);
+                "Subscription notice e-mail failed for inbox item {InboxItemId} of seller {SellerUserId}.",
+                notice.Id,
+                notice.RecipientUserId);
             return;
         }
 
-        charge.ReminderEmailSentAtUtc = DateTime.UtcNow;
-        charge.MarkAsUpdated();
-    }
-
-    private async Task<int> ResolveDueSoonDaysAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var raw = await _systemParameterService.GetValueAsync(DueSoonDaysParameterKey, cancellationToken);
-
-            return int.TryParse(raw, out var days) && days >= 0 ? days : DefaultDueSoonDays;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogWarning(ex, "Could not read {Key}; using {Default} days.", DueSoonDaysParameterKey, DefaultDueSoonDays);
-            return DefaultDueSoonDays;
-        }
+        notice.EmailSentAtUtc = DateTime.UtcNow;
+        notice.MarkAsUpdated();
     }
 
     /// <summary>

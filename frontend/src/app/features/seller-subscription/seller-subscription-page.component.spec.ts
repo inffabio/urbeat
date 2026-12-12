@@ -7,6 +7,7 @@ import { SubscriptionService } from '../../core/services/subscription.service';
 import { formatSaoPauloDate, formatSaoPauloDateTime } from '../../core/utils/sao-paulo-date.helper';
 import {
   CurrentSubscriptionCharge,
+  SellerDueDayUpdateOutcome,
   SellerSubscriptionBillingStatus,
   SellerSubscriptionChargeHistoryItem,
   SellerSubscriptionChargeStatus,
@@ -68,6 +69,7 @@ describe('SellerSubscriptionPageComponent', () => {
     getCharge: jest.Mock;
     verifyCharge: jest.Mock;
     cancelChargePix: jest.Mock;
+    updateDueDay: jest.Mock;
   };
   let brickServiceMock: { createPaymentBrick: jest.Mock; load: jest.Mock };
   let unmountMock: jest.Mock;
@@ -107,6 +109,7 @@ describe('SellerSubscriptionPageComponent', () => {
         paymentConfirmed: false,
         notice: null,
       })),
+      updateDueDay: jest.fn(),
     };
     brickServiceMock = {
       load: jest.fn(),
@@ -1985,6 +1988,150 @@ describe('SellerSubscriptionPageComponent', () => {
       expect(fixture.nativeElement.querySelector('.charges-footer')).toBeNull();
       expect(fixture.nativeElement.querySelector('#charges-prev')).toBeNull();
       expect(fixture.nativeElement.querySelector('#charges-next')).toBeNull();
+    });
+  });
+
+  describe('Dia de vencimento preferencial', () => {
+    function snapshot(preferredDueDay: number | null) {
+      return {
+        hasSubscription: true,
+        storeId: 'store-1',
+        planId: 'plan-base',
+        planName: 'Começar',
+        planAmount: 19.9,
+        billingPeriod: SubscriptionBillingPeriod.Monthly,
+        billingStatus: SellerSubscriptionBillingStatus.Active,
+        hasGatewaySubscription: false,
+        currentCharge: charge(),
+        preferredDueDay,
+        storeBlocked: false,
+        regularizationMessage: '',
+      };
+    }
+
+    function open(preferredDueDay: number | null = null) {
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(snapshot(preferredDueDay)));
+      return create();
+    }
+
+    function byId<T extends Element>(fixture: ReturnType<typeof create>, id: string): T | null {
+      return fixture.nativeElement.querySelector(`#${id}`) as T | null;
+    }
+
+    function chooseDay(fixture: ReturnType<typeof create>, day: number): void {
+      const select = byId<HTMLSelectElement>(fixture, 'due-day-select')!;
+      select.value = String(day);
+      select.dispatchEvent(new Event('change'));
+      fixture.detectChanges();
+    }
+
+    it('shows the saved due day and offers every day from 1 to 28', () => {
+      const fixture = open(10);
+      const select = byId<HTMLSelectElement>(fixture, 'due-day-select')!;
+
+      expect(fixture.nativeElement.textContent).toContain('Dia de vencimento preferencial');
+      expect(select.value).toBe('10');
+      expect(select.options).toHaveLength(28);
+      expect(select.options[0].textContent?.trim()).toBe('Dia 1');
+      expect(select.options[27].textContent?.trim()).toBe('Dia 28');
+    });
+
+    it('requires a chosen day before saving', () => {
+      const fixture = open(null);
+
+      expect((byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('saves the chosen day and reports the open charge moving with it', async () => {
+      subscriptionServiceMock.updateDueDay.mockReturnValue(of({
+        outcome: SellerDueDayUpdateOutcome.Updated,
+        preferredDueDay: 15,
+        movedChargeId: 'charge:1',
+        previousDueDateUtc: '2026-12-03T00:00:00Z',
+        dueDateUtc: '2026-12-15T00:00:00Z',
+        chargeMoved: true,
+      }));
+      const fixture = open(10);
+      // O servidor passa a devolver o novo dia: a tela recarrega o estado autoritativo.
+      subscriptionServiceMock.getMySubscription.mockReturnValue(of(snapshot(15)));
+
+      chooseDay(fixture, 15);
+      (byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).click();
+      await flush(fixture);
+
+      expect(subscriptionServiceMock.updateDueDay).toHaveBeenCalledWith(15);
+      const notice = byId(fixture, 'due-day-notice')!;
+      expect(notice.getAttribute('role')).toBe('status');
+      expect(notice.textContent).toContain('Vencimento atualizado para o dia 15');
+      expect(notice.textContent).toContain(formatSaoPauloDate('2026-12-03T00:00:00Z'));
+      expect(notice.textContent).toContain(formatSaoPauloDate('2026-12-15T00:00:00Z'));
+      expect((byId<HTMLSelectElement>(fixture, 'due-day-select') as HTMLSelectElement).value).toBe('15');
+    });
+
+    it('explains that an overdue invoice keeps its original date', async () => {
+      subscriptionServiceMock.updateDueDay.mockReturnValue(of({
+        outcome: SellerDueDayUpdateOutcome.Updated,
+        preferredDueDay: 15,
+        movedChargeId: null,
+        previousDueDateUtc: null,
+        dueDateUtc: null,
+        chargeMoved: false,
+      }));
+      const fixture = open(10);
+
+      chooseDay(fixture, 15);
+      (byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).click();
+      await flush(fixture);
+
+      const notice = byId(fixture, 'due-day-notice')!;
+      expect(notice.textContent).toContain('Vencimento atualizado para o dia 15');
+      expect(notice.textContent).toContain('já vencidas mantêm a data original');
+    });
+
+    it('blocks the change while a payment is in progress', async () => {
+      subscriptionServiceMock.updateDueDay.mockReturnValue(throwError(() => new HttpErrorResponse({
+        status: 409,
+        error: {
+          error: 'There is a payment in progress for the open charge.',
+          code: 'subscription_payment_in_progress',
+        },
+      })));
+      const fixture = open(10);
+
+      chooseDay(fixture, 15);
+      (byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).click();
+      await flush(fixture);
+
+      const error = byId(fixture, 'due-day-error')!;
+      expect(error.getAttribute('role')).toBe('alert');
+      expect(error.textContent).toContain('pagamento em andamento');
+      expect(error.textContent).toContain('PIX');
+    });
+
+    it('asks the seller to refresh when the subscription is no longer found', async () => {
+      subscriptionServiceMock.updateDueDay.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 404 })),
+      );
+      const fixture = open(10);
+
+      chooseDay(fixture, 15);
+      (byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).click();
+      await flush(fixture);
+
+      expect(byId(fixture, 'due-day-error')!.textContent).toContain('Não encontramos sua assinatura');
+    });
+
+    it('rejects a day outside the allowed range with the local hint', async () => {
+      subscriptionServiceMock.updateDueDay.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 400, error: { error: 'PreferredDueDay must be between 1 and 28.' } })),
+      );
+      const fixture = open(10);
+
+      chooseDay(fixture, 15);
+      (byId<HTMLButtonElement>(fixture, 'due-day-save') as HTMLButtonElement).click();
+      await flush(fixture);
+
+      expect(byId(fixture, 'due-day-error')!.textContent).toContain('entre 1 e 28');
     });
   });
 });

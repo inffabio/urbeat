@@ -32,6 +32,18 @@ export enum SubscriptionPaymentMethod {
   CreditCard = 2,
 }
 
+/** Espelha `SellerDueDayUpdateOutcome` no backend. */
+export enum SellerDueDayUpdateOutcome {
+  Updated = 1,
+  SubscriptionNotFound = 2,
+  PaymentInProgress = 3,
+  InvalidDueDay = 4,
+}
+
+/** Faixa aceita pelo servidor: 29 a 31 não existem em todo mês. */
+export const MIN_PREFERRED_DUE_DAY = 1;
+export const MAX_PREFERRED_DUE_DAY = 28;
+
 export type BillingPeriodQuery = 'monthly' | 'annual';
 
 export const BILLING_PERIOD_LABELS: Record<SubscriptionBillingPeriod, string> = {
@@ -134,9 +146,31 @@ export interface SellerSubscriptionMyResponse {
   currentCharge?: CurrentSubscriptionCharge | null;
   billingStatus?: SellerSubscriptionBillingStatus | null;
   nextDueDateUtc?: string | null;
+  /** Dia de vencimento preferencial (1 a 28) escolhido pelo lojista; nulo quando não definido. */
+  preferredDueDay?: number | null;
   lastChargeStatus: string;
   storeBlocked: boolean;
   regularizationMessage: string;
+}
+
+/** Corpo de `PUT /api/subscriptions/my/due-day`. */
+export interface UpdateSellerSubscriptionDueDayRequest {
+  preferredDueDay: number;
+}
+
+/**
+ * Efeito da troca do dia de vencimento: uma cobrança futura em aberto acompanha o
+ * novo dia; uma cobrança já vencida permanece onde está.
+ */
+export interface SellerSubscriptionDueDayUpdateResult {
+  outcome: SellerDueDayUpdateOutcome;
+  preferredDueDay: number;
+  /** Cobrança em aberto deslocada para o novo dia, quando houve deslocamento. */
+  movedChargeId?: string | null;
+  previousDueDateUtc?: string | null;
+  /** Vencimento vigente após a troca (o mesmo da cobrança quando ela não se move). */
+  dueDateUtc?: string | null;
+  chargeMoved: boolean;
 }
 
 export interface SellerSubscriptionChargeHistoryItem {
@@ -345,3 +379,27 @@ export interface UpdateGatewayConfigurationRequest {
   webhookSecretReference?: string | null;
   isEnabled: boolean;
 }
+
+/**
+ * Canal padrão da régua de cobrança. O DTO do backend carrega
+ * `[JsonConverter(typeof(JsonStringEnumConverter))]`, então este contrato trafega como
+ * nome ("InApp" | "Email" | "Both") — diferente dos enums de comunicado, que vão como número.
+ */
+export type SubscriptionBillingChannel = 'InApp' | 'Email' | 'Both';
+
+export const SUBSCRIPTION_BILLING_CHANNEL_LABELS: Record<SubscriptionBillingChannel, string> = {
+  InApp: 'Sininho',
+  Email: 'E-mail',
+  Both: 'Sininho e e-mail',
+};
+
+/** Parâmetros globais de cobrança e tolerância, editáveis na tela de Planos. */
+export interface SubscriptionBillingSettings {
+  /** Dias antes do vencimento em que a régua avisa, em ordem decrescente. */
+  warningDays: number[];
+  /** Dias de carência após o vencimento antes de bloquear a loja. */
+  graceDays: number;
+  defaultChannel: SubscriptionBillingChannel;
+}
+
+export type UpdateSubscriptionBillingSettingsRequest = SubscriptionBillingSettings;

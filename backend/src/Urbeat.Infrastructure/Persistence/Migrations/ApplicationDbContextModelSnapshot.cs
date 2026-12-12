@@ -2658,6 +2658,52 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.ToTable("Plans");
                 });
 
+            modelBuilder.Entity("Urbeat.Domain.Entities.PlatformAnnouncement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Audience")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Channel")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int>("RecipientCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("TargetSellerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAtUtc");
+
+                    b.HasIndex("TargetSellerUserId");
+
+                    b.ToTable("PlatformAnnouncements");
+                });
+
             modelBuilder.Entity("Urbeat.Domain.Entities.PrintAgentDevice", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3477,6 +3523,75 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.ToTable("RolePromotionRequests");
                 });
 
+            modelBuilder.Entity("Urbeat.Domain.Entities.SellerInboxItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("AnnouncementId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Channel")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("EmailSentAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsRead")
+                        .HasColumnType("boolean");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("LinkUrl")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("OccurrenceKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime?>("ReadAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RecipientUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("StoreId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AnnouncementId");
+
+                    b.HasIndex("OccurrenceKey")
+                        .IsUnique();
+
+                    b.HasIndex("RecipientUserId", "CreatedAtUtc");
+
+                    b.HasIndex("RecipientUserId", "IsRead");
+
+                    b.ToTable("SellerInboxItems");
+                });
+
             modelBuilder.Entity("Urbeat.Domain.Entities.SellerPlanSelection", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3565,6 +3680,9 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .HasMaxLength(120)
                         .HasColumnType("character varying(120)");
 
+                    b.Property<int?>("PreferredDueDay")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("SellerUserId")
                         .HasColumnType("uuid");
 
@@ -3596,7 +3714,10 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                     b.HasIndex("StoreId")
                         .IsUnique();
 
-                    b.ToTable("SellerSubscriptions");
+                    b.ToTable("SellerSubscriptions", t =>
+                        {
+                            t.HasCheckConstraint("CK_SellerSubscriptions_PreferredDueDay", "\"PreferredDueDay\" IS NULL OR (\"PreferredDueDay\" >= 1 AND \"PreferredDueDay\" <= 28)");
+                        });
                 });
 
             modelBuilder.Entity("Urbeat.Domain.Entities.SellerSubscriptionChange", b =>
@@ -5360,6 +5481,14 @@ namespace Urbeat.Infrastructure.Persistence.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Urbeat.Domain.Entities.SellerInboxItem", b =>
+                {
+                    b.HasOne("Urbeat.Domain.Entities.PlatformAnnouncement", null)
+                        .WithMany()
+                        .HasForeignKey("AnnouncementId")
+                        .OnDelete(DeleteBehavior.Cascade);
                 });
 
             modelBuilder.Entity("Urbeat.Domain.Entities.SellerPlanSelection", b =>

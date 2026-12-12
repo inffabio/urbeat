@@ -5,6 +5,8 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Urbeat.Application.Interfaces;
+using Urbeat.Application.Subscriptions;
+using Urbeat.Application.SystemParameters;
 using Urbeat.Domain.Entities;
 using Urbeat.Domain.Services;
 using Urbeat.Infrastructure.Persistence;
@@ -15,8 +17,11 @@ using Urbeat.Infrastructure.Services.Email;
 namespace Urbeat.UnitTests.Infrastructure.Services;
 
 /// <summary>
-/// Job diário da assinatura: janela configurável de vencimento, criação idempotente da
-/// cobrança do ciclo e e-mail de lembrete no máximo uma vez por cobrança.
+/// Régua diária da assinatura: marcos de aviso configurados (padrão 10, 5, 2 e 1 dia antes),
+/// tolerância após o vencimento com a loja ativa, bloqueio só depois da tolerância, canal de
+/// envio global (sininho, e-mail ou ambos) e e-mail uma vez por aviso emitido — cada marco,
+/// cada dia de atraso e o bloqueio têm o próprio e-mail. A linha de
+/// <c>SellerInboxItem</c> é a marca de idempotência do envio.
 /// </summary>
 public sealed class SubscriptionNotificationServiceTests : IDisposable
 {
@@ -33,10 +38,15 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     {
         _db = CreateDbContext();
 
-        // Padrão do negócio: lembrete quando faltam até 5 dias (inclusive o dia do vencimento).
         _parameters
-            .Setup(x => x.GetValueAsync("Subscription.DueSoonDays", It.IsAny<CancellationToken>()))
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionWarningDaysKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("10,5,2,1");
+        _parameters
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionGraceDaysKey, It.IsAny<CancellationToken>()))
             .ReturnsAsync("5");
+        _parameters
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionDefaultChannelKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("Both");
     }
 
     public void Dispose()
@@ -47,7 +57,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldCreateCycleChargeAndRemind_WhenDueInsideWindow()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
@@ -57,7 +67,9 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         charge.DueDateUtc.Should().Be(seller.NextBillingDateUtc);
         charge.IdempotencyKey.Should().Be(
             $"subscription:{seller.SubscriptionId}:cycle:{SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc):yyyy-MM-dd}");
-        charge.ReminderEmailSentAtUtc.Should().NotBeNull();
+
+        var notice = await _db.SellerInboxItems.SingleAsync();
+        notice.EmailSentAtUtc.Should().NotBeNull("o aviso do marco foi entregue por e-mail");
 
         _email.Verify(x => x.SendAsync(
             "lojista@teste.com",
@@ -66,17 +78,17 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
             It.Is<string>(html => html.Contains(ToLocalLabel(seller.NextBillingDateUtc))
                 && html.Contains("https://app.urbeat.test/app/mensalidade")),
             It.IsAny<string?>(),
-            $"sub-reminder:{charge.Id}:{SaoPauloCalendar.GetLocalDate(charge.DueDateUtc):yyyyMMdd}",
+            $"sub-notice-{notice.Id:N}",
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
     public async Task ProcessAsync_ShouldUseSaoPauloLocalDay_ForReminderWindowAndLabel()
     {
-        // 01:00 UTC equivale a 22:00 do dia anterior em São Paulo (UTC-3): o rótulo
-        // e a contagem em dias precisam seguir o dia local, não o UTC.
-        var dueDateUtc = SaoPauloCalendar.StartOfDayUtc(SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(4))
-            .AddHours(-2);
+        // 22:00 de São Paulo do dia local D é 01:00 UTC do dia D+1: o rótulo, a contagem em
+        // dias e o marco atingido precisam seguir o dia local, não o UTC.
+        var dueDateUtc = SaoPauloCalendar.StartOfDayUtc(SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(5))
+            .AddHours(22);
         var seller = SeedScenario(dueDateUtc: dueDateUtc);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
@@ -85,7 +97,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         var localDueDate = SaoPauloCalendar.GetLocalDate(dueDateUtc);
         var expectedDays = localDueDate.DayNumber - SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).DayNumber;
 
-        expectedDays.Should().Be(3);
+        expectedDays.Should().Be(5);
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
@@ -97,53 +109,92 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task ProcessAsync_ShouldRespectConfiguredDueSoonDays()
+    public async Task ProcessAsync_ShouldUseConfiguredWarningDays_AsTheChargeWindow()
     {
-        // Vencimento em 7 dias: fora do padrão de 5, dentro da janela configurada de 10.
         _parameters
-            .Setup(x => x.GetValueAsync("Subscription.DueSoonDays", It.IsAny<CancellationToken>()))
-            .ReturnsAsync("10");
-        var seller = SeedScenario(dueInLocalDays: 7);
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionWarningDaysKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("20");
+        var seller = SeedScenario(dueInLocalDays: 15);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
+        // O maior marco (20) abre a janela da cobrança; 15 dias não é marco e não gera aviso.
+        (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(1);
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(0);
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
-            It.Is<string>(subject => subject.Contains("7 dias")),
+            It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<string?>(),
             It.IsAny<string?>(),
-            It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// O e-mail é único por aviso emitido, não por ciclo: o marco já avisado por e-mail não
+    /// impede o próximo marco do mesmo ciclo de ser enviado.
+    /// </summary>
     [Fact]
-    public async Task ProcessAsync_ShouldNotSendReminderTwice_WhenChargeAlreadyReminded()
+    public async Task ProcessAsync_ShouldSendAnEmailForEachMilestone_NotOncePerCycle()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
-        _db.SellerSubscriptionCharges.Add(new SellerSubscriptionCharge
+        var dueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc);
+        _db.SellerInboxItems.Add(new SellerInboxItem
         {
-            SellerUserId = seller.SellerUserId,
+            RecipientUserId = seller.SellerUserId,
             StoreId = seller.StoreId,
-            SubscriptionId = seller.SubscriptionId,
-            PlanNameSnapshot = "Plano Pro",
-            Amount = 99.90m,
-            BillingPeriod = SubscriptionBillingPeriod.Monthly,
-            Status = SellerSubscriptionChargeStatus.Pending,
-            DueDateUtc = seller.NextBillingDateUtc,
-            BillingPeriodStartUtc = seller.NextBillingDateUtc,
-            BillingPeriodEndUtc = SubscriptionBillingCalculator.CalculatePeriodEndUtc(
-                seller.NextBillingDateUtc, SubscriptionBillingPeriod.Monthly),
-            IdempotencyKey = "subscription:seed:cycle",
-            ReminderEmailSentAtUtc = DateTime.UtcNow.AddDays(-1)
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua fatura vence em 10 dias",
+            Message = "Aviso do marco anterior.",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{dueLocal:yyyy-MM-dd}:d10",
+            EmailSentAtUtc = DateTime.UtcNow.AddDays(-5)
         });
         await _db.SaveChangesAsync();
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
-        (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(1);
+        var milestone = await _db.SellerInboxItems.SingleAsync(x => x.OccurrenceKey.EndsWith(":d5"));
+        milestone.EmailSentAtUtc.Should().NotBeNull("o marco do dia ainda não tinha e-mail");
+        _email.Verify(x => x.SendAsync(
+            "lojista@teste.com",
+            It.IsAny<string>(),
+            "Faltam 5 dias para vencer sua assinatura urbeat",
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            $"sub-notice-{milestone.Id:N}",
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// O mesmo marco, já entregue por e-mail, nunca é reenviado: a linha do sininho carrega a
+    /// marca de <c>EmailSentAtUtc</c> que substitui o antigo carimbo por cobrança.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldNotResendTheEmailForTheSameMilestone()
+    {
+        var seller = SeedScenario(dueInLocalDays: 5);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+        var dueLocal = SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc);
+        _db.SellerInboxItems.Add(new SellerInboxItem
+        {
+            RecipientUserId = seller.SellerUserId,
+            StoreId = seller.StoreId,
+            Kind = SellerInboxItemKind.Billing,
+            Channel = NotificationChannel.Both,
+            Title = "Sua fatura vence em 5 dias",
+            Message = "Aviso já enviado.",
+            OccurrenceKey = $"billing:{seller.SubscriptionId}:cycle:{dueLocal:yyyy-MM-dd}:d5",
+            EmailSentAtUtc = DateTime.UtcNow.AddHours(-2)
+        });
+        await _db.SaveChangesAsync();
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(1);
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
@@ -157,7 +208,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldNotDuplicateCycleCharge_WhenRunRepeatedly()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
         var sut = CreateSut();
 
@@ -165,7 +216,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         await sut.ProcessSellerSubscriptionNotificationsAsync();
 
         (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(1);
-        // A segunda execução encontra a marca persistida e não repete o e-mail.
+        // A segunda execução encontra a marca persistida no aviso e não repete o e-mail.
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
@@ -179,15 +230,15 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldSkipReminder_WhenSellerHasNoEmail()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         _userManager
             .Setup(x => x.FindByIdAsync(It.IsAny<string>()))
             .ReturnsAsync((IdentityUser<Guid>?)null);
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
-        var charge = await _db.SellerSubscriptionCharges.SingleAsync();
-        charge.ReminderEmailSentAtUtc.Should().BeNull();
+        var notice = await _db.SellerInboxItems.SingleAsync();
+        notice.EmailSentAtUtc.Should().BeNull("sem endereço o aviso fica pendente, não marcado");
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
@@ -199,13 +250,13 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     }
 
     /// <summary>
-    /// Uma falha de e-mail não marca a cobrança: a próxima execução tenta de novo e o lojista
+    /// Uma falha de e-mail não marca o aviso: a próxima execução tenta de novo e o lojista
     /// ainda recebe o lembrete dentro da janela.
     /// </summary>
     [Fact]
     public async Task ProcessAsync_ShouldRetryTheReminder_WhenTheFirstSendFails()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         _email
@@ -218,24 +269,25 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
                 It.IsAny<string?>(),
                 It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("SMTP fora do ar"))
-            .ReturnsAsync("sub-reminder-message-id");
+            .ReturnsAsync("sub-notice-message-id");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
-        var afterFailure = await _db.SellerSubscriptionCharges.SingleAsync();
-        afterFailure.ReminderEmailSentAtUtc.Should().BeNull();
+        var afterFailure = await _db.SellerInboxItems.SingleAsync();
+        afterFailure.EmailSentAtUtc.Should().BeNull();
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
-        var afterRetry = await _db.SellerSubscriptionCharges.SingleAsync();
-        afterRetry.ReminderEmailSentAtUtc.Should().NotBeNull();
+        var afterRetry = await _db.SellerInboxItems.SingleAsync();
+        afterRetry.Id.Should().Be(afterFailure.Id);
+        afterRetry.EmailSentAtUtc.Should().NotBeNull();
         _email.Verify(x => x.SendAsync(
             "lojista@teste.com",
             It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<string>(),
             It.IsAny<string?>(),
-            $"sub-reminder:{afterRetry.Id}:{SaoPauloCalendar.GetLocalDate(afterRetry.DueDateUtc):yyyyMMdd}",
+            $"sub-notice-{afterRetry.Id:N}",
             It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
@@ -247,7 +299,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldSendOnlyOneReminder_WhenTwoInstancesRunThePass()
     {
-        var seller = SeedScenario(dueInLocalDays: 4);
+        var seller = SeedScenario(dueInLocalDays: 5);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
@@ -269,12 +321,14 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldNotCreateChargeOrRemind_WhenDueOutsideWindow()
     {
-        var seller = SeedScenario(dueInLocalDays: 10);
+        // 15 dias: fora do maior marco padrão (10).
+        var seller = SeedScenario(dueInLocalDays: 15);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
 
         (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(0);
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(0);
         _email.Verify(x => x.SendAsync(
             It.IsAny<string>(),
             It.IsAny<string>(),
@@ -301,14 +355,17 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         store.IsOpen.Should().BeTrue(
             "o bloqueio da assinatura não apaga a decisão de operação do lojista");
         (await _db.SellerSubscriptionCharges.CountAsync()).Should().Be(0);
+
+        var notice = await _db.SellerInboxItems.SingleAsync(x => x.OccurrenceKey.EndsWith(":blocked"));
+        notice.EmailSentAtUtc.Should().NotBeNull("o bloqueio também é comunicado por e-mail");
         _email.Verify(x => x.SendAsync(
+            "lojista@teste.com",
             It.IsAny<string>(),
-            It.IsAny<string>(),
-            It.IsAny<string>(),
+            "Sua loja foi bloqueada por falta de pagamento",
             It.IsAny<string>(),
             It.IsAny<string?>(),
-            It.IsAny<string?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
+            $"sub-notice-{notice.Id:N}",
+            It.IsAny<CancellationToken>()), Times.Once);
     }
 
     /// <summary>
@@ -328,25 +385,42 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         var store = await _db.Stores.SingleAsync();
         store.IsSubscriptionBlocked.Should().BeFalse("o atraso só começa depois do fim do dia local");
         store.IsOpen.Should().BeTrue();
-        _notifications.Verify(x => x.NotifySellerSubscriptionStatusAsync(
-            seller.SellerUserId,
-            It.IsAny<Guid>(),
-            NotificationType.SubscriptionOverdue,
-            It.IsAny<string>(),
-            It.IsAny<CancellationToken>()), Times.Never);
+        (await _db.SellerInboxItems.CountAsync(x => x.Title.Contains("atraso"))).Should().Be(0);
     }
 
     /// <summary>
-    /// Depois do fim do dia local do vencimento a loja é bloqueada, mas continua na operação que o
-    /// lojista escolheu: bloquear só fecha a porta do bloqueio e não apaga <c>IsOpen</c>. Levantar o
-    /// bloqueio é o que devolve a loja à operação.
+    /// Dentro da tolerância a loja segue operando e o lojista recebe o aviso de atraso no
+    /// sininho — o bloqueio só chega depois de esgotados os dias de tolerância.
     /// </summary>
     [Fact]
-    public async Task ProcessAsync_ShouldBlockTheStore_AfterTheLocalDueDay_WithoutChangingOperation()
+    public async Task ProcessAsync_ShouldKeepTheStoreActiveAndWarn_WhileInGrace()
     {
-        var yesterdayLocalStartUtc = SaoPauloCalendar.StartOfDayUtc(
-            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(-1));
-        var seller = SeedScenario(dueDateUtc: yesterdayLocalStartUtc);
+        var seller = SeedScenario(dueInLocalDays: -3);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var store = await _db.Stores.SingleAsync();
+        store.IsSubscriptionBlocked.Should().BeFalse("tolerância de 5 dias mantém a loja ativa");
+        store.IsOpen.Should().BeTrue();
+
+        var item = await _db.SellerInboxItems.SingleAsync();
+        item.Kind.Should().Be(SellerInboxItemKind.Billing);
+        item.Title.Should().Contain("atraso");
+
+        (await _db.SellerSubscriptionStatuses.SingleAsync()).BillingStatus
+            .Should().NotBe(SellerSubscriptionBillingStatus.Blocked);
+    }
+
+    /// <summary>
+    /// Passados os dias de tolerância (vencimento há grace+1 dias), a loja é bloqueada e o status
+    /// é persistido como <c>Blocked</c> até a conciliação do pagamento. Bloquear não altera a
+    /// operação escolhida pelo lojista.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldBlockTheStoreAndPersistStatus_OnceGraceEnds()
+    {
+        var seller = SeedScenario(dueInLocalDays: -6);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
@@ -354,12 +428,13 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         var store = await _db.Stores.SingleAsync();
         store.IsSubscriptionBlocked.Should().BeTrue();
         store.IsOpen.Should().BeTrue();
-        _notifications.Verify(x => x.NotifySellerSubscriptionStatusAsync(
-            seller.SellerUserId,
-            It.IsAny<Guid>(),
-            NotificationType.SubscriptionOverdue,
-            It.IsAny<string>(),
-            It.IsAny<CancellationToken>()), Times.Once);
+
+        var status = await _db.SellerSubscriptionStatuses.SingleAsync();
+        status.BillingStatus.Should().Be(SellerSubscriptionBillingStatus.Blocked);
+
+        var item = await _db.SellerInboxItems.SingleAsync();
+        item.Title.Should().Contain("bloqueada");
+        item.OccurrenceKey.Should().Contain(":blocked");
     }
 
     /// <summary>
@@ -369,9 +444,7 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
     [Fact]
     public async Task ProcessAsync_ShouldKeepTheSellerPausedStore_WhenSubscriptionBecomesOverdue()
     {
-        var yesterdayLocalStartUtc = SaoPauloCalendar.StartOfDayUtc(
-            SaoPauloCalendar.GetLocalDate(DateTime.UtcNow).AddDays(-1));
-        var seller = SeedScenario(dueDateUtc: yesterdayLocalStartUtc, storeIsOpen: false);
+        var seller = SeedScenario(dueInLocalDays: -6, storeIsOpen: false);
         SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
 
         await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
@@ -421,12 +494,147 @@ public sealed class SubscriptionNotificationServiceTests : IDisposable
         store.IsOpen.Should().BeFalse("a pausa do lojista não é um bloqueio a ser levantado");
     }
 
+    [Fact]
+    public async Task ProcessAsync_ShouldCreateInboxNoticeOnTheWarningMilestoneDay()
+    {
+        var seller = SeedScenario(dueInLocalDays: 5);
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var item = await _db.SellerInboxItems.SingleAsync();
+        item.RecipientUserId.Should().Be(seller.SellerUserId);
+        item.StoreId.Should().Be(seller.StoreId);
+        item.Kind.Should().Be(SellerInboxItemKind.Billing);
+        item.Channel.Should().Be(NotificationChannel.Both);
+        item.IsRead.Should().BeFalse();
+        item.Title.Should().Contain("5 dias");
+        item.OccurrenceKey.Should().Be(
+            $"billing:{seller.SubscriptionId}:cycle:{SaoPauloCalendar.GetLocalDate(seller.NextBillingDateUtc):yyyy-MM-dd}:d5");
+        item.LinkUrl.Should().Be("https://app.urbeat.test/app/mensalidade");
+    }
+
+    /// <summary>
+    /// A véspera do vencimento é o aviso mais urgente da régua, com o texto pedido pelo produto.
+    /// O e-mail da véspera acompanha o mesmo tom.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldUseUrgentCopyOnTheDayBeforeDue()
+    {
+        var seller = SeedScenario(dueInLocalDays: 1);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var item = await _db.SellerInboxItems.SingleAsync();
+        item.Title.Should().Be("Sua fatura vence amanhã");
+
+        _email.Verify(x => x.SendAsync(
+            "lojista@teste.com",
+            It.IsAny<string>(),
+            "Sua assinatura urbeat vence amanhã",
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ShouldNotDuplicateInboxNotice_OnTheSameMilestone()
+    {
+        var seller = SeedScenario(dueInLocalDays: 5);
+        var sut = CreateSut();
+
+        await sut.ProcessSellerSubscriptionNotificationsAsync();
+        await sut.ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ShouldNotCreateInboxNotice_OnADayThatIsNotAWarningMilestone()
+    {
+        var seller = SeedScenario(dueInLocalDays: 4);
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(0,
+            "a régua avisa só nos dias configurados (10, 5, 2 e 1)");
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ShouldNotSendEmail_WhenTheDefaultChannelIsInApp()
+    {
+        _parameters
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionDefaultChannelKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("InApp");
+        var seller = SeedScenario(dueInLocalDays: 5);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        (await _db.SellerInboxItems.CountAsync()).Should().Be(1);
+        _email.Verify(x => x.SendAsync(
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// No canal <c>Email</c> o aviso não aparece no sininho, mas a linha é gravada mesmo assim:
+    /// ela carrega a marca de idempotência do e-mail daquele marco.
+    /// </summary>
+    [Fact]
+    public async Task ProcessAsync_ShouldKeepTheNoticeOutOfTheBell_WhenTheDefaultChannelIsEmail()
+    {
+        _parameters
+            .Setup(x => x.GetValueAsync(SystemParameterCatalog.SubscriptionDefaultChannelKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("Email");
+        var seller = SeedScenario(dueInLocalDays: 5);
+        SeedSellerEmail(seller.SellerUserId, "lojista@teste.com");
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        var notice = await _db.SellerInboxItems.SingleAsync();
+        notice.Channel.Should().Be(NotificationChannel.Email);
+        notice.EmailSentAtUtc.Should().NotBeNull();
+        _notifications.Verify(x => x.PushSellerInboxItemAsync(
+            It.IsAny<Guid>(),
+            It.IsAny<SellerInboxItem>(),
+            It.IsAny<CancellationToken>()), Times.Never,
+            "um aviso só de e-mail não é empurrado para o sininho em tempo real");
+        _email.Verify(x => x.SendAsync(
+            "lojista@teste.com",
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string>(),
+            It.IsAny<string?>(),
+            It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessAsync_ShouldPushTheLiveInboxItem_AfterThePass()
+    {
+        var seller = SeedScenario(dueInLocalDays: 2);
+
+        await CreateSut().ProcessSellerSubscriptionNotificationsAsync();
+
+        _notifications.Verify(x => x.PushSellerInboxItemAsync(
+            seller.SellerUserId,
+            It.Is<SellerInboxItem>(item => item.Title.Contains("2 dias")),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private SubscriptionNotificationService CreateSut(ApplicationDbContext? db = null) => new(
         db ?? _db,
         _notifications.Object,
         new EfUnitOfWork(db ?? _db),
         _email.Object,
-        _parameters.Object,
+        new SubscriptionBillingSettingsProvider(_parameters.Object),
         _userManager.Object,
         Options.Create(new EmailConfirmationOptions { FrontendBaseUrl = "https://app.urbeat.test/" }),
         NullLogger<SubscriptionNotificationService>.Instance);

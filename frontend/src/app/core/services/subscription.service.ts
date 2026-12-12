@@ -9,6 +9,7 @@ import {
   CreateSubscriptionChargePaymentResponse,
   CurrentSubscriptionCharge,
   SellerSubscriptionChargeHistoryItem,
+  SellerSubscriptionDueDayUpdateResult,
   SellerSubscriptionMyResponse,
   SellerSubscriptionPlan,
   SubscriptionPaymentBrickConfiguration,
@@ -101,8 +102,7 @@ export class SubscriptionService {
    * Estado atual da cobrança, usado no polling do PIX. Em segundo plano a
    * falha transitória não pode virar toast nem overlay de erro.
    */
-  getCharge(chargeId: string, options?: { background?: boolean }): Observable<CurrentSubscriptionCharge> {
-    const context = options?.background
+  getCharge(chargeId: string, options?: { background?: boolean }): Observable<CurrentSubscriptionCharge> {    const context = options?.background
       ? new HttpContext()
           .set(SKIP_SERVER_ACCESS_OVERLAY, true)
           .set(SKIP_GLOBAL_ERROR_TOAST, true)
@@ -112,5 +112,16 @@ export class SubscriptionService {
       undefined,
       context,
     );
+  }
+
+  /**
+   * Define o dia de vencimento preferencial (1 a 28). O servidor decide o efeito:
+   * uma cobrança futura em aberto acompanha o novo dia, uma já vencida não se move,
+   * e um pagamento em andamento responde 409 com `subscription_payment_in_progress`.
+   */
+  updateDueDay(preferredDueDay: number): Observable<SellerSubscriptionDueDayUpdateResult> {
+    return this.api.put<SellerSubscriptionDueDayUpdateResult>('/api/subscriptions/my/due-day', {
+      preferredDueDay,
+    });
   }
 }

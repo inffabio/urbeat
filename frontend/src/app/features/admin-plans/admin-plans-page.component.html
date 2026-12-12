@@ -10,6 +10,9 @@
     </div>
     <div class="plans-header-actions">
       <p class="plans-count" role="status" aria-live="polite">{{ totalItems() }} plano(s)</p>
+      <button type="button" class="btn-secondary" (click)="openAnnouncement()">
+        Enviar comunicado
+      </button>
       <button type="button" class="btn-primary" (click)="startCreate()">Novo plano</button>
     </div>
   </header>
@@ -178,6 +181,109 @@
       </form>
     </section>
   }
+
+  <section
+    class="billing-card"
+    [class.is-error]="billingLoadError()"
+    [attr.aria-busy]="billingLoading()"
+    aria-labelledby="billing-card-title"
+  >
+    <div class="plan-form-head">
+      <div class="billing-card-heading">
+        <h2 id="billing-card-title">Parâmetros de cobrança e tolerância</h2>
+        <p class="billing-lead">
+          Regras globais da régua: valem para todas as lojas e definem quando cada aviso dispara e
+          por quanto tempo a loja segue ativa antes da suspensão.
+        </p>
+      </div>
+    </div>
+
+    @if (billingLoadError()) {
+      <div class="plans-state is-error" role="alert">
+        <strong>Não foi possível carregar os parâmetros de cobrança.</strong>
+        <span>Verifique sua conexão e tente novamente.</span>
+        <button type="button" class="btn-secondary" (click)="loadBillingSettings()">
+          Tentar novamente
+        </button>
+      </div>
+    } @else if (billingLoading()) {
+      <p class="sr-only" role="status">Carregando parâmetros de cobrança.</p>
+      <div class="plans-skeleton" aria-hidden="true">
+        <div class="skeleton-row"></div>
+      </div>
+    } @else {
+      @if (billingFormError(); as message) {
+        <p class="form-error" role="alert">{{ message }}</p>
+      }
+      @if (billingSuccess(); as message) {
+        <p class="form-success" role="status">{{ message }}</p>
+      }
+
+      <form (ngSubmit)="saveBillingSettings()" novalidate>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <span id="billing-warning-days-label">Dias de aviso antes do vencimento</span>
+            <div class="check-row" role="group" aria-labelledby="billing-warning-days-label">
+              @for (day of billingWarningDayOptions; track day) {
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    [id]="'warning-day-' + day"
+                    [name]="'warning-day-' + day"
+                    [ngModel]="billingForm().warningDays.includes(day)"
+                    (ngModelChange)="toggleWarningDay(day, $event)"
+                  />
+                  {{ day }} {{ day === 1 ? 'dia' : 'dias' }}
+                </label>
+              }
+            </div>
+          </div>
+
+          <label class="field">
+            <span>Carência antes de suspender (dias)</span>
+            <input
+              type="number"
+              name="graceDays"
+              min="0"
+              max="30"
+              step="1"
+              inputmode="numeric"
+              [ngModel]="billingForm().graceDays"
+              (ngModelChange)="updateBillingForm({ graceDays: $event })"
+            />
+          </label>
+
+          <label class="field">
+            <span>Canal padrão dos avisos</span>
+            <select
+              name="defaultChannel"
+              [ngModel]="billingForm().defaultChannel"
+              (ngModelChange)="updateBillingForm({ defaultChannel: $event })"
+            >
+              @for (option of billingChannelOptions; track option.value) {
+                <option [value]="option.value">{{ option.label }}</option>
+              }
+            </select>
+          </label>
+        </div>
+
+        <div class="form-actions">
+          <p class="form-note">
+            A régua roda todos os dias às 08h (horário de São Paulo). O aviso de 1 dia antes é
+            enviado como urgente: “Sua fatura vence amanhã”.
+          </p>
+          <button
+            type="submit"
+            class="btn-primary"
+            [disabled]="billingSaving()"
+            [attr.aria-busy]="billingSaving()"
+          >
+            {{ billingSaving() ? 'Salvando...' : 'Salvar parâmetros' }}
+          </button>
+        </div>
+      </form>
+    }
+  </section>
 
   @if (loading()) {
     <div class="plans-skeleton" aria-hidden="true">
@@ -420,5 +526,165 @@
         </form>
       }
     </section>
+  }
+
+  @if (announcementVisible()) {
+    <app-modal-dialog
+      labelledBy="announcement-title"
+      [busy]="announcementSending()"
+      (dismiss)="closeAnnouncement()"
+    >
+      <h2 id="announcement-title">Enviar comunicado</h2>
+      <p class="announcement-intro">
+        A mensagem aparece no sininho do lojista e/ou chega por e-mail, conforme o canal escolhido.
+      </p>
+
+      @if (announcementFormError(); as message) {
+        <p class="form-error" role="alert">{{ message }}</p>
+      }
+
+      @if (announcementConfirming()) {
+        <div class="announcement-confirm" role="group" aria-labelledby="announcement-confirm-title">
+          <h3 id="announcement-confirm-title">Confirmar envio</h3>
+          <dl class="announcement-summary">
+            <div>
+              <dt>Destinatários</dt>
+              <dd>{{ announcementAudienceLabel() }}</dd>
+            </div>
+            <div>
+              <dt>Canal</dt>
+              <dd>{{ announcementChannelLabel() }}</dd>
+            </div>
+            <div>
+              <dt>Título</dt>
+              <dd>{{ announcementForm().title }}</dd>
+            </div>
+          </dl>
+          <p class="announcement-confirm-note">
+            O envio não pode ser desfeito depois de confirmado.
+          </p>
+          <div class="form-actions">
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="cancelAnnouncementConfirmation()"
+              [disabled]="announcementSending()"
+            >
+              Voltar
+            </button>
+            <button
+              type="button"
+              class="btn-primary"
+              (click)="confirmSendAnnouncement()"
+              [disabled]="announcementSending()"
+            >
+              {{ announcementSending() ? 'Enviando...' : 'Confirmar envio' }}
+            </button>
+          </div>
+        </div>
+      } @else {
+        <div class="announcement-body">
+          <fieldset class="announcement-group">
+            <legend>Destinatários</legend>
+            @for (option of announcementAudienceOptions; track option.value) {
+              <label class="check">
+                <input
+                  type="radio"
+                  name="announcementAudience"
+                  [value]="option.value"
+                  [checked]="announcementForm().audience === option.value"
+                  (change)="updateAnnouncementForm({ audience: option.value })"
+                />
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+
+          @if (announcementNeedsSeller()) {
+            <div class="announcement-seller">
+              <label class="field">
+                <span>Buscar lojista</span>
+                <input
+                  type="search"
+                  name="announcementSellerSearch"
+                  autocomplete="off"
+                  placeholder="Nome, e-mail ou telefone"
+                  [ngModel]="announcementSellerSearch()"
+                  (ngModelChange)="searchAnnouncementStores($event)"
+                />
+              </label>
+
+              @if (announcementStores().length) {
+                <ul class="announcement-store-list" aria-label="Lojistas encontrados">
+                  @for (option of announcementStores(); track option.userId) {
+                    <li>
+                      <button
+                        type="button"
+                        class="announcement-store"
+                        [class.is-selected]="announcementForm().targetSellerUserId === option.userId"
+                        [attr.aria-pressed]="announcementForm().targetSellerUserId === option.userId"
+                        (click)="selectAnnouncementSeller(option)"
+                      >
+                        <span class="announcement-store-name">{{ option.label }}</span>
+                        <span class="announcement-store-email">{{ option.email ?? 'sem e-mail' }}</span>
+                      </button>
+                    </li>
+                  }
+                </ul>
+              } @else {
+                <p class="announcement-empty">Nenhum lojista encontrado para a busca.</p>
+              }
+            </div>
+          }
+
+          <fieldset class="announcement-group">
+            <legend>Canal</legend>
+            @for (option of announcementChannelOptions; track option.value) {
+              <label class="check">
+                <input
+                  type="radio"
+                  name="announcementChannel"
+                  [value]="option.value"
+                  [checked]="announcementForm().channel === option.value"
+                  (change)="updateAnnouncementForm({ channel: option.value })"
+                />
+                {{ option.label }}
+              </label>
+            }
+          </fieldset>
+
+          <label class="field">
+            <span>Título</span>
+            <input
+              type="text"
+              name="announcementTitle"
+              maxlength="120"
+              placeholder="Ex.: Manutenção programada no sábado"
+              [ngModel]="announcementForm().title"
+              (ngModelChange)="updateAnnouncementForm({ title: $event })"
+            />
+          </label>
+
+          <label class="field">
+            <span>Mensagem</span>
+            <textarea
+              name="announcementMessage"
+              rows="5"
+              maxlength="2000"
+              placeholder="Escreva o conteúdo completo do comunicado."
+              [ngModel]="announcementForm().message"
+              (ngModelChange)="updateAnnouncementForm({ message: $event })"
+            ></textarea>
+          </label>
+
+          <div class="form-actions">
+            <button type="button" class="btn-ghost" (click)="closeAnnouncement()">Cancelar</button>
+            <button type="button" class="btn-primary" (click)="requestSendAnnouncement()">
+              Revisar envio
+            </button>
+          </div>
+        </div>
+      }
+    </app-modal-dialog>
   }
 </section>

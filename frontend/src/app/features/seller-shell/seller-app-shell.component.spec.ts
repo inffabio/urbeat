@@ -47,6 +47,9 @@ describe('SellerAppShellComponent', () => {
       storeName: jest.fn(() => 'Loja Teste'),
       store: jest.fn(() => ({ isOpen: true, slug: 'loja-teste' })),
       unreadCount: jest.fn(() => 2),
+      notifications: jest.fn(() => []),
+      markAsRead: jest.fn(),
+      markAllAsRead: jest.fn(),
       ordersCount: jest.fn(() => 2),
       loading: jest.fn(() => false),
       soundEnabled: jest.fn(() => false),
@@ -511,6 +514,61 @@ describe('SellerAppShellComponent', () => {
       fixture.componentInstance.sidebarCollapsed.set(false);
       fixture.detectChanges();
       expect(ariaLabel()).toBeNull();
+    });
+  });
+
+  describe('notification bell', () => {
+    function bells(scope: string): HTMLElement[] {
+      return Array.from(fixture.nativeElement.querySelectorAll(`${scope} app-seller-notification-bell`)) as HTMLElement[];
+    }
+
+    it('mounts the real bell in the desktop sidebar and in the mobile topbar', () => {
+      fixture.detectChanges();
+
+      const [desktopBell] = bells('.desktop-sidebar');
+      const [mobileBell] = bells('.mobile-sidebar');
+      const [topbarBell] = bells('.mobile-topbar');
+
+      expect(desktopBell).toBeDefined();
+      expect(mobileBell).toBeDefined();
+      expect(topbarBell).toBeDefined();
+      // A sidebar azul pede o botão em vidro escuro; o topbar branco, o botão claro.
+      expect(desktopBell.classList.contains('is-dark')).toBe(true);
+      expect(mobileBell.classList.contains('is-dark')).toBe(true);
+      expect(topbarBell.classList.contains('is-dark')).toBe(false);
+    });
+
+    it('renders one bell per visible surface, never a placeholder badge', () => {
+      fixture.detectChanges();
+
+      expect(bells('.desktop-sidebar').length).toBe(1);
+      expect(bells('.mobile-topbar').length).toBe(1);
+      expect(fixture.nativeElement.querySelector('.sidebar-actions app-seller-notification-bell')).not.toBeNull();
+    });
+
+    it('hides the bell from the delegated administrator', () => {
+      adminSessionMock.session.mockReturnValue({
+        token: 'opaque-token',
+        contextId: 'context-1',
+        storeId: 'store-1',
+        storeName: 'Loja Teste',
+        storeSlug: 'loja-teste',
+        adminUserId: 'admin-1',
+        expiresAtUtc: '2026-11-16T12:30:00Z',
+        returnUrl: '/admin/lojas?page=2',
+      });
+      adminSessionMock.isAdminMode.mockReturnValue(true);
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelectorAll('app-seller-notification-bell')).toHaveLength(0);
+    });
+
+    it('stays out of the detached orders window', async () => {
+      const router = TestBed.inject(Router);
+      await router.navigateByUrl('/app/pedidos-separados');
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.querySelectorAll('app-seller-notification-bell')).toHaveLength(0);
     });
   });
 

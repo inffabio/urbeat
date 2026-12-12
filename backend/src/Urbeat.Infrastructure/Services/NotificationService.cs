@@ -49,15 +49,18 @@ public sealed partial class NotificationService : INotificationService
         Guid sellerUserId,
         CancellationToken cancellationToken = default)
     {
+        const int pageSize = 50;
+
         var notifications = await _dbContext.Notifications
             .AsNoTracking()
             .Where(x => x.RecipientUserId == sellerUserId)
             .OrderByDescending(x => x.CreatedAtUtc)
-            .Take(50)
+            .Take(pageSize)
             .Select(x => new SellerNotificationResponseDto
             {
                 Id = x.Id,
                 OrderId = x.OrderId,
+                Source = SellerNotificationSource.Order,
                 Type = x.Type,
                 Title = x.Title,
                 Message = x.Message,
@@ -66,11 +69,83 @@ public sealed partial class NotificationService : INotificationService
             })
             .ToListAsync(cancellationToken);
 
+        var inboxItems = await _dbContext.SellerInboxItems
+            .AsNoTracking()
+            .Where(x => x.RecipientUserId == sellerUserId
+                && x.Channel != NotificationChannel.Email)
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Take(pageSize)
+            .Select(x => new SellerNotificationResponseDto
+            {
+                Id = x.Id,
+                OrderId = null,
+                Source = x.Kind == SellerInboxItemKind.Billing
+                    ? SellerNotificationSource.Billing
+                    : SellerNotificationSource.Announcement,
+                Type = null,
+                Title = x.Title,
+                Message = x.Message,
+                LinkUrl = x.LinkUrl,
+                IsRead = x.IsRead,
+                CreatedAtUtc = x.CreatedAtUtc
+            })
+            .ToListAsync(cancellationToken);
+
+        var items = notifications
+            .Concat(inboxItems)
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Take(pageSize)
+            .ToList();
+
+        // O contador é exato: soma as duas fontes inteiras, não apenas a página devolvida.
+        // O canal E-mail não aparece no sininho e por isso não conta para o badge.
+        var unreadNotifications = await _dbContext.Notifications
+            .CountAsync(x => x.RecipientUserId == sellerUserId && !x.IsRead, cancellationToken);
+        var unreadInboxItems = await _dbContext.SellerInboxItems
+            .CountAsync(x => x.RecipientUserId == sellerUserId
+                && x.Channel != NotificationChannel.Email
+                && !x.IsRead, cancellationToken);
+
         return new SellerNotificationsResponseDto
         {
-            UnreadCount = notifications.Count(x => !x.IsRead),
-            Items = notifications
+            UnreadCount = unreadNotifications + unreadInboxItems,
+            Items = items
         };
+    }
+
+    public async Task MarkAllSellerNotificationsAsReadAsync(
+        Guid sellerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+
+        var notifications = await _dbContext.Notifications
+            .Where(x => x.RecipientUserId == sellerUserId && !x.IsRead)
+            .ToListAsync(cancellationToken);
+
+        foreach (var notification in notifications)
+        {
+            notification.IsRead = true;
+            notification.ReadAtUtc = now;
+        }
+
+        var inboxItems = await _dbContext.SellerInboxItems
+            .Where(x => x.RecipientUserId == sellerUserId
+                && x.Channel != NotificationChannel.Email
+                && !x.IsRead)
+            .ToListAsync(cancellationToken);
+
+        foreach (var inboxItem in inboxItems)
+        {
+            inboxItem.MarkAsRead(now);
+        }
+
+        if (notifications.Count == 0 && inboxItems.Count == 0)
+        {
+            return;
+        }
+
+        await _dbContext.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<bool> MarkAsReadAsync(Guid notificationId, Guid recipientUserId, CancellationToken cancellationToken = default)
@@ -78,10 +153,22 @@ public sealed partial class NotificationService : INotificationService
         var notification = await _dbContext.Notifications
             .SingleOrDefaultAsync(x => x.Id == notificationId && x.RecipientUserId == recipientUserId, cancellationToken);
 
-        if (notification is null) return false;
+        if (notification is not null)
+        {
+            notification.IsRead = true;
+            notification.ReadAtUtc = DateTime.UtcNow;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            return true;
+        }
 
-        notification.IsRead = true;
-        notification.ReadAtUtc = DateTime.UtcNow;
+        var inboxItem = await _dbContext.SellerInboxItems
+            .SingleOrDefaultAsync(x => x.Id == notificationId
+                && x.RecipientUserId == recipientUserId
+                && x.Channel != NotificationChannel.Email, cancellationToken);
+
+        if (inboxItem is null) return false;
+
+        inboxItem.MarkAsRead(DateTime.UtcNow);
         await _dbContext.SaveChangesAsync(cancellationToken);
         return true;
     }

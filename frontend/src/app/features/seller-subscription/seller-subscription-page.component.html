@@ -86,6 +86,53 @@
       </div>
     </section>
 
+    <div class="content-card seller-panel due-day-panel" aria-labelledby="due-day-heading">
+      <div class="content-head seller-panel-header">
+        <div>
+          <h2 id="due-day-heading">Dia de vencimento preferencial</h2>
+          <p class="section-copy">
+            Escolha o dia do mês em que a mensalidade deve vencer. Se houver uma cobrança em aberto ainda não vencida,
+            ela acompanha o novo dia; faturas já vencidas mantêm a data original.
+          </p>
+        </div>
+      </div>
+
+      <div class="due-day-form">
+        <label class="field-label" for="due-day-select">Dia do mês (1 a 28)</label>
+        <div class="due-day-row">
+          <select
+            id="due-day-select"
+            class="field-input due-day-select"
+            aria-describedby="due-day-hint"
+            (change)="onDueDayChange($event)"
+          >
+            @for (day of dueDayOptions; track day) {
+              <option [value]="day" [selected]="day === dueDaySelection()">Dia {{ day }}</option>
+            }
+          </select>
+          <button
+            id="due-day-save"
+            type="button"
+            class="seller-primary-button due-day-save"
+            [disabled]="dueDaySelection() === null || dueDaySaving()"
+            [attr.aria-busy]="dueDaySaving()"
+            (click)="saveDueDay()"
+          >
+            {{ dueDaySaving() ? 'Salvando…' : 'Salvar dia' }}
+          </button>
+        </div>
+        <p id="due-day-hint" class="field-hint">
+          A partir do dia 29 a cobrança ficaria sem data em alguns meses, por isso o limite é o dia 28.
+        </p>
+        @if (dueDayNotice(); as notice) {
+          <p id="due-day-notice" class="notice is-success due-day-notice" role="status">{{ notice }}</p>
+        }
+        @if (dueDayError(); as message) {
+          <p id="due-day-error" class="warning-card is-danger due-day-error" role="alert">{{ message }}</p>
+        }
+      </div>
+    </div>
+
     @if (paymentSuccess(); as success) {
       <div class="notice is-success payment-success" role="status">{{ success }}</div>
     }

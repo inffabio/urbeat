@@ -30,6 +30,7 @@ import {
 import { AuthService } from '../../core/services/auth.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
 import { AdminStoreBannerComponent } from '../../shared/components/admin-store-banner/admin-store-banner.component';
+import { SellerNotificationBellComponent } from './seller-notification-bell.component';
 import { SellerShellFacade } from './seller-shell.facade';
 
 addIcons({
@@ -64,6 +65,7 @@ addIcons({
     RouterModule,
     RouterOutlet,
     AdminStoreBannerComponent,
+    SellerNotificationBellComponent,
   ],
   templateUrl: './seller-app-shell.component.html',
   styleUrl: './seller-app-shell.component.scss',

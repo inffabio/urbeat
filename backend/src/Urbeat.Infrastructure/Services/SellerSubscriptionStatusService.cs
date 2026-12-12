@@ -4,6 +4,7 @@ using Urbeat.Domain.Entities;
 using Urbeat.Domain.Services;
 using Urbeat.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Urbeat.Infrastructure.Services;
@@ -312,6 +313,17 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             entity.MarkAsUpdated();
         }
 
+        // A régua de avisos lê o vencimento do status, e o e-mail lê o da assinatura: os dois
+        // precisam andar juntos, como já acontece no webhook, na conciliação e no contrato.
+        // Divergir as datas faz o aviso nascer com um vencimento e o e-mail sair com outro.
+        var subscription = await _dbContext.SellerSubscriptions
+            .SingleOrDefaultAsync(x => x.SellerUserId == request.SellerUserId, cancellationToken);
+
+        if (subscription is not null)
+        {
+            subscription.NextBillingDateUtc = request.NextDueDateUtc;
+        }
+
         await _efUnitOfWork.SaveChangesAsync(cancellationToken);
     }
 
@@ -449,6 +461,7 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
             CurrentCharge = currentCharge,
             BillingStatus = currentStatus,
             NextDueDateUtc = nextDueDate,
+            PreferredDueDay = subscription?.PreferredDueDay,
             LastChargeStatus = BuildLastChargeStatus(
                 currentStatus,
                 isTrialActive,
@@ -465,6 +478,166 @@ public sealed class SellerSubscriptionStatusService : ISellerSubscriptionStatusS
                 currentCharge,
                 storeBlocked)
         };
+    }
+
+    public async Task<SellerSubscriptionDueDayUpdateResultDto> UpdateMyDueDayAsync(
+        Guid sellerUserId,
+        int preferredDueDay,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (preferredDueDay < SubscriptionBillingCalculator.MinPreferredDueDay
+            || preferredDueDay > SubscriptionBillingCalculator.MaxPreferredDueDay)
+        {
+            return new SellerSubscriptionDueDayUpdateResultDto
+            {
+                Outcome = SellerDueDayUpdateOutcome.InvalidDueDay,
+                PreferredDueDay = preferredDueDay
+            };
+        }
+
+        IDbContextTransaction? transaction = null;
+        if (_dbContext.Database.IsRelational())
+        {
+            transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+            await AcquireLockAsync($"seller-due-day:{sellerUserId}", cancellationToken);
+        }
+
+        try
+        {
+            var subscription = await _dbContext.SellerSubscriptions
+                .SingleOrDefaultAsync(x => x.SellerUserId == sellerUserId, cancellationToken);
+
+            if (subscription is null)
+            {
+                return new SellerSubscriptionDueDayUpdateResultDto
+                {
+                    Outcome = SellerDueDayUpdateOutcome.SubscriptionNotFound,
+                    PreferredDueDay = preferredDueDay
+                };
+            }
+
+            // A cobrança em aberto mais antiga é a que a régua cobra: é ela que
+            // precisa acompanhar o novo dia quando ainda não venceu.
+            var openCharge = await _dbContext.SellerSubscriptionCharges
+                .Where(x => x.SellerUserId == sellerUserId
+                            && x.Status != SellerSubscriptionChargeStatus.Paid
+                            && x.Status != SellerSubscriptionChargeStatus.Cancelled)
+                .OrderBy(x => x.DueDateUtc)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (openCharge is { Status: SellerSubscriptionChargeStatus.Pending, GatewayPaymentId: not null })
+            {
+                // Existe pagamento iniciado no gateway: mover o vencimento agora
+                // conflitaria com o que o Mercado Pago está processando.
+                return new SellerSubscriptionDueDayUpdateResultDto
+                {
+                    Outcome = SellerDueDayUpdateOutcome.PaymentInProgress,
+                    PreferredDueDay = subscription.PreferredDueDay ?? preferredDueDay
+                };
+            }
+
+            var now = DateTime.UtcNow;
+            var todayLocal = SaoPauloCalendar.GetLocalDate(now);
+            var previousDueDateUtc = openCharge?.DueDateUtc;
+            var chargeMoved = false;
+
+            subscription.PreferredDueDay = preferredDueDay;
+
+            if (openCharge is not null
+                && SaoPauloCalendar.GetLocalDate(openCharge.DueDateUtc) >= todayLocal)
+            {
+                var newDueLocal = SubscriptionBillingCalculator.CalculateDueDayLocalDate(todayLocal, preferredDueDay);
+                var newDueUtc = SaoPauloCalendar.StartOfDayUtc(newDueLocal);
+
+                if (newDueUtc != openCharge.DueDateUtc)
+                {
+                    openCharge.DueDateUtc = newDueUtc;
+                    openCharge.BillingPeriodStartUtc = newDueUtc;
+                    openCharge.BillingPeriodEndUtc = SubscriptionBillingCalculator.CalculatePeriodEndUtc(
+                        newDueUtc,
+                        openCharge.BillingPeriod);
+                    openCharge.ConcurrencyStamp = Guid.CreateVersion7();
+                    chargeMoved = true;
+                }
+            }
+
+            // O vencimento exibido segue a preferência mesmo sem cobrança aberta para mover:
+            // só uma fatura já vencida fica onde está ("futura move, vencida fica").
+            // Quando a cobrança foi movida acima, este valor já é o novo.
+            var displayDueUtc = openCharge?.DueDateUtc ?? subscription.NextBillingDateUtc;
+
+            if (SaoPauloCalendar.GetLocalDate(displayDueUtc) >= todayLocal)
+            {
+                displayDueUtc = SaoPauloCalendar.StartOfDayUtc(
+                    SubscriptionBillingCalculator.CalculateDueDayLocalDate(todayLocal, preferredDueDay));
+            }
+
+            if (openCharge is null || displayDueUtc != previousDueDateUtc)
+            {
+                var status = await _dbContext.SellerSubscriptionStatuses
+                    .SingleOrDefaultAsync(x => x.SellerUserId == sellerUserId, cancellationToken);
+
+                if (status is not null)
+                {
+                    status.NextDueDateUtc = displayDueUtc;
+                }
+
+                subscription.NextBillingDateUtc = displayDueUtc;
+            }
+
+            await _dbContext.AuditLogs.AddAsync(new AuditLog
+            {
+                UserId = sellerUserId,
+                Event = "SellerSubscriptionDueDayUpdated",
+                Entity = nameof(SellerSubscription),
+                EntityId = subscription.Id,
+                Description = chargeMoved
+                    ? $"Preferred due day changed to {preferredDueDay}; open charge moved from {previousDueDateUtc:O} to {openCharge!.DueDateUtc:O}."
+                    : $"Preferred due day changed to {preferredDueDay}; no open charge was moved.",
+                IpAddress = ipAddress
+            }, cancellationToken);
+
+            try
+            {
+                await _efUnitOfWork.SaveChangesAsync(cancellationToken);
+
+                if (transaction is not null)
+                {
+                    await transaction.CommitAsync(cancellationToken);
+                }
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                }
+
+                _dbContext.ChangeTracker.Clear();
+                return new SellerSubscriptionDueDayUpdateResultDto
+                {
+                    Outcome = SellerDueDayUpdateOutcome.PaymentInProgress,
+                    PreferredDueDay = preferredDueDay
+                };
+            }
+
+            return new SellerSubscriptionDueDayUpdateResultDto
+            {
+                Outcome = SellerDueDayUpdateOutcome.Updated,
+                PreferredDueDay = preferredDueDay,
+                MovedChargeId = chargeMoved ? openCharge!.Id : null,
+                PreviousDueDateUtc = chargeMoved ? previousDueDateUtc : null,
+                DueDateUtc = openCharge?.DueDateUtc
+            };
+        }
+        finally
+        {
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
     }
 
     public async Task<IReadOnlyList<SellerSubscriptionChargeHistoryItemDto>> ListMyChargeHistoryAsync(
