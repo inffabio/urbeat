@@ -80,8 +80,31 @@ export class AppUpdateService implements OnDestroy {
   private initialCheckFallbackHandle: ReturnType<typeof setTimeout> | null = null;
   private periodicHandle: ReturnType<typeof setInterval> | null = null;
   private readonly onVisibilityChange = (): void => {
-    if (this.document.visibilityState === 'visible') this.checkForUpdate();
+    if (this.destroyed || this.document.visibilityState !== 'visible') return;
+    if (!this.isOnline()) {
+      // Offline is not a failed check; drop the stale retry notice until the network returns.
+      if (this.notice() === 'check-error') this.notice.set(null);
+      return;
+    }
+    this.checkForUpdate();
   };
+  private readonly onOnline = (): void => {
+    if (this.destroyed || !this.isOnline()) return;
+    if (this.notice() === 'check-error') this.notice.set(null);
+    if (!this.initialCheckStarted) {
+      void this.runInitialCheck();
+      return;
+    }
+    this.checkForUpdate();
+  };
+
+  private isOnline(): boolean {
+    return this.document.defaultView?.navigator?.onLine !== false;
+  }
+
+  private isVisible(): boolean {
+    return this.document.visibilityState !== 'hidden';
+  }
 
   init(): void {
     if (this.started || this.destroyed || !this.swUpdate.isEnabled || Capacitor.isNativePlatform()) return;
@@ -100,12 +123,14 @@ export class AppUpdateService implements OnDestroy {
       this.subscriptions.add(this.stability.pipe(filter(Boolean), take(1)).subscribe(() => void this.runInitialCheck()));
       this.periodicHandle = setInterval(() => this.checkForUpdate(), PERIODIC_UPDATE_CHECK_MS);
       this.document.addEventListener('visibilitychange', this.onVisibilityChange);
+      this.document.defaultView?.addEventListener?.('online', this.onOnline);
     });
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
     this.document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.document.defaultView?.removeEventListener?.('online', this.onOnline);
     this.subscriptions.unsubscribe();
     if (this.initialCheckFallbackHandle !== null) clearTimeout(this.initialCheckFallbackHandle);
     if (this.periodicHandle !== null) clearInterval(this.periodicHandle);
@@ -133,7 +158,7 @@ export class AppUpdateService implements OnDestroy {
   }
 
   private async runInitialCheck(): Promise<void> {
-    if (this.initialCheckStarted || this.destroyed) return;
+    if (this.initialCheckStarted || this.destroyed || !this.isOnline()) return;
     this.initialCheckStarted = true;
     if (this.initialCheckFallbackHandle !== null) clearTimeout(this.initialCheckFallbackHandle);
     const ready = this.document.defaultView?.navigator?.serviceWorker?.ready;
@@ -143,11 +168,11 @@ export class AppUpdateService implements OnDestroy {
         ready.then(() => { clearTimeout(timeout); resolve(); }, () => { clearTimeout(timeout); resolve(); });
       });
     }
-    this.checkForUpdate();
+    if (this.isOnline()) this.checkForUpdate();
   }
 
   private checkForUpdate(): void {
-    if (this.destroyed || this.checkInFlight) return;
+    if (this.destroyed || this.checkInFlight || !this.isVisible() || !this.isOnline()) return;
     // SwUpdate returns the same promise while a check is pending. A timeout
     // cannot cancel it; retain the lock until the original promise settles.
     this.checkInFlight = true;
@@ -156,7 +181,7 @@ export class AppUpdateService implements OnDestroy {
       check = this.swUpdate.checkForUpdate();
     } catch {
       this.checkInFlight = false;
-      if (!this.notice()) this.notice.set('check-error');
+      if (this.isOnline() && !this.notice()) this.notice.set('check-error');
       return;
     }
     check.then(() => {
@@ -164,7 +189,7 @@ export class AppUpdateService implements OnDestroy {
       if (!this.destroyed && this.notice() === 'check-error') this.notice.set(null);
     }, () => {
       this.checkInFlight = false;
-      if (!this.destroyed && !this.notice()) this.notice.set('check-error');
+      if (!this.destroyed && this.isOnline() && !this.notice()) this.notice.set('check-error');
     });
   }
 }

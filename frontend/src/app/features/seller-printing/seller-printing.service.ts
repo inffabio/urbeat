@@ -1,6 +1,7 @@
-﻿import { HttpClient, HttpHeaders } from '@angular/common/http';
+﻿import { HttpClient, HttpContext, HttpHeaders } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { SKIP_GLOBAL_ERROR_TOAST } from '../../core/interceptors/server-access.context';
 import { detectPlatform } from '../../core/utils/platform.helper';
 import { ApiService } from '../../core/services/api.service';
 import { OrderService } from '../../core/services/order.service';
@@ -221,7 +222,10 @@ export class SellerPrintingService {
   /** Reads who is paired to this store and whether the device polled inside the online window. */
   async loadAgentStatus(): Promise<void> {
     try {
-      this.agentStatus.set(await firstValueFrom(this.api.get<PrintAgentStatus>('/api/seller/printing/agent/status')));
+      const context = new HttpContext().set(SKIP_GLOBAL_ERROR_TOAST, true);
+      this.agentStatus.set(await firstValueFrom(
+        this.api.get<PrintAgentStatus>('/api/seller/printing/agent/status', undefined, context),
+      ));
       this.agentError.set(null);
     } catch {
       this.agentStatus.set(null);

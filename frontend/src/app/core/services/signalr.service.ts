@@ -1,8 +1,8 @@
 import { Injectable, inject, signal, computed, effect } from '@angular/core';
 import * as signalR from '@microsoft/signalr';
 import { resolveApiOrigin } from '../utils/api-base-url';
-import { AuthService } from './auth.service';
-import { isCustomer } from '../utils/jwt.helper';
+import { AuthService, TOKEN_EXPIRY_SKEW_MS } from './auth.service';
+import { isCustomer, isTokenExpired } from '../utils/jwt.helper';
 
 export type HubType = 'customer' | 'seller';
 
@@ -61,7 +61,11 @@ export class SignalRService {
 
     const connection = new signalR.HubConnectionBuilder()
       .withUrl(url, {
-        accessTokenFactory: () => this.authService.getToken() || '',
+        accessTokenFactory: () => {
+          const token = this.authService.getToken();
+          if (!token || isTokenExpired(token, TOKEN_EXPIRY_SKEW_MS)) return '';
+          return token;
+        },
         skipNegotiation: true,
         transport: signalR.HttpTransportType.WebSockets,
       })

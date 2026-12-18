@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { Observable, throwError, of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
+import { SKIP_GLOBAL_ERROR_TOAST } from '../../core/interceptors/server-access.context';
 import { OrderService } from '../../core/services/order.service';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
@@ -1037,6 +1038,16 @@ describe('SellerPrintingService', () => {
         isOnline: true,
       }));
       expect(service.agentError()).toBeNull();
+    });
+
+    it('reads the agent status without triggering the global error toast', async () => {
+      apiServiceMock.get.mockReturnValue(of({ paired: false, isOnline: false }));
+
+      const service = TestBed.inject(SellerPrintingService);
+      await service.loadAgentStatus();
+
+      const context = apiServiceMock.get.mock.calls[0][2];
+      expect(context?.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
     });
 
     it('reports an unknown state instead of "not paired" when the status read fails', async () => {

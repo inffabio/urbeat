@@ -18,14 +18,20 @@ describe('AppUpdateService', () => {
   let reload: jest.Mock;
   let documentMock: { visibilityState: string; defaultView: unknown; addEventListener: jest.Mock; removeEventListener: jest.Mock };
   let visibility: () => void;
+  let online: () => void;
   let service: AppUpdateService;
 
-  function setup(enabled = true, ready: Promise<unknown> = Promise.resolve()): void {
+  function setup(enabled = true, ready: Promise<unknown> = Promise.resolve(), isOnline = true): void {
     events = new Subject(); unrecoverable = new Subject(); navigation = new Subject(); stable = new Subject();
     check = jest.fn().mockResolvedValue(false); activate = jest.fn().mockResolvedValue(true); reload = jest.fn();
     documentMock = {
-      visibilityState: 'hidden',
-      defaultView: { location: { reload }, navigator: { serviceWorker: { ready } } },
+      visibilityState: 'visible',
+      defaultView: {
+        location: { reload },
+        navigator: { serviceWorker: { ready }, onLine: isOnline },
+        addEventListener: jest.fn((name: string, listener: () => void) => { if (name === 'online') online = listener; }),
+        removeEventListener: jest.fn(),
+      },
       addEventListener: jest.fn((name: string, listener: () => void) => { if (name === 'visibilitychange') visibility = listener; }),
       removeEventListener: jest.fn(),
     };
@@ -35,6 +41,10 @@ describe('AppUpdateService', () => {
       { provide: DOCUMENT, useValue: documentMock },
     ] });
     service = TestBed.inject(AppUpdateService); service.init();
+  }
+
+  function setOnline(isOnline: boolean): void {
+    (documentMock.defaultView as { navigator: { onLine: boolean } }).navigator.onLine = isOnline;
   }
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => { TestBed.resetTestingModule(); jest.clearAllTimers(); jest.useRealTimers(); jest.restoreAllMocks(); });
@@ -143,5 +153,72 @@ describe('AppUpdateService', () => {
     let resolve!: () => void; setup(true, new Promise<void>((done) => { resolve = done; })); stable.next(true); await flush();
     service.ngOnDestroy(); resolve(); await flush(); events.next(VERSION_READY);
     expect(check).not.toHaveBeenCalled(); expect(service.notice()).toBeNull(); expect(documentMock.removeEventListener).toHaveBeenCalled();
+    const defaultView = documentMock.defaultView as { removeEventListener: jest.Mock };
+    expect(defaultView.removeEventListener).toHaveBeenCalledWith('online', expect.any(Function));
+  });
+
+  it('defers the initial check until the browser is back online', async () => {
+    setup(true, Promise.resolve(), false);
+    stable.next(true); await flush();
+    jest.advanceTimersByTime(INITIAL_UPDATE_CHECK_FALLBACK_MS); await flush();
+    expect(check).not.toHaveBeenCalled();
+
+    setOnline(true);
+    online();
+    await flush();
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not check on visibility or periodic ticks while offline', async () => {
+    setup();
+    setOnline(false);
+    documentMock.visibilityState = 'visible';
+    visibility(); await flush();
+    jest.advanceTimersByTime(PERIODIC_UPDATE_CHECK_MS * 2); await flush();
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('does not raise the check-error notice for a failure that happened while offline', async () => {
+    let reject!: (error: Error) => void;
+    setup(); check.mockReturnValueOnce(new Promise<boolean>((_, fail) => { reject = fail; }));
+    stable.next(true); await flush();
+    jest.advanceTimersByTime(SERVICE_WORKER_READY_TIMEOUT_MS); await flush();
+    expect(check).toHaveBeenCalledTimes(1);
+
+    setOnline(false);
+    reject(new Error('offline')); await flush();
+    expect(service.notice()).toBeNull();
+  });
+
+  it('does not check for updates while the tab is hidden', async () => {
+    setup();
+    documentMock.visibilityState = 'hidden';
+    stable.next(true); await flush();
+    jest.advanceTimersByTime(INITIAL_UPDATE_CHECK_FALLBACK_MS); await flush();
+    jest.advanceTimersByTime(PERIODIC_UPDATE_CHECK_MS * 2); await flush();
+    expect(check).not.toHaveBeenCalled();
+
+    documentMock.visibilityState = 'visible';
+    visibility(); await flush();
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a stale check-error notice and retries when the browser reconnects', async () => {
+    setup();
+    check.mockRejectedValueOnce(new Error('offline'));
+    stable.next(true); await flush();
+    expect(service.notice()).toBe('check-error');
+    check.mockResolvedValue(false);
+
+    setOnline(false);
+    documentMock.visibilityState = 'visible';
+    visibility(); await flush();
+    jest.advanceTimersByTime(PERIODIC_UPDATE_CHECK_MS); await flush();
+    expect(check).toHaveBeenCalledTimes(1);
+
+    setOnline(true);
+    online(); await flush();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(service.notice()).toBeNull();
   });
 });

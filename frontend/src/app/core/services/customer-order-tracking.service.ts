@@ -1,8 +1,12 @@
+import { DOCUMENT } from '@angular/common';
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { OrderService } from './order.service';
 import { SignalRService } from './signalr.service';
-import { AuthService } from './auth.service';
+import { AuthService, CustomerRefreshIdentityError, TOKEN_EXPIRY_SKEW_MS } from './auth.service';
+import { SessionExpiryService } from './session-expiry.service';
+import { isTokenExpired, resolveTokenRole } from '../utils/jwt.helper';
+import { isAuthRejection } from '../utils/http-error.helper';
 import { OrderDetails } from '../../shared/models/order.model';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
@@ -35,6 +39,8 @@ export class CustomerOrderTrackingService {
   private readonly orders = inject(OrderService);
   private readonly signalR = inject(SignalRService);
   private readonly auth = inject(AuthService);
+  private readonly sessionExpiry = inject(SessionExpiryService);
+  private readonly document = inject(DOCUMENT);
 
   readonly trackedOrders = signal<OrderDetails[]>([]);
   readonly unavailableOrderIds = signal<string[]>([]);
@@ -59,8 +65,11 @@ export class CustomerOrderTrackingService {
   private readonly recoveringOrders = new Set<string>();
   private pollingTimer: ReturnType<typeof setInterval> | null = null;
   private recoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private tokenRenewalRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldPoll = false;
   private started = false;
+  private activated = false;
+  private tokenRenewalInFlight = false;
   private lifecycleGeneration = 0;
   private hubConnected = false;
   private awaitingReconnect = false;
@@ -68,6 +77,27 @@ export class CustomerOrderTrackingService {
   private customerNotificationListener?: (data: CustomerNotificationEvent) => void;
   private customerStateUnsubscribe?: () => void;
   private tokenSubscription?: Subscription;
+  private readonly onOnline = (): void => this.resumeAfterConnectivity();
+  private readonly onVisibilityChange = (): void => {
+    if (this.document.visibilityState === 'hidden') {
+      this.clearTokenRenewalRetry();
+      return;
+    }
+    this.resumeAfterConnectivity();
+  };
+
+  private isOnline(): boolean {
+    return this.document.defaultView?.navigator?.onLine !== false;
+  }
+
+  private isTabVisible(): boolean {
+    return this.document.visibilityState !== 'hidden';
+  }
+
+  private hasUsableToken(): boolean {
+    const token = this.auth.token();
+    return !!token && !isTokenExpired(token, TOKEN_EXPIRY_SKEW_MS);
+  }
 
   private isTerminal(order: OrderDetails): boolean {
     return order.status === OrderStatus.Cancelled
@@ -129,6 +159,11 @@ export class CustomerOrderTrackingService {
 
   refresh(orderId: string, options?: { background?: boolean }): void {
     if (!this.auth.token()) return;
+    if (!this.isOnline() || !this.isTabVisible()) return;
+    if (!this.hasUsableToken()) {
+      this.renewTokenSilently();
+      return;
+    }
     const sequence = (this.requestSequence.get(orderId) ?? 0) + 1;
     this.requestSequence.set(orderId, sequence);
     const generation = this.requestGeneration.get(orderId) ?? 0;
@@ -180,6 +215,9 @@ export class CustomerOrderTrackingService {
           this.markUnavailable(orderId);
           return;
         }
+        // A request that fails while the tab is hidden or offline is not retried in the
+        // background; the next resume reconciles every tracked order once.
+        if (!this.isOnline() || !this.isTabVisible()) return;
         this.startRecoveryPolling(orderId);
       },
     });
@@ -191,6 +229,8 @@ export class CustomerOrderTrackingService {
 
     this.registerListener();
     this.subscribeToToken();
+    this.document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.document.defaultView?.addEventListener?.('online', this.onOnline);
 
     if (this.auth.token()) {
       await this.activate();
@@ -210,8 +250,19 @@ export class CustomerOrderTrackingService {
   }
 
   private async activate(): Promise<void> {
+    if (!this.started) return;
+    if (!this.isOnline() || !this.isTabVisible()) return;
+    const token = this.auth.token();
+    if (!token) return;
+    if (isTokenExpired(token, TOKEN_EXPIRY_SKEW_MS)) {
+      this.renewTokenSilently();
+      return;
+    }
+
     const generation = ++this.lifecycleGeneration;
     this.awaitingReconnect = false;
+    this.activated = true;
+    this.clearTokenRenewalRetry();
 
     const storedIds = this.readStoredIds();
     this.setTrackedIds(storedIds);
@@ -229,6 +280,80 @@ export class CustomerOrderTrackingService {
     }
   }
 
+  private renewTokenSilently(): void {
+    if (this.tokenRenewalInFlight) return;
+    this.clearTokenRenewalRetry();
+    const token = this.auth.token();
+    // Order tracking only renews a customer session; seller/admin credentials are handled by
+    // their own surfaces and the HTTP interceptor.
+    if (!token || resolveTokenRole(token) !== 'Customer') return;
+    this.tokenRenewalInFlight = true;
+    // Raw HTTP renewal: a network failure (status 0), timeout or 5xx must not sign the customer
+    // out. Only a real auth rejection or a credential belonging to another identity ends the
+    // session, through the same centralized expiry flow used by the interceptor.
+    this.auth.refreshCustomerToken().subscribe({
+      next: () => {
+        this.tokenRenewalInFlight = false;
+      },
+      error: (error: unknown) => {
+        this.tokenRenewalInFlight = false;
+        if (error instanceof CustomerRefreshIdentityError || isAuthRejection(error)) {
+          this.reset();
+          this.sessionExpiry.expireSession();
+          return;
+        }
+        this.scheduleTokenRenewalRetry();
+      },
+    });
+  }
+
+  /**
+   * A non-auth renewal failure (5xx, timeout, network) leaves the session intact but does not
+   * activate tracking; retry on its own cadence while the tab can still make requests, so a
+   * transient outage does not freeze tracking until the next visibility/online event.
+   */
+  private scheduleTokenRenewalRetry(): void {
+    this.clearTokenRenewalRetry();
+    if (!this.started || !this.isOnline() || !this.isTabVisible()) return;
+    this.tokenRenewalRetryTimer = setTimeout(() => {
+      this.tokenRenewalRetryTimer = null;
+      if (!this.started || !this.isOnline() || !this.isTabVisible()) return;
+      if (this.hasUsableToken()) {
+        if (!this.activated) void this.activate();
+        return;
+      }
+      this.renewTokenSilently();
+    }, POLL_INTERVAL_MS);
+  }
+
+  private clearTokenRenewalRetry(): void {
+    if (this.tokenRenewalRetryTimer) {
+      clearTimeout(this.tokenRenewalRetryTimer);
+      this.tokenRenewalRetryTimer = null;
+    }
+  }
+
+  /**
+   * Called when the tab becomes visible or the network returns. While hidden or offline
+   * nothing is requested, so the first resume either starts tracking or re-reads every
+   * order that can still change.
+   */
+  private resumeAfterConnectivity(): void {
+    if (!this.started) return;
+    if (!this.isOnline() || !this.isTabVisible()) return;
+    const token = this.auth.token();
+    if (!token) return;
+    if (isTokenExpired(token, TOKEN_EXPIRY_SKEW_MS)) {
+      this.renewTokenSilently();
+      return;
+    }
+    if (!this.activated) {
+      void this.activate();
+      return;
+    }
+    this.reconcileAfterReconnect();
+  }
+
   private clearForLogout(): void {
     this.trackedOrders.set([]);
     this.setTrackedIds([]);
@@ -244,8 +369,11 @@ export class CustomerOrderTrackingService {
     this.recoveringOrders.clear();
     this.clearPolling();
     this.clearRecoveryTimer();
+    this.clearTokenRenewalRetry();
     this.hubConnected = false;
     this.awaitingReconnect = false;
+    this.activated = false;
+    this.tokenRenewalInFlight = false;
     this.lifecycleGeneration++;
     this.signalR.stopCustomerHub();
   }
@@ -254,9 +382,14 @@ export class CustomerOrderTrackingService {
     this.started = false;
     this.hubConnected = false;
     this.awaitingReconnect = false;
+    this.activated = false;
+    this.tokenRenewalInFlight = false;
     this.lifecycleGeneration++;
+    this.document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.document.defaultView?.removeEventListener?.('online', this.onOnline);
     this.clearPolling();
     this.clearRecoveryTimer();
+    this.clearTokenRenewalRetry();
     this.recoveringOrders.clear();
     this.statusVersion.clear();
     this.eventVersion.clear();

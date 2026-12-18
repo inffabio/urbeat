@@ -1,6 +1,7 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpContext, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { SKIP_GLOBAL_ERROR_TOAST } from '../interceptors/server-access.context';
 import {
   NotificationType,
   SellerNotificationSource,
@@ -23,6 +24,16 @@ describe('SellerNotificationService', () => {
 
   afterEach(() => {
     httpMock.verify();
+  });
+
+  it('should forward the HttpContext to the list request', () => {
+    const context = new HttpContext().set(SKIP_GLOBAL_ERROR_TOAST, true);
+
+    service.list(context).subscribe();
+
+    const req = httpMock.expectOne('/api/seller/notifications');
+    expect(req.request.context.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
+    req.flush({ unreadCount: 0, items: [] });
   });
 
   it('should list seller notifications', () => {

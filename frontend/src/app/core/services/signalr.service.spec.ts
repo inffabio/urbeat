@@ -816,6 +816,42 @@ describe('SignalRService', () => {
     expect(lastWithUrlOptions!.accessTokenFactory!()).toBe('customer-token');
   });
 
+  it('returns the valid current JWT through the access token factory', async () => {
+    const connection = createConnectionMock(Promise.resolve());
+    mockBuild.mockReturnValue(connection);
+    const service = TestBed.inject(SignalRService);
+    const validToken = encodeTokenPayload({ role: 'Customer', exp: Math.floor(Date.now() / 1000) + 3600 });
+
+    await service.startCustomerHub();
+    authTokenSignal.set(validToken);
+
+    expect(lastWithUrlOptions!.accessTokenFactory!()).toBe(validToken);
+  });
+
+  it('returns an empty token from the factory when the current JWT is expired', async () => {
+    const connection = createConnectionMock(Promise.resolve());
+    mockBuild.mockReturnValue(connection);
+    const service = TestBed.inject(SignalRService);
+    const expiredToken = encodeTokenPayload({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 });
+
+    await service.startCustomerHub();
+    authTokenSignal.set(expiredToken);
+
+    expect(lastWithUrlOptions!.accessTokenFactory!()).toBe('');
+  });
+
+  it('returns an empty token from the factory when the current JWT is about to expire', async () => {
+    const connection = createConnectionMock(Promise.resolve());
+    mockBuild.mockReturnValue(connection);
+    const service = TestBed.inject(SignalRService);
+    const nearExpiryToken = encodeTokenPayload({ role: 'Customer', exp: Math.floor(Date.now() / 1000) + 10 });
+
+    await service.startCustomerHub();
+    authTokenSignal.set(nearExpiryToken);
+
+    expect(lastWithUrlOptions!.accessTokenFactory!()).toBe('');
+  });
+
   it('restarts the customer hub and re-attaches listeners when the auth token changes', async () => {
     const firstConnection = createConnectionMock(Promise.resolve());
     const secondConnection = createConnectionMock(Promise.resolve());

@@ -1,8 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { SKIP_SERVER_ACCESS_OVERLAY } from '../../core/interceptors/server-access.context';
+import { SKIP_GLOBAL_ERROR_TOAST, SKIP_SERVER_ACCESS_OVERLAY } from '../../core/interceptors/server-access.context';
 import { signal } from '@angular/core';
 import { EMPTY, of, Subject, throwError } from 'rxjs';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
+import { AuthService } from '../../core/services/auth.service';
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
 import { AdminStoreSessionService } from '../../core/services/admin-store-session.service';
@@ -38,6 +39,17 @@ describe('SellerShellFacade', () => {
     loadAgentStatus: jest.Mock;
   };
   let adminSessionMock: { session: jest.Mock; isAdminMode: jest.Mock };
+  let sellerTokenUpdates: Subject<string | null>;
+  let authServiceMock: {
+    getToken: jest.Mock;
+    token: any;
+    token$: any;
+    hasUsableSellerToken: jest.Mock;
+    isSellerTokenExpired: jest.Mock;
+    refreshSellerToken: jest.Mock;
+    refreshToken: jest.Mock;
+    logout: jest.Mock;
+  };
 
   beforeEach(() => {
     storeServiceMock = { getMyStore: jest.fn() };
@@ -67,6 +79,18 @@ describe('SellerShellFacade', () => {
       setStoreName: jest.fn(),
     };
     adminSessionMock = { session: jest.fn(() => null), isAdminMode: jest.fn(() => false) };
+    const sellerToken = signal('seller-token');
+    sellerTokenUpdates = new Subject<string | null>();
+    authServiceMock = {
+      getToken: jest.fn(() => sellerToken()),
+      token: sellerToken,
+      token$: sellerTokenUpdates.asObservable(),
+      hasUsableSellerToken: jest.fn(() => true),
+      isSellerTokenExpired: jest.fn(() => false),
+      refreshSellerToken: jest.fn(),
+      refreshToken: jest.fn(),
+      logout: jest.fn(),
+    };
 
     TestBed.configureTestingModule({
       providers: [
@@ -77,6 +101,7 @@ describe('SellerShellFacade', () => {
         { provide: OrderSoundAlertService, useValue: soundServiceMock },
         { provide: SellerPrintingService, useValue: printingServiceMock },
         { provide: AdminStoreSessionService, useValue: adminSessionMock },
+        { provide: AuthService, useValue: authServiceMock },
       ],
     });
 
@@ -1112,6 +1137,471 @@ describe('SellerShellFacade', () => {
       expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
 
       removeListener.mockRestore();
+    });
+  });
+
+  describe('background work after sleep or lost network', () => {
+    const storeFixture = {
+      id: 'store1',
+      ownerUserId: 'owner1',
+      name: 'Loja Teste',
+      slug: 'loja-teste',
+      phoneNumber: '11999999999',
+      cuisineType: 'Pizzaria',
+      isOpen: true,
+      isSubscriptionBlocked: false,
+      supportsDelivery: true,
+      supportsPickup: false,
+      minimumOrderValue: 20,
+      deliveryAreas: [],
+      averageRating: 0,
+      totalReviews: 0,
+    };
+
+    function withAgentPrinting(): void {
+      printingServiceMock.config.mockReturnValue({
+        autoPrint: true,
+        connectionType: 'wifi-escpos',
+        deliveryMode: 'server-agent',
+      });
+    }
+
+    async function flushAsync(): Promise<void> {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    beforeEach(() => {
+      storeServiceMock.getMyStore.mockReturnValue(of(storeFixture));
+      notificationServiceMock.list.mockReturnValue(of({ unreadCount: 0, items: [] }));
+    });
+
+    afterEach(() => {
+      facade.reset();
+    });
+
+    it('does not start the hub or poll the phone while offline and resumes when the connection returns', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+
+      await facade.init();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      online.mockRestore();
+    });
+
+    it('waits for a usable seller token and resumes background work when the tab returns', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      authServiceMock.hasUsableSellerToken.mockReturnValue(false);
+
+      await facade.init();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      authServiceMock.hasUsableSellerToken.mockReturnValue(true);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('reloads the panel when the tab returns after a failed bootstrap', async () => {
+      storeServiceMock.getMyStore.mockReturnValueOnce(throwError(() => new Error('offline')));
+
+      await facade.init();
+      expect(facade.store()).toBeNull();
+      expect(facade.error()).not.toBeNull();
+
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(facade.error()).toBeNull();
+    });
+
+    it('renews an expired seller session by re-reading the store when the tab returns', async () => {
+      await facade.init();
+      expect(facade.store()?.name).toBe('Loja Teste');
+      storeServiceMock.getMyStore.mockClear();
+      printingServiceMock.loadAgentStatus.mockClear();
+      signalRServiceMock.startSellerHub.mockClear();
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      authServiceMock.hasUsableSellerToken.mockReturnValue(false);
+      authServiceMock.isSellerTokenExpired.mockReturnValue(true);
+
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      const context = storeServiceMock.getMyStore.mock.calls[0][0];
+      expect(context?.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+    });
+
+    it('reuses the renewed probe read instead of reading the store twice when the tab returns', async () => {
+      withAgentPrinting();
+      signalRServiceMock.isSellerConnected.mockReturnValue(false);
+      await facade.init();
+      storeServiceMock.getMyStore.mockClear();
+      printingServiceMock.loadAgentStatus.mockClear();
+      signalRServiceMock.startSellerHub.mockClear();
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      // The probe returns 401, the interceptor renews the token and retries the same GET, so the
+      // observation completes with a usable credential by the time `next` runs.
+      authServiceMock.isSellerTokenExpired.mockReturnValue(true);
+
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+    });
+
+    it('resumes the background work when a failed probe succeeds on the 30s retry', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      signalRServiceMock.isSellerConnected.mockReturnValue(false);
+      await facade.init();
+      storeServiceMock.getMyStore.mockClear();
+      printingServiceMock.loadAgentStatus.mockClear();
+      signalRServiceMock.startSellerHub.mockClear();
+      authServiceMock.isSellerTokenExpired.mockReturnValue(true);
+      storeServiceMock.getMyStore.mockReturnValueOnce(throwError(() => new Error('offline')));
+
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(facade.store()?.name).toBe('Loja Teste');
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      jest.advanceTimersByTime(30_000);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(2);
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes the store and the printer agent once and restarts a dropped hub when the tab returns', async () => {
+      withAgentPrinting();
+      signalRServiceMock.isSellerConnected.mockReturnValue(false);
+      await facade.init();
+      storeServiceMock.getMyStore.mockClear();
+      printingServiceMock.loadAgentStatus.mockClear();
+      signalRServiceMock.startSellerHub.mockClear();
+
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      const context = storeServiceMock.getMyStore.mock.calls[0][0];
+      expect(context?.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the polling timers while offline and resumes them on the online event', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      await facade.init();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event('offline'));
+      jest.advanceTimersByTime(180_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not schedule the store status refresh while offline', () => {
+      jest.useFakeTimers();
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+      storeServiceMock.getMyStore.mockReturnValue(EMPTY);
+
+      facade.mergeStore({
+        id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+      } as Parameters<SellerShellFacade['mergeStore']>[0]);
+      jest.advanceTimersByTime(1_000);
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      online.mockRestore();
+    });
+
+    it('keeps background work stopped when the network returns while the tab is hidden', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+
+      await facade.init();
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      expect(notificationServiceMock.list).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      visibility.mockReturnValue('hidden');
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+      online.mockRestore();
+      visibility.mockRestore();
+    });
+
+    it('does not start the hub or poll the phone when the panel initializes on a hidden tab', async () => {
+      jest.useFakeTimers();
+      withAgentPrinting();
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+      await facade.init();
+      jest.advanceTimersByTime(90_000);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+      expect(printingServiceMock.loadAgentStatus).toHaveBeenCalledTimes(1);
+      visibility.mockRestore();
+    });
+
+    it('does not refresh the store status when its timer fires while the tab is hidden', () => {
+      jest.useFakeTimers();
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      storeServiceMock.getMyStore.mockReturnValue(EMPTY);
+
+      facade.mergeStore({
+        id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+      } as Parameters<SellerShellFacade['mergeStore']>[0]);
+      visibility.mockReturnValue('hidden');
+      jest.advanceTimersByTime(1_000);
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      jest.advanceTimersByTime(30_000);
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      visibility.mockRestore();
+    });
+
+    it('clears a pending store status timer before reading the store on return', async () => {
+      jest.useFakeTimers();
+      await facade.init();
+      storeServiceMock.getMyStore.mockClear();
+      storeServiceMock.getMyStore.mockReturnValue(EMPTY);
+      authServiceMock.hasUsableSellerToken.mockReturnValue(false);
+      authServiceMock.isSellerTokenExpired.mockReturnValue(true);
+
+      facade.mergeStore({
+        id: 'store1', isOpen: true, nextStatusChangeAt: new Date().toISOString(),
+      } as Parameters<SellerShellFacade['mergeStore']>[0]);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(1_000);
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+    });
+
+    it('restarts the hub when a renewed seller token arrives while the hub is disconnected', async () => {
+      withAgentPrinting();
+      signalRServiceMock.isSellerConnected.mockReturnValue(false);
+      await facade.init();
+      signalRServiceMock.startSellerHub.mockClear();
+
+      sellerTokenUpdates.next('renewed-seller-token');
+      await flushAsync();
+
+      expect(signalRServiceMock.startSellerHub).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops reacting to seller token renewals after reset', async () => {
+      await facade.init();
+      facade.reset();
+      signalRServiceMock.startSellerHub.mockClear();
+
+      sellerTokenUpdates.next('renewed-seller-token');
+      await flushAsync();
+
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+    });
+
+    it('stops listening for connectivity changes after reset', async () => {
+      jest.useFakeTimers();
+      const removeWindowListener = jest.spyOn(window, 'removeEventListener');
+
+      await facade.init();
+      facade.reset();
+
+      expect(removeWindowListener).toHaveBeenCalledWith('online', expect.any(Function));
+      expect(removeWindowListener).toHaveBeenCalledWith('offline', expect.any(Function));
+
+      removeWindowListener.mockRestore();
+    });
+
+    it('defers the bootstrap while the tab is hidden and loads it when the tab becomes visible', async () => {
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+      await facade.init();
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      expect(notificationServiceMock.list).not.toHaveBeenCalled();
+      expect(facade.store()).toBeNull();
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(notificationServiceMock.list).toHaveBeenCalledTimes(1);
+      expect(facade.store()?.name).toBe('Loja Teste');
+      visibility.mockRestore();
+    });
+
+    it('defers the bootstrap while offline and loads it when the connection returns', async () => {
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+
+      await facade.init();
+
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+      expect(notificationServiceMock.list).not.toHaveBeenCalled();
+      expect(facade.store()).toBeNull();
+
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(notificationServiceMock.list).toHaveBeenCalledTimes(1);
+      expect(facade.store()?.name).toBe('Loja Teste');
+      online.mockRestore();
+    });
+
+    it('bootstraps a delegated administrator again when the tab returns with no store loaded', async () => {
+      adminSessionMock.session.mockReturnValue({
+        token: 'opaque-token',
+        contextId: 'context-1',
+        storeId: 'store1',
+        storeName: 'Loja Teste',
+        storeSlug: 'loja-teste',
+        adminUserId: 'admin-1',
+        expiresAtUtc: '2026-11-16T12:30:00Z',
+        returnUrl: '/admin/lojas',
+      });
+      adminSessionMock.isAdminMode.mockReturnValue(true);
+      withAgentPrinting();
+      storeServiceMock.getMyStore.mockReturnValueOnce(throwError(() => new Error('offline')));
+
+      await facade.init();
+      expect(facade.store()).toBeNull();
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(2);
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(notificationServiceMock.list).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+    });
+
+    it('bootstraps a delegated administrator when the connection returns with no store loaded', async () => {
+      adminSessionMock.session.mockReturnValue({
+        token: 'opaque-token',
+        contextId: 'context-1',
+        storeId: 'store1',
+        storeName: 'Loja Teste',
+        storeSlug: 'loja-teste',
+        adminUserId: 'admin-1',
+        expiresAtUtc: '2026-11-16T12:30:00Z',
+        returnUrl: '/admin/lojas',
+      });
+      adminSessionMock.isAdminMode.mockReturnValue(true);
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+
+      await facade.init();
+      expect(facade.store()).toBeNull();
+      expect(storeServiceMock.getMyStore).not.toHaveBeenCalled();
+
+      storeServiceMock.getMyStore.mockReturnValue(of({ ...storeFixture, name: 'Loja Renovada' }));
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      await flushAsync();
+
+      expect(storeServiceMock.getMyStore).toHaveBeenCalledTimes(1);
+      expect(facade.store()?.name).toBe('Loja Renovada');
+      expect(notificationServiceMock.list).not.toHaveBeenCalled();
+      expect(printingServiceMock.loadAgentStatus).not.toHaveBeenCalled();
+      expect(signalRServiceMock.startSellerHub).not.toHaveBeenCalled();
+      online.mockRestore();
+    });
+
+    it('reads the bootstrap data without triggering the global error toast', async () => {
+      await facade.init();
+
+      const storeContext = storeServiceMock.getMyStore.mock.calls[0][0];
+      expect(storeContext?.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
+      const notificationContext = notificationServiceMock.list.mock.calls[0][0];
+      expect(notificationContext?.get(SKIP_GLOBAL_ERROR_TOAST)).toBe(true);
     });
   });
 });

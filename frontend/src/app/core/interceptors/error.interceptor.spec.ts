@@ -1,10 +1,15 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpClient, HttpContext, HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { errorInterceptor } from './error.interceptor';
+import { errorInterceptor, isAuthRejection } from './error.interceptor';
 import { authInterceptor } from './auth.interceptor';
 import { ToastService } from '../services/toast.service';
-import { AuthService } from '../services/auth.service';
+import {
+  AdminRefreshIdentityError,
+  AuthService,
+  CustomerRefreshIdentityError,
+  SellerRefreshIdentityError,
+} from '../services/auth.service';
 import { CheckoutService } from '../services/checkout.service';
 import { CustomerOrderTrackingService } from '../services/customer-order-tracking.service';
 import { SKIP_GLOBAL_ERROR_TOAST } from './server-access.context';
@@ -24,10 +29,16 @@ describe('errorInterceptor', () => {
   let checkoutServiceMock: { resetCheckout: jest.Mock };
   let trackingServiceMock: { reset: jest.Mock };
   let refreshTokenSpy: jest.Mock;
+  let sellerRefreshTokenSpy: jest.Mock;
+  let customerRefreshTokenSpy: jest.Mock;
+  let adminRefreshTokenSpy: jest.Mock;
   let consoleErrorSpy: jest.SpyInstance;
 
   beforeEach(() => {
     refreshTokenSpy = jest.fn();
+    sellerRefreshTokenSpy = jest.fn();
+    customerRefreshTokenSpy = jest.fn();
+    adminRefreshTokenSpy = jest.fn();
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
     toastServiceMock = {
@@ -40,6 +51,9 @@ describe('errorInterceptor', () => {
     authServiceMock = {
       getToken: jest.fn().mockReturnValue('expired-token'),
       refreshToken: refreshTokenSpy,
+      refreshSellerToken: sellerRefreshTokenSpy,
+      refreshCustomerToken: customerRefreshTokenSpy,
+      refreshAdminToken: adminRefreshTokenSpy,
       logout: jest.fn(),
       saveToken: jest.fn(),
     };
@@ -145,22 +159,29 @@ describe('errorInterceptor', () => {
       expect(refreshTokenSpy).not.toHaveBeenCalled();
     });
 
-    it('treats a seller 401 as an expired session without refreshing the shared cookie', () => {
-      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Seller' }));
+    it('renews a seller session on a 401 and retries with the new seller token', () => {
+      const currentSellerToken = encodeTokenPayload({ role: 'Seller', sub: 'seller-1' });
+      const renewedSellerToken = encodeTokenPayload({ role: 'Seller', sub: 'seller-1' });
+      authServiceMock.getToken.mockReturnValue(currentSellerToken);
+      sellerRefreshTokenSpy.mockReturnValue(of({ accessToken: renewedSellerToken, refreshToken: 'x' }));
 
-      let caughtError: any;
+      let success = false;
       httpClient.get('/api/stores/my-store').subscribe({
-        error: (err) => { caughtError = err; }
+        next: () => { success = true; },
       });
 
-      const req = httpMock.expectOne('/api/stores/my-store');
-      req.flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
 
+      const retryReq = httpMock.expectOne('/api/stores/my-store');
+      expect(sellerRefreshTokenSpy).toHaveBeenCalledTimes(1);
       expect(refreshTokenSpy).not.toHaveBeenCalled();
-      expect(authServiceMock.logout).toHaveBeenCalled();
-      expect(toastServiceMock.showError).toHaveBeenCalledWith('Sua sessao expirou. Por favor, faca login novamente.');
-      expect(routerMock.navigate).toHaveBeenCalledWith(['/login-vendedor']);
-      expect(caughtError).toBeTruthy();
+      expect(retryReq.request.headers.get('Authorization')).toBe(`Bearer ${renewedSellerToken}`);
+      retryReq.flush({ ok: true });
+
+      expect(success).toBe(true);
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
     });
 
     it('should attempt refresh and retry on 401 for API endpoints', () => {
@@ -177,8 +198,8 @@ describe('errorInterceptor', () => {
       httpMock.expectOne('/api/stores/my-store');
     });
 
-    it('should logout and navigate on refresh failure', () => {
-      refreshTokenSpy.mockReturnValue(throwError(() => new Error('Refresh failed')));
+    it('should logout and navigate when the refresh is rejected by the server', () => {
+      refreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
 
       let caughtError: any;
       httpClient.get('/api/stores/my-store').subscribe({
@@ -191,11 +212,158 @@ describe('errorInterceptor', () => {
       expect(authServiceMock.logout).toHaveBeenCalled();
       expect(toastServiceMock.showError).toHaveBeenCalledWith('Sua sessao expirou. Por favor, faca login novamente.');
       expect(routerMock.navigate).toHaveBeenCalledWith(['/login-vendedor']);
+      expect(caughtError).toBeTruthy();
+    });
+
+    it('logs out when the refresh is rejected with a 403', () => {
+      refreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 403, statusText: 'Forbidden' })));
+
+      httpClient.get('/api/stores/my-store').subscribe({ error: () => {} });
+
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).toHaveBeenCalled();
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/login-vendedor']);
+    });
+
+    it.each([
+      ['a network failure', () => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })],
+      ['a server failure', () => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })],
+      ['a non-HTTP error', () => new Error('boom')],
+    ])('keeps the session when the refresh fails with %s', (_label, makeError) => {
+      refreshTokenSpy.mockReturnValue(throwError(makeError));
+
+      let caughtError: any;
+      httpClient.get('/api/stores/my-store').subscribe({
+        error: (err) => { caughtError = err; }
+      });
+
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+      expect(caughtError).toBeTruthy();
+    });
+
+    it('surfaces the network failure status to the caller without logging out', () => {
+      refreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })));
+
+      let caughtError: HttpErrorResponse | undefined;
+      httpClient.get('/api/stores/my-store').subscribe({
+        error: (err) => { caughtError = err; },
+      });
+
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(caughtError?.status).toBe(0);
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+    });
+
+    it('allows a new refresh attempt on a later 401 after a network failure', () => {
+      refreshTokenSpy.mockReturnValueOnce(
+        throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })),
+      );
+      refreshTokenSpy.mockReturnValueOnce(of({ accessToken: 'recovered-token', refreshToken: 'x' }));
+
+      httpClient.get('/api/first').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/first').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+
+      httpClient.get('/api/second').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/second').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(refreshTokenSpy).toHaveBeenCalledTimes(2);
+      httpMock.expectOne('/api/second');
+    });
+
+    it('keeps the seller session when the seller renewal fails with a network error', () => {
+      const sellerToken = encodeTokenPayload({ role: 'Seller', sub: 'seller-1' });
+      authServiceMock.getToken.mockReturnValue(sellerToken);
+      sellerRefreshTokenSpy.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })),
+      );
+
+      let caughtError: any;
+      httpClient.get('/api/stores/my-store').subscribe({ error: (err) => { caughtError = err; } });
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(sellerRefreshTokenSpy).toHaveBeenCalledTimes(1);
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+      expect(caughtError?.status).toBe(0);
+    });
+
+    it('logs out the seller when the renewed token belongs to another identity', () => {
+      const sellerToken = encodeTokenPayload({ role: 'Seller', sub: 'seller-1' });
+      authServiceMock.getToken.mockReturnValue(sellerToken);
+      sellerRefreshTokenSpy.mockReturnValue(throwError(() => new SellerRefreshIdentityError()));
+
+      httpClient.get('/api/stores/my-store').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/stores/my-store').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).toHaveBeenCalled();
+      expect(toastServiceMock.showError).toHaveBeenCalledWith('Sua sessao expirou. Por favor, faca login novamente.');
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/login-vendedor']);
+    });
+
+    it('routes customer 401s through the role-validated customer refresh and retries', () => {
+      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Customer' }));
+      customerRefreshTokenSpy.mockReturnValue(of({ accessToken: 'renewed-customer-token', refreshToken: 'x' }));
+
+      httpClient.get('/api/customer/me').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/customer/me').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(customerRefreshTokenSpy).toHaveBeenCalledTimes(1);
+      expect(refreshTokenSpy).not.toHaveBeenCalled();
+      const retry = httpMock.expectOne('/api/customer/me');
+      expect(retry.request.headers.get('Authorization')).toBe('Bearer renewed-customer-token');
+    });
+
+    it('expires the customer session when the renewed customer token belongs to another role', () => {
+      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Customer' }));
+      customerRefreshTokenSpy.mockReturnValue(throwError(() => new CustomerRefreshIdentityError()));
+      routerMock.url = '/loja/checkout/pagamento';
+
+      httpClient.get('/api/customer/me').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/customer/me').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).toHaveBeenCalled();
+      expect(checkoutServiceMock.resetCheckout).toHaveBeenCalled();
+      expect(trackingServiceMock.reset).toHaveBeenCalled();
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/', 'loja']);
+    });
+
+    it('routes admin 401s through the role-validated admin refresh and retries', () => {
+      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Admin' }));
+      adminRefreshTokenSpy.mockReturnValue(of({ accessToken: 'renewed-admin-token', refreshToken: 'x' }));
+
+      httpClient.get('/api/admin/data').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/admin/data').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(adminRefreshTokenSpy).toHaveBeenCalledTimes(1);
+      expect(refreshTokenSpy).not.toHaveBeenCalled();
+      const retry = httpMock.expectOne('/api/admin/data');
+      expect(retry.request.headers.get('Authorization')).toBe('Bearer renewed-admin-token');
+    });
+
+    it('expires the admin session when the renewed admin token belongs to another role', () => {
+      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Admin' }));
+      adminRefreshTokenSpy.mockReturnValue(throwError(() => new AdminRefreshIdentityError()));
+
+      httpClient.get('/api/admin/data').subscribe({ error: () => {} });
+      httpMock.expectOne('/api/admin/data').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).toHaveBeenCalled();
+      expect(toastServiceMock.showError).toHaveBeenCalledWith('Sua sessao expirou. Por favor, faca login novamente.');
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/painel/login']);
     });
 
     it('redirects customer sessions to the public store menu and clears customer state on refresh failure', () => {
       authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Customer' }));
-      refreshTokenSpy.mockReturnValue(throwError(() => new Error('Refresh failed')));
+      customerRefreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
       routerMock.url = '/loja/checkout/pagamento';
 
       httpClient.get('/api/customer/me').subscribe({ error: () => {} });
@@ -212,7 +380,23 @@ describe('errorInterceptor', () => {
 
     it('resets the seller shell on seller session expiry', () => {
       authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Seller' }));
-      refreshTokenSpy.mockReturnValue(throwError(() => new Error('Refresh failed')));
+      sellerRefreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
+
+      httpClient.get('/api/stores/my-store').subscribe({ error: () => {} });
+
+      const req = httpMock.expectOne('/api/stores/my-store');
+      req.flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      expect(authServiceMock.logout).toHaveBeenCalled();
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/login-vendedor']);
+      expect(checkoutServiceMock.resetCheckout).not.toHaveBeenCalled();
+      expect(trackingServiceMock.reset).not.toHaveBeenCalled();
+    });
+
+    it('routes a multi-role Seller+Customer token through the seller branch on session expiry', () => {
+      authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: ['Seller', 'Customer'] }));
+      sellerRefreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
+      routerMock.url = '/loja/checkout/pagamento';
 
       httpClient.get('/api/stores/my-store').subscribe({ error: () => {} });
 
@@ -227,7 +411,7 @@ describe('errorInterceptor', () => {
 
     it('sends a seller on the wizard to login on session expiry so the next login routes by publication state', () => {
       authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Seller' }));
-      refreshTokenSpy.mockReturnValue(throwError(() => new Error('Refresh failed')));
+      sellerRefreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
       routerMock.url = '/configurar-loja/produtos';
 
       httpClient.get('/api/stores/my-store').subscribe({ error: () => {} });
@@ -253,11 +437,35 @@ describe('errorInterceptor', () => {
       httpClient.get('/api/second').subscribe({ error: () => { secondErrored = true; } });
       httpMock.expectOne('/api/second').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
 
-      failRefresh(new Error('Refresh failed'));
+      failRefresh(new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' }));
 
       expect(firstErrored).toBe(true);
       expect(secondErrored).toBe(true);
       expect(authServiceMock.logout).toHaveBeenCalled();
+    });
+
+    it('errors queued requests without logging out when the refresh fails due to network', () => {
+      let failRefresh: (err: unknown) => void = () => {};
+      refreshTokenSpy.mockReturnValue(new Observable((subscriber) => {
+        failRefresh = (err) => subscriber.error(err);
+      }));
+
+      let firstErrored = false;
+      let secondError: unknown;
+
+      httpClient.get('/api/first').subscribe({ error: () => { firstErrored = true; } });
+      httpMock.expectOne('/api/first').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      httpClient.get('/api/second').subscribe({ error: (err) => { secondError = err; } });
+      httpMock.expectOne('/api/second').flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+
+      const networkError = new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' });
+      failRefresh(networkError);
+
+      expect(firstErrored).toBe(true);
+      expect(secondError).toBe(networkError);
+      expect(authServiceMock.logout).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
     });
 
     it('retries only once and stops the loop when the refreshed token is rejected again', () => {
@@ -401,7 +609,7 @@ describe('errorInterceptor', () => {
 
     it('still expires the session when a background poll returns 401', () => {
       authServiceMock.getToken.mockReturnValue(encodeTokenPayload({ role: 'Customer' }));
-      refreshTokenSpy.mockReturnValue(throwError(() => new Error('Refresh failed')));
+      customerRefreshTokenSpy.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })));
       routerMock.url = '/loja/pedido/order1';
 
       httpClient.get('/api/orders/order1', { context: backgroundContext() }).subscribe({
@@ -478,5 +686,20 @@ describe('errorInterceptor', () => {
 
     expect(toastServiceMock.showError).not.toHaveBeenCalled();
     expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('isAuthRejection', () => {
+  it.each([401, 403])('treats HTTP %s as an auth rejection', (status) => {
+    expect(isAuthRejection(new HttpErrorResponse({ status }))).toBe(true);
+  });
+
+  it.each([0, 400, 500, 503])('does not treat HTTP %s as an auth rejection', (status) => {
+    expect(isAuthRejection(new HttpErrorResponse({ status }))).toBe(false);
+  });
+
+  it('does not treat a non-HTTP error as an auth rejection', () => {
+    expect(isAuthRejection(new Error('boom'))).toBe(false);
+    expect(isAuthRejection(null)).toBe(false);
   });
 });

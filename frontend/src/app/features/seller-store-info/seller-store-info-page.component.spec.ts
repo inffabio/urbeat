@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed, NO_ERRORS_SCHEMA } from '@angular/core/testi
 import { FormsModule } from '@angular/forms';
 import { provideRouter, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
+import { signal } from '@angular/core';
 import { SellerStoreInfoPageComponent } from './seller-store-info-page.component';
 import { StoreService } from '../../core/services/store.service';
 import { AddressService } from '../../core/services/address.service';
@@ -41,6 +42,12 @@ describe('SellerStoreInfoPageComponent', () => {
     getSellerProfile: jest.fn(),
     updateSellerProfile: jest.fn(),
     logout: jest.fn(),
+    getToken: jest.fn(() => 'seller-token'),
+    token: signal('seller-token'),
+    hasUsableSellerToken: jest.fn(() => true),
+    isSellerTokenExpired: jest.fn(() => false),
+    refreshSellerToken: jest.fn(),
+    refreshToken: jest.fn(),
   };
 
   const mockToastService = {

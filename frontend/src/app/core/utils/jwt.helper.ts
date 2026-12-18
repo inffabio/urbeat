@@ -82,3 +82,30 @@ export function resolveTokenRole(token: string): TokenRole | null {
   if (roles.includes('Customer')) return 'Customer';
   return null;
 }
+
+/**
+ * Expiry instant (milliseconds since epoch) read from the token `exp` claim, or null when the
+ * token is invalid or carries no numeric `exp`.
+ */
+export function getTokenExpiry(token: string): number | null {
+  const payload = decodeJwt(token);
+  if (!payload || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) return null;
+  return payload.exp * 1000;
+}
+
+/**
+ * True only when the token carries a numeric `exp` that is at or before `nowMs + skewMs`.
+ * Tokens without an `exp` claim (or opaque values used by tests) are never treated as expired.
+ */
+export function isTokenExpired(token: string, skewMs = 0, nowMs = Date.now()): boolean {
+  const expiry = getTokenExpiry(token);
+  if (expiry === null) return false;
+  return expiry <= nowMs + skewMs;
+}
+
+/** Subject claim (`sub`) of the token, or null when absent or not a string. */
+export function getTokenSubject(token: string): string | null {
+  const payload = decodeJwt(token);
+  if (!payload || typeof payload.sub !== 'string' || payload.sub.length === 0) return null;
+  return payload.sub;
+}

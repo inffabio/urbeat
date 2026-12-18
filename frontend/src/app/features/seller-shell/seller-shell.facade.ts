@@ -1,8 +1,9 @@
 import { DOCUMENT } from '@angular/common';
 import { HttpContext } from '@angular/common/http';
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { EMPTY, Subject, catchError, defer, finalize, firstValueFrom, map, of, switchMap, takeUntil, timeout } from 'rxjs';
+import { EMPTY, Subject, Subscription, catchError, defer, finalize, firstValueFrom, map, of, switchMap, takeUntil, timeout } from 'rxjs';
 import { SKIP_GLOBAL_ERROR_TOAST, SKIP_SERVER_ACCESS_OVERLAY } from '../../core/interceptors/server-access.context';
+import { AuthService } from '../../core/services/auth.service';
 import { SellerNotificationService } from '../../core/services/seller-notification.service';
 import { SignalRService } from '../../core/services/signalr.service';
 import { StoreService } from '../../core/services/store.service';
@@ -40,6 +41,7 @@ export class SellerShellFacade {
   private readonly sound = inject(OrderSoundAlertService);
   private readonly printing = inject(SellerPrintingService);
   private readonly adminStoreSession = inject(AdminStoreSessionService);
+  private readonly auth = inject(AuthService);
   private readonly document = inject(DOCUMENT);
 
   /**
@@ -97,18 +99,31 @@ export class SellerShellFacade {
   private initialized = false;
   private initVersion = 0;
   private storeRevision = 0;
+  private bootstrapping = false;
+  private connectivityWatchStarted = false;
   private statusRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private realtimeRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private agentStatusTimer: ReturnType<typeof setTimeout> | null = null;
   private sellerNotificationListener?: (notification: SellerNotification) => void;
   private sellerInboxListener?: (item: SellerInboxItemEvent) => void;
   private sellerStateUnsubscribe?: () => void;
+  private tokenSubscription?: Subscription;
 
   async init(): Promise<void> {
     if (this.initialized) return;
     this.initialized = true;
+    // Connectivity listeners are attached before bootstrap so a tab opened hidden or offline can
+    // still detect the moment it becomes visible and online again.
+    this.startConnectivityWatch();
+    await this.bootstrap();
+  }
+
+  private async bootstrap(): Promise<void> {
+    if (!this.isTabVisible() || !this.isOnline() || this.bootstrapping) return;
+    this.bootstrapping = true;
     const currentVersion = ++this.initVersion;
     const storeRevision = this.storeRevision;
+    const context = new HttpContext().set(SKIP_GLOBAL_ERROR_TOAST, true);
     this.loading.set(true);
     this.error.set(null);
 
@@ -118,7 +133,7 @@ export class SellerShellFacade {
       // entered at all (calling them would produce 403 and break the loading).
       if (this.isAdminDelegated()) {
         const delegatedStore = await firstValueFrom(
-          this.storeService.getMyStore().pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS)),
+          this.storeService.getMyStore(context).pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS)),
         );
         if (currentVersion === this.initVersion && storeRevision === this.storeRevision) {
           this.mergeStore(delegatedStore);
@@ -129,8 +144,8 @@ export class SellerShellFacade {
       // The notification list is an optimization; a failure there must never disable the
       // real-time channel that actually delivers new orders.
       const [storeResult, notificationsResult] = await Promise.allSettled([
-        firstValueFrom(this.storeService.getMyStore().pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS))),
-        firstValueFrom(this.notificationsApi.list().pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS))),
+        firstValueFrom(this.storeService.getMyStore(context).pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS))),
+        firstValueFrom(this.notificationsApi.list(context).pipe(timeout(PANEL_BOOTSTRAP_TIMEOUT_MS))),
       ]);
       if (currentVersion !== this.initVersion) return;
 
@@ -159,6 +174,7 @@ export class SellerShellFacade {
       }
     } finally {
       if (currentVersion === this.initVersion) {
+        this.bootstrapping = false;
         this.loading.set(false);
       }
     }
@@ -193,6 +209,7 @@ export class SellerShellFacade {
 
   private async startRealtime(version: number): Promise<void> {
     if (!this.initialized || version !== this.initVersion || this.isAdminDelegated()) return;
+    if (!this.canRunBackground()) return;
     this.clearRealtimeRetry();
     try {
       await this.signalR.startSellerHub();
@@ -204,6 +221,7 @@ export class SellerShellFacade {
 
   private scheduleRealtimeRetry(version: number): void {
     if (this.realtimeRetryTimer) return;
+    if (!this.canRunBackground()) return;
     this.realtimeRetryTimer = setTimeout(() => {
       this.realtimeRetryTimer = null;
       if (!this.initialized || version !== this.initVersion || this.isAdminDelegated()) return;
@@ -226,19 +244,106 @@ export class SellerShellFacade {
    * moment the board is on screen again.
    */
   private startAgentStatusWatch(version: number): void {
-    this.document.addEventListener('visibilitychange', this.onVisibilityChange);
-    void this.refreshAgentStatus();
+    this.startConnectivityWatch();
+    if (!this.tokenSubscription) {
+      // A renewed seller token is a usable credential again; if the hub dropped while the
+      // previous token was no longer accepted, this is the first moment it can be restarted.
+      this.tokenSubscription = this.auth.token$?.subscribe(() => {
+        if (!this.initialized || this.isAdminDelegated()) return;
+        if (!this.canRunBackground() || this.signalR.isSellerConnected()) return;
+        void this.startRealtime(this.initVersion);
+      });
+    }
+    if (this.canRunBackground()) {
+      void this.refreshAgentStatus();
+    }
     this.scheduleAgentStatusRefresh(version);
   }
 
-  private readonly onVisibilityChange = (): void => {
-    if (!this.initialized || this.isAdminDelegated()) return;
-    if (this.document.visibilityState === 'hidden') return;
-    void this.refreshAgentStatus();
+  private isOnline(): boolean {
+    return this.document.defaultView?.navigator?.onLine !== false;
+  }
+
+  private isTabVisible(): boolean {
+    return this.document.visibilityState !== 'hidden';
+  }
+
+  private canRunBackground(): boolean {
+    return this.isTabVisible() && this.isOnline() && this.auth.hasUsableSellerToken();
+  }
+
+  private readonly onOnline = (): void => {
+    if (!this.initialized) return;
+    if (this.isAdminDelegated()) {
+      if (this.store() === null) void this.bootstrap();
+      return;
+    }
+    this.resumeAfterConnectivity();
   };
+
+  private readonly onOffline = (): void => {
+    if (!this.initialized || this.isAdminDelegated()) return;
+    this.suspendBackgroundWork();
+  };
+
+  private readonly onVisibilityChange = (): void => {
+    if (!this.initialized || !this.isTabVisible()) return;
+    if (this.isAdminDelegated()) {
+      if (this.store() === null) void this.bootstrap();
+      return;
+    }
+    this.resumeAfterConnectivity();
+  };
+
+  private startConnectivityWatch(): void {
+    if (this.connectivityWatchStarted) return;
+    this.connectivityWatchStarted = true;
+    this.document.addEventListener('visibilitychange', this.onVisibilityChange);
+    const view = this.document.defaultView;
+    view?.addEventListener?.('online', this.onOnline);
+    view?.addEventListener?.('offline', this.onOffline);
+  }
+
+  /**
+   * A tab that slept or lost the network wakes up with timers that fired against a dead socket and,
+   * possibly, a token the server no longer accepts. Nothing is retried blindly: an expired token is
+   * probed through one store read, which renews it silently on 401 (or ends the session cleanly),
+   * and the remaining work only restarts once the connection and a usable token are both back.
+   */
+  private resumeAfterConnectivity(): void {
+    if (!this.initialized || this.isAdminDelegated() || !this.isTabVisible() || !this.isOnline()) return;
+    if (this.store() === null) {
+      void this.bootstrap();
+      return;
+    }
+    if (this.auth.isSellerTokenExpired()) {
+      this.refreshStoreStatus(true);
+      return;
+    }
+    this.resumeBackgroundWork();
+  }
+
+  private resumeBackgroundWork(skipStoreRefresh = false): void {
+    if (!this.initialized || this.isAdminDelegated() || !this.canRunBackground()) return;
+    if (!skipStoreRefresh) this.refreshStoreStatus();
+    void this.refreshAgentStatus();
+    this.scheduleAgentStatusRefresh(this.initVersion);
+    if (!this.signalR.isSellerConnected()) {
+      void this.startRealtime(this.initVersion);
+    } else {
+      this.clearRealtimeRetry();
+    }
+  }
+
+  private suspendBackgroundWork(): void {
+    this.clearStatusRefreshTimer();
+    this.clearRealtimeRetry();
+    this.clearAgentStatusTimer();
+  }
 
   private async refreshAgentStatus(): Promise<void> {
     if (!this.initialized || this.isAdminDelegated()) return;
+    if (!this.canRunBackground()) return;
     if (this.document.visibilityState === 'hidden') return;
     // Nothing on this screen can warn about the phone when the store prints from the dashboard, so
     // asking every 90 s would only keep a request nobody reads on the wire.
@@ -248,6 +353,7 @@ export class SellerShellFacade {
 
   private scheduleAgentStatusRefresh(version: number): void {
     this.clearAgentStatusTimer();
+    if (!this.canRunBackground()) return;
     this.agentStatusTimer = setTimeout(() => {
       this.agentStatusTimer = null;
       if (!this.initialized || version !== this.initVersion || this.isAdminDelegated()) return;
@@ -266,6 +372,10 @@ export class SellerShellFacade {
 
   private stopAgentStatusWatch(): void {
     this.document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    const view = this.document.defaultView;
+    view?.removeEventListener?.('online', this.onOnline);
+    view?.removeEventListener?.('offline', this.onOffline);
+    this.connectivityWatchStarted = false;
     this.clearAgentStatusTimer();
   }
 
@@ -347,6 +457,10 @@ export class SellerShellFacade {
       this.sellerStateUnsubscribe();
       this.sellerStateUnsubscribe = undefined;
     }
+    if (this.tokenSubscription) {
+      this.tokenSubscription.unsubscribe();
+      this.tokenSubscription = undefined;
+    }
     this.clearRealtimeRetry();
     this.stopAgentStatusWatch();
     if (this.sellerNotificationListener) {
@@ -360,6 +474,7 @@ export class SellerShellFacade {
     this.signalR.stopSellerHub();
     this.clearStatusRefreshTimer();
     this.initVersion++;
+    this.bootstrapping = false;
     this.initialized = false;
     this.store.set(null);
     this.notifications.set([]);
@@ -373,6 +488,7 @@ export class SellerShellFacade {
 
   private scheduleStoreStatusRefresh(store: StoreResponse): void {
     this.clearStatusRefreshTimer();
+    if (!this.isTabVisible() || !this.isOnline()) return;
     if (!store.nextStatusChangeAt) return;
 
     const changeAt = new Date(store.nextStatusChangeAt).getTime();
@@ -382,17 +498,26 @@ export class SellerShellFacade {
     this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(), delay);
   }
 
-  private refreshStoreStatus(): void {
-    this.statusRefreshTimer = null;
+  private refreshStoreStatus(resumeAfterSuccess = false): void {
+    this.clearStatusRefreshTimer();
+    if (!this.isTabVisible() || !this.isOnline()) return;
     const revision = this.storeRevision;
-    const context = new HttpContext().set(SKIP_SERVER_ACCESS_OVERLAY, true);
+    const context = new HttpContext()
+      .set(SKIP_SERVER_ACCESS_OVERLAY, true)
+      .set(SKIP_GLOBAL_ERROR_TOAST, true);
     this.storeService.getMyStore(context).pipe(takeUntil(this.sessionEnded)).subscribe({
       next: (store) => {
-        if (revision === this.storeRevision) this.mergeStore(store);
+        if (revision === this.storeRevision) {
+          this.mergeStore(store);
+          // The probe read already merged a fresh store snapshot (and scheduled its next status
+          // change); resuming with another read would duplicate the request.
+          if (resumeAfterSuccess) this.resumeBackgroundWork(true);
+        }
       },
       error: () => {
-        if (revision === this.storeRevision) {
-          this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(), 30_000);
+        if (revision === this.storeRevision && this.isTabVisible() && this.isOnline()) {
+          this.clearStatusRefreshTimer();
+          this.statusRefreshTimer = setTimeout(() => this.refreshStoreStatus(resumeAfterSuccess), 30_000);
         }
       },
     });

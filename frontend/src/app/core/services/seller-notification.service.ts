@@ -1,3 +1,4 @@
+import { HttpContext } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { SellerNotificationsResponse } from '../../shared/models/seller-notification.model';
@@ -7,8 +8,8 @@ import { ApiService } from './api.service';
 export class SellerNotificationService {
   private readonly api = inject(ApiService);
 
-  list(): Observable<SellerNotificationsResponse> {
-    return this.api.get<SellerNotificationsResponse>('/api/seller/notifications');
+  list(context?: HttpContext): Observable<SellerNotificationsResponse> {
+    return this.api.get<SellerNotificationsResponse>('/api/seller/notifications', undefined, context);
   }
 
   markAsRead(notificationId: string): Observable<void> {

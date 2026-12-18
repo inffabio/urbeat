@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideHttpClient, HttpBackend } from '@angular/common/http';
-import { AuthService } from './auth.service';
+import { AdminRefreshIdentityError, AuthService, CustomerRefreshIdentityError, SellerRefreshIdentityError } from './auth.service';
 import { ApiService } from './api.service';
 
 function encodeTokenPayload(payload: unknown): string {
@@ -153,6 +153,151 @@ describe('AuthService', () => {
     });
   });
 
+  describe('seller session expiry', () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const expiredSeller = encodeTokenPayload({ role: 'Seller', sub: 'seller-1', exp: nowSeconds - 10 });
+    const validSeller = encodeTokenPayload({ role: 'Seller', sub: 'seller-1', exp: nowSeconds + 900 });
+
+    const freshFromTab = (token: string): AuthService => {
+      sessionStorage.setItem('urbeat_seller_token', token);
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [AuthService, ApiService, provideHttpClient(), provideHttpClientTesting()],
+      });
+      httpMock = TestBed.inject(HttpTestingController);
+      return TestBed.inject(AuthService);
+    };
+
+    it('flags an expired seller token and reports it as unusable', () => {
+      const freshService = freshFromTab(expiredSeller);
+
+      expect(freshService.isSellerTokenExpired()).toBe(true);
+      expect(freshService.hasUsableSellerToken()).toBe(false);
+    });
+
+    it('treats a seller token without exp as usable so fixture tokens keep working', () => {
+      const freshService = freshFromTab(encodeTokenPayload({ role: 'Seller' }));
+
+      expect(freshService.isSellerTokenExpired()).toBe(false);
+      expect(freshService.hasUsableSellerToken()).toBe(true);
+    });
+
+    it('treats a valid seller token as usable', () => {
+      const freshService = freshFromTab(validSeller);
+
+      expect(freshService.isSellerTokenExpired()).toBe(false);
+      expect(freshService.hasUsableSellerToken()).toBe(true);
+    });
+
+    it('does not report a customer session as a seller token', () => {
+      service.saveToken({ accessToken: encodeTokenPayload({ role: 'Customer', exp: nowSeconds - 10 }), expiresAtUtc: '' });
+
+      expect(service.isSellerTokenExpired()).toBe(false);
+      expect(service.hasUsableSellerToken()).toBe(false);
+    });
+  });
+
+  describe('refreshSellerToken', () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const subject = 'seller-1';
+    const expiredSeller = encodeTokenPayload({ role: 'Seller', sub: subject, exp: nowSeconds - 10 });
+    const renewedSeller = encodeTokenPayload({ role: 'Seller', sub: subject, exp: nowSeconds + 900 });
+
+    const freshFromTab = (token: string): AuthService => {
+      sessionStorage.setItem('urbeat_seller_token', token);
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({
+        providers: [AuthService, ApiService, provideHttpClient(), provideHttpClientTesting()],
+      });
+      httpMock = TestBed.inject(HttpTestingController);
+      return TestBed.inject(AuthService);
+    };
+
+    it('adopts the renewed seller token in the tab session without removing the shared customer token', () => {
+      const freshService = freshFromTab(expiredSeller);
+      localStorage.setItem('urbeat_token', 'other-tab-customer-token');
+      let renewed: string | undefined;
+
+      freshService.refreshSellerToken().subscribe((res) => (renewed = res.accessToken));
+
+      const req = httpMock.expectOne('/api/auth/refresh');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.withCredentials).toBe(true);
+      req.flush({ accessToken: renewedSeller, expiresAtUtc: '' });
+
+      expect(renewed).toBe(renewedSeller);
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBe(renewedSeller);
+      expect(localStorage.getItem('urbeat_token')).toBe('other-tab-customer-token');
+      expect(freshService.getToken()).toBe(renewedSeller);
+    });
+
+    it('rejects a renewed token issued for another subject', () => {
+      const freshService = freshFromTab(expiredSeller);
+      let error: unknown;
+
+      freshService.refreshSellerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Seller', sub: 'seller-2', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(SellerRefreshIdentityError);
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBe(expiredSeller);
+      expect(freshService.getToken()).toBe(expiredSeller);
+    });
+
+    it('rejects a renewed token that is not a seller token', () => {
+      const freshService = freshFromTab(expiredSeller);
+      let error: unknown;
+
+      freshService.refreshSellerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Admin', sub: subject, exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(SellerRefreshIdentityError);
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBe(expiredSeller);
+      expect(freshService.getToken()).toBe(expiredSeller);
+      expect(localStorage.getItem('urbeat_token')).toBeNull();
+    });
+
+    it('refuses to refresh when the tab holds no seller token', () => {
+      let error: unknown;
+
+      service.refreshSellerToken().subscribe({ error: (e) => (error = e) });
+
+      expect(error).toBeInstanceOf(SellerRefreshIdentityError);
+      httpMock.expectNone('/api/auth/refresh');
+    });
+
+    it('refuses to refresh when the current seller token carries no subject', () => {
+      const tokenWithoutSubject = encodeTokenPayload({ role: 'Seller', exp: nowSeconds - 10 });
+      const freshService = freshFromTab(tokenWithoutSubject);
+      let error: unknown;
+
+      freshService.refreshSellerToken().subscribe({ error: (e) => (error = e) });
+
+      expect(error).toBeInstanceOf(SellerRefreshIdentityError);
+      httpMock.expectNone('/api/auth/refresh');
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBe(tokenWithoutSubject);
+    });
+
+    it('rejects a renewed seller token that carries no subject', () => {
+      const freshService = freshFromTab(expiredSeller);
+      let error: unknown;
+
+      freshService.refreshSellerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Seller', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(SellerRefreshIdentityError);
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBe(expiredSeller);
+    });
+  });
+
   describe('loginAdmin', () => {
     it('should call admin login API and save token on success', () => {
       const loginReq = { email: 'admin@test.com', password: 'admin123' };
@@ -249,6 +394,186 @@ describe('AuthService', () => {
 
       const req = httpMock.expectOne('/api/auth/refresh');
       req.flush('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+    });
+  });
+
+  describe('refreshCustomerToken', () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const renewedCustomer = encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds + 900 });
+
+    it('adopts the renewed customer token in the shared storage', () => {
+      service.saveToken({
+        accessToken: encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds - 10 }),
+        expiresAtUtc: '',
+      });
+
+      let renewed: string | undefined;
+      service.refreshCustomerToken().subscribe((res) => (renewed = res.accessToken));
+
+      const req = httpMock.expectOne('/api/auth/refresh');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.withCredentials).toBe(true);
+      req.flush({ accessToken: renewedCustomer, expiresAtUtc: '' });
+
+      expect(renewed).toBe(renewedCustomer);
+      expect(service.getToken()).toBe(renewedCustomer);
+      expect(localStorage.getItem('urbeat_token')).toBe(renewedCustomer);
+    });
+
+    it('rejects a renewed token that is not a customer token without overwriting the session', () => {
+      const current = encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshCustomerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Seller', sub: 'seller-1', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(CustomerRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+      expect(localStorage.getItem('urbeat_token')).toBe(current);
+      expect(sessionStorage.getItem('urbeat_seller_token')).toBeNull();
+    });
+
+    it('rejects a renewed customer token that belongs to another customer identity', () => {
+      const current = encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshCustomerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Customer', sub: 'customer-2', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(CustomerRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+      expect(localStorage.getItem('urbeat_token')).toBe(current);
+    });
+
+    it('rejects a renewed customer token without a subject', () => {
+      const current = encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshCustomerToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Customer', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(CustomerRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+    });
+
+    it('refuses to refresh when the current customer token has no subject to compare', () => {
+      const current = encodeTokenPayload({ role: 'Customer', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshCustomerToken().subscribe({ error: (e) => (error = e) });
+
+      expect(error).toBeInstanceOf(CustomerRefreshIdentityError);
+      httpMock.expectNone('/api/auth/refresh');
+      expect(service.getToken()).toBe(current);
+    });
+  });
+
+  describe('refreshAdminToken', () => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const renewedAdmin = encodeTokenPayload({ role: 'Admin', sub: 'admin-1', exp: nowSeconds + 900 });
+
+    it('adopts the renewed admin token in the shared storage', () => {
+      service.saveToken({
+        accessToken: encodeTokenPayload({ role: 'Admin', sub: 'admin-1', exp: nowSeconds - 10 }),
+        expiresAtUtc: '',
+      });
+
+      let renewed: string | undefined;
+      service.refreshAdminToken().subscribe((res) => (renewed = res.accessToken));
+
+      const req = httpMock.expectOne('/api/auth/refresh');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.withCredentials).toBe(true);
+      req.flush({ accessToken: renewedAdmin, expiresAtUtc: '' });
+
+      expect(renewed).toBe(renewedAdmin);
+      expect(service.getToken()).toBe(renewedAdmin);
+      expect(localStorage.getItem('urbeat_token')).toBe(renewedAdmin);
+    });
+
+    it('rejects a renewed token that is not an admin token without overwriting the session', () => {
+      const current = encodeTokenPayload({ role: 'Admin', sub: 'admin-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshAdminToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(AdminRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+      expect(localStorage.getItem('urbeat_token')).toBe(current);
+    });
+
+    it('refuses to refresh when the current token is not an admin token', () => {
+      service.saveToken({
+        accessToken: encodeTokenPayload({ role: 'Customer', sub: 'customer-1', exp: nowSeconds - 10 }),
+        expiresAtUtc: '',
+      });
+      let error: unknown;
+
+      service.refreshAdminToken().subscribe({ error: (e) => (error = e) });
+
+      expect(error).toBeInstanceOf(AdminRefreshIdentityError);
+      httpMock.expectNone('/api/auth/refresh');
+    });
+
+    it('rejects a renewed admin token that belongs to another administrator identity', () => {
+      const current = encodeTokenPayload({ role: 'Admin', sub: 'admin-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshAdminToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Admin', sub: 'admin-2', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(AdminRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+      expect(localStorage.getItem('urbeat_token')).toBe(current);
+    });
+
+    it('rejects a renewed admin token without a subject', () => {
+      const current = encodeTokenPayload({ role: 'Admin', sub: 'admin-1', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshAdminToken().subscribe({ error: (e) => (error = e) });
+      httpMock.expectOne('/api/auth/refresh').flush({
+        accessToken: encodeTokenPayload({ role: 'Admin', exp: nowSeconds + 900 }),
+        expiresAtUtc: '',
+      });
+
+      expect(error).toBeInstanceOf(AdminRefreshIdentityError);
+      expect(service.getToken()).toBe(current);
+    });
+
+    it('refuses to refresh when the current admin token has no subject to compare', () => {
+      const current = encodeTokenPayload({ role: 'Admin', exp: nowSeconds - 10 });
+      service.saveToken({ accessToken: current, expiresAtUtc: '' });
+      let error: unknown;
+
+      service.refreshAdminToken().subscribe({ error: (e) => (error = e) });
+
+      expect(error).toBeInstanceOf(AdminRefreshIdentityError);
+      httpMock.expectNone('/api/auth/refresh');
+      expect(service.getToken()).toBe(current);
     });
   });
 

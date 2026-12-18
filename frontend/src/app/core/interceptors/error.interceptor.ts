@@ -1,17 +1,21 @@
 import { HttpInterceptorFn, HttpErrorResponse, HttpEvent, HttpRequest, HttpHandlerFn } from '@angular/common/http';
 import { inject } from '@angular/core';
-import { Router } from '@angular/router';
 import { catchError, switchMap, throwError, Observable } from 'rxjs';
 import { ToastService } from '../services/toast.service';
-import { AuthService } from '../services/auth.service';
-import { CheckoutService } from '../services/checkout.service';
-import { CustomerOrderTrackingService } from '../services/customer-order-tracking.service';
 import {
-  ADMIN_STORE_CONTEXT_ERROR_CODES,
-  AdminStoreSessionService,
-} from '../services/admin-store-session.service';
+  AdminRefreshIdentityError,
+  AuthService,
+  CustomerRefreshIdentityError,
+  SellerRefreshIdentityError,
+} from '../services/auth.service';
+import { CustomerOrderTrackingService } from '../services/customer-order-tracking.service';
+import { SessionExpiryService } from '../services/session-expiry.service';
+import { ADMIN_STORE_CONTEXT_ERROR_CODES } from '../services/admin-store-session.service';
 import { SKIP_GLOBAL_ERROR_TOAST } from './server-access.context';
-import { isAdmin, isCustomer, isSeller } from '../utils/jwt.helper';
+import { resolveTokenRole } from '../utils/jwt.helper';
+import { isAuthRejection } from '../utils/http-error.helper';
+
+export { isAuthRejection } from '../utils/http-error.helper';
 
 interface RefreshSubscriber {
   next: (token: string) => void;
@@ -104,33 +108,15 @@ function retryWithToken(
 export const errorInterceptor: HttpInterceptorFn = (req, next) => {
   const toastService = inject(ToastService);
   const authService = inject(AuthService);
-  const router = inject(Router);
-  const checkoutService = inject(CheckoutService);
   const trackingService = inject(CustomerOrderTrackingService);
-  const adminStoreSession = inject(AdminStoreSessionService);
+  const sessionExpiry = inject(SessionExpiryService);
 
   const handleSessionExpired = (error: unknown): Observable<never> => {
     const token = authService.getToken();
-    const customerSession = !!token && isCustomer(token);
-    const adminSession = !!token && isAdmin(token);
-
-    authService.logout();
-    toastService.showError('Sua sessao expirou. Por favor, faca login novamente.');
-
-    if (customerSession) {
-      checkoutService.resetCheckout();
+    if (!!token && resolveTokenRole(token) === 'Customer') {
       trackingService.reset();
-      const storePath = router.url.match(/^\/([^/]+)\//)?.[1];
-      router.navigate(storePath ? ['/', storePath] : ['/']);
-    } else if (adminSession) {
-      // The administrative session owns no refresh cookie anymore; return to the admin login and
-      // discard any delegated store context instead of sending the administrator to the seller
-      // login page.
-      adminStoreSession.markInvalid('ADMIN_STORE_CONTEXT_INVALID');
-      router.navigate(['/painel/login']);
-    } else {
-      router.navigate(['/login-vendedor']);
     }
+    sessionExpiry.expireSession();
 
     return throwError(() => error);
   };
@@ -146,13 +132,8 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
           return throwError(() => err);
         }
 
-        // Seller sessions live in the tab (sessionStorage) and share no
-        // refresh cookie with other tabs, so a 401 must be treated as expired
-        // instead of refreshing a cookie that may belong to another identity.
         const currentToken = authService.getToken();
-        if (currentToken && isSeller(currentToken)) {
-          return handleSessionExpired(err);
-        }
+        const currentRole = currentToken ? resolveTokenRole(currentToken) : null;
 
         if (retriedRequests.has(req)) {
           return handleSessionExpired(err);
@@ -160,8 +141,20 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
 
         if (!isRefreshing) {
           isRefreshing = true;
+          // Each known role renews through its own identity-checked path: the refresh cookie is
+          // shared by the browser, so a credential answered for another role must expire this
+          // session instead of being adopted. Tokens without a resolvable role (legacy/opaque)
+          // keep the legacy refresh path.
+          const refresh$ =
+            currentRole === 'Seller'
+              ? authService.refreshSellerToken()
+              : currentRole === 'Customer'
+                ? authService.refreshCustomerToken()
+                : currentRole === 'Admin'
+                  ? authService.refreshAdminToken()
+                  : authService.refreshToken();
 
-          return authService.refreshToken().pipe(
+          return refresh$.pipe(
             switchMap((res) => {
               isRefreshing = false;
               onRefreshed(res.accessToken);
@@ -170,7 +163,15 @@ export const errorInterceptor: HttpInterceptorFn = (req, next) => {
             catchError((refreshErr) => {
               isRefreshing = false;
               onRefreshFailed(refreshErr);
-              return handleSessionExpired(refreshErr);
+              if (
+                refreshErr instanceof SellerRefreshIdentityError ||
+                refreshErr instanceof CustomerRefreshIdentityError ||
+                refreshErr instanceof AdminRefreshIdentityError ||
+                isAuthRejection(refreshErr)
+              ) {
+                return handleSessionExpired(refreshErr);
+              }
+              return throwError(() => refreshErr);
             })
           );
         }

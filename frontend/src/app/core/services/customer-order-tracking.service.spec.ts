@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
+import { HttpErrorResponse } from '@angular/common/http';
+import { Router } from '@angular/router';
 import { signal } from '@angular/core';
-import { Observable, of, Subject } from 'rxjs';
+import { Observable, of, Subject, throwError } from 'rxjs';
 
 import {
   CustomerOrderTrackingService,
@@ -9,7 +11,10 @@ import {
 } from './customer-order-tracking.service';
 import { OrderService } from './order.service';
 import { SignalRService } from './signalr.service';
-import { AuthService } from './auth.service';
+import { AuthService, CustomerRefreshIdentityError } from './auth.service';
+import { ToastService } from './toast.service';
+import { CheckoutService } from './checkout.service';
+import { AdminStoreSessionService } from './admin-store-session.service';
 import { OrderDetails } from '../../shared/models/order.model';
 import { OrderStatus } from '../../shared/enums/order-status.enum';
 import { FulfillmentType } from '../../shared/enums/fulfillment-type.enum';
@@ -31,6 +36,14 @@ function createMemoryStorage(): Storage {
       store.set(key, String(value));
     },
   } as Storage;
+}
+
+function encodeToken(payload: Record<string, unknown>): string {
+  return `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify(payload))}.signature`;
+}
+
+function validCustomerToken(expOffsetSeconds = 3600): string {
+  return encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) + expOffsetSeconds });
 }
 
 describe('CustomerOrderTrackingService', () => {
@@ -58,6 +71,12 @@ describe('CustomerOrderTrackingService', () => {
   let listeners: Record<string, (data: any) => void>;
   let authTokenSignal: ReturnType<typeof signal<string | null>>;
   let tokenSubject: Subject<string | null>;
+  let refreshCustomerTokenMock: jest.Mock;
+  let logoutMock: jest.Mock;
+  let routerMock: { url: string; navigate: jest.Mock };
+  let toastServiceMock: { showError: jest.Mock };
+  let checkoutServiceMock: { resetCheckout: jest.Mock };
+  let adminStoreSessionMock: { markInvalid: jest.Mock };
   let originalSessionStorage: Storage;
 
   const configureTestBed = (): void => {
@@ -80,8 +99,14 @@ describe('CustomerOrderTrackingService', () => {
             token: authTokenSignal,
             token$: tokenSubject.asObservable(),
             getToken: jest.fn(() => authTokenSignal()),
+            refreshCustomerToken: refreshCustomerTokenMock,
+            logout: logoutMock,
           },
         },
+        { provide: Router, useValue: routerMock },
+        { provide: ToastService, useValue: toastServiceMock },
+        { provide: CheckoutService, useValue: checkoutServiceMock },
+        { provide: AdminStoreSessionService, useValue: adminStoreSessionMock },
       ],
     });
   };
@@ -106,8 +131,14 @@ describe('CustomerOrderTrackingService', () => {
     removeCustomerListenerMock = jest.fn();
     stopCustomerHubMock = jest.fn();
     onCustomerStateChangeMock = jest.fn(() => jest.fn());
-    authTokenSignal = signal<string | null>('customer-token');
+    authTokenSignal = signal<string | null>(validCustomerToken());
     tokenSubject = new Subject<string | null>();
+    refreshCustomerTokenMock = jest.fn();
+    logoutMock = jest.fn();
+    routerMock = { url: '/loja/pedidos', navigate: jest.fn().mockResolvedValue(true) };
+    toastServiceMock = { showError: jest.fn() };
+    checkoutServiceMock = { resetCheckout: jest.fn() };
+    adminStoreSessionMock = { markInvalid: jest.fn() };
 
     configureTestBed();
   });
@@ -1421,8 +1452,8 @@ describe('CustomerOrderTrackingService', () => {
       await service.start();
       expect(getOrderMock).not.toHaveBeenCalled();
 
-      authTokenSignal.set('customer-token');
-      tokenSubject.next('customer-token');
+      authTokenSignal.set(validCustomerToken());
+      tokenSubject.next(authTokenSignal());
 
       expect(getOrderMock).toHaveBeenCalledWith('order1');
       expect(service.trackedOrders().map((o) => o.id)).toEqual(['order1']);
@@ -1438,8 +1469,8 @@ describe('CustomerOrderTrackingService', () => {
 
       expect(getOrderMock).not.toHaveBeenCalled();
 
-      authTokenSignal.set('customer-token');
-      tokenSubject.next('customer-token');
+      authTokenSignal.set(validCustomerToken());
+      tokenSubject.next(authTokenSignal());
 
       expect(getOrderMock).toHaveBeenCalledWith('order1');
     });
@@ -1525,6 +1556,422 @@ describe('CustomerOrderTrackingService', () => {
       expect(tabAStorage.getItem(TRACKED_ORDER_IDS_STORAGE_KEY)).not.toContain('order-b');
       expect(tabBStorage.getItem(TRACKED_ORDER_IDS_STORAGE_KEY)).toContain('order-b');
       expect(tabBStorage.getItem(TRACKED_ORDER_IDS_STORAGE_KEY)).not.toContain('order-a');
+    });
+  });
+
+  describe('background work after sleep or lost network', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('waits for the network before loading persisted orders and starting the customer hub', async () => {
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+      sessionStorage.setItem(TRACKED_ORDER_IDS_STORAGE_KEY, JSON.stringify(['order1']));
+      getOrderMock.mockReturnValue(of(baseOrder));
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(getOrderMock).not.toHaveBeenCalled();
+      expect(startCustomerHubMock).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+
+      expect(getOrderMock).toHaveBeenCalledWith('order1');
+      expect(startCustomerHubMock).toHaveBeenCalled();
+      expect(service.trackedOrders().map((o) => o.id)).toEqual(['order1']);
+      service.stop();
+    });
+
+    it('waits for the tab to become visible before loading persisted orders and starting the customer hub', async () => {
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      sessionStorage.setItem(TRACKED_ORDER_IDS_STORAGE_KEY, JSON.stringify(['order1']));
+      getOrderMock.mockReturnValue(of(baseOrder));
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(getOrderMock).not.toHaveBeenCalled();
+      expect(startCustomerHubMock).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(getOrderMock).toHaveBeenCalledWith('order1');
+      expect(startCustomerHubMock).toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('does not request an order tracked while offline until the network returns', async () => {
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+      getOrderMock.mockReturnValue(of(baseOrder));
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      service.trackOrder('order1');
+
+      expect(getOrderMock).not.toHaveBeenCalled();
+      expect(startCustomerHubMock).not.toHaveBeenCalled();
+
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+
+      expect(getOrderMock).toHaveBeenCalledWith('order1');
+      expect(service.trackedOrders().map((o) => o.id)).toEqual(['order1']);
+      service.stop();
+    });
+
+    it('pauses fallback polling while the tab is hidden and refreshes promptly when it becomes visible again', async () => {
+      jest.useFakeTimers();
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      startCustomerHubMock.mockRejectedValue(new Error('unavailable'));
+      getOrderMock.mockReturnValue(of(baseOrder));
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      service.trackOrder('order1');
+      expect(getOrderMock).toHaveBeenCalledTimes(1);
+
+      getOrderMock.mockClear();
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      jest.advanceTimersByTime(90_000);
+
+      expect(getOrderMock).not.toHaveBeenCalled();
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+
+      expect(getOrderMock).toHaveBeenCalledWith('order1', { background: true });
+      service.stop();
+    });
+
+    it('renews an expired customer token silently instead of refreshing with the stale token', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      sessionStorage.setItem(TRACKED_ORDER_IDS_STORAGE_KEY, JSON.stringify(['order1']));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(new Subject<unknown>());
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      expect(getOrderMock).not.toHaveBeenCalled();
+      expect(startCustomerHubMock).not.toHaveBeenCalled();
+      expect(logoutMock).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('treats a customer token about to expire as expired and renews it silently', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) + 10 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(new Subject<unknown>());
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      expect(getOrderMock).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('activates tracking when the renewed token arrives', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      sessionStorage.setItem(TRACKED_ORDER_IDS_STORAGE_KEY, JSON.stringify(['order1']));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(new Subject<unknown>());
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(getOrderMock).not.toHaveBeenCalled();
+
+      const renewed = validCustomerToken();
+      authTokenSignal.set(renewed);
+      tokenSubject.next(renewed);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      expect(getOrderMock).toHaveBeenCalledWith('order1');
+      expect(startCustomerHubMock).toHaveBeenCalled();
+      expect(service.trackedOrders().map((o) => o.id)).toEqual(['order1']);
+      service.stop();
+    });
+
+    it('expires the customer session when the silent renewal is rejected with 401', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      sessionStorage.setItem(TRACKED_ORDER_IDS_STORAGE_KEY, JSON.stringify(['order1']));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(logoutMock).toHaveBeenCalledTimes(1);
+      expect(toastServiceMock.showError).toHaveBeenCalledWith(
+        'Sua sessao expirou. Por favor, faca login novamente.',
+      );
+      expect(checkoutServiceMock.resetCheckout).toHaveBeenCalledTimes(1);
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/', 'loja']);
+      expect(adminStoreSessionMock.markInvalid).not.toHaveBeenCalled();
+      expect(service.trackedOrders()).toEqual([]);
+      service.stop();
+    });
+
+    it('expires the customer session when the renewed token is not a customer token', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new CustomerRefreshIdentityError()),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(logoutMock).toHaveBeenCalledTimes(1);
+      expect(checkoutServiceMock.resetCheckout).toHaveBeenCalledTimes(1);
+      expect(routerMock.navigate).toHaveBeenCalledWith(['/', 'loja']);
+      service.stop();
+    });
+
+    it('does not log the customer out when the silent renewal fails with a server error', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      expect(logoutMock).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
+      expect(routerMock.navigate).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new Event('online'));
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      expect(logoutMock).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('does not log the customer out when the silent renewal fails because of a network error', async () => {
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      expect(logoutMock).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new Event('online'));
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      expect(logoutMock).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('retries the silent renewal after a server error while the tab stays visible and online', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(30_000);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      expect(logoutMock).not.toHaveBeenCalled();
+      expect(toastServiceMock.showError).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('retries the silent renewal after a network error while the tab stays online', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(30_000);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      expect(logoutMock).not.toHaveBeenCalled();
+      service.stop();
+    });
+
+    it('stops retrying the silent renewal once one attempt succeeds', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock
+        .mockReturnValueOnce(
+          throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+        )
+        .mockReturnValue(of(void 0));
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      jest.advanceTimersByTime(30_000);
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+
+      jest.advanceTimersByTime(90_000);
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      service.stop();
+    });
+
+    it('does not retry the silent renewal while the tab is hidden and retries when it returns', async () => {
+      jest.useFakeTimers();
+      const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      jest.advanceTimersByTime(30_000);
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      service.stop();
+    });
+
+    it('does not retry the silent renewal while offline and retries when the network returns', async () => {
+      jest.useFakeTimers();
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      online.mockReturnValue(false);
+      jest.advanceTimersByTime(30_000);
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+
+      online.mockReturnValue(true);
+      window.dispatchEvent(new Event('online'));
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(2);
+      service.stop();
+    });
+
+    it('expires the session without scheduling a renewal retry when the renewed token is rejected', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 401, statusText: 'Unauthorized' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      expect(logoutMock).toHaveBeenCalledTimes(1);
+
+      jest.advanceTimersByTime(90_000);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      service.stop();
+    });
+
+    it('clears a pending renewal retry when the service stops', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      service.stop();
+
+      jest.advanceTimersByTime(90_000);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears a pending renewal retry when the customer logs out', async () => {
+      jest.useFakeTimers();
+      authTokenSignal.set(encodeToken({ role: 'Customer', exp: Math.floor(Date.now() / 1000) - 60 }));
+      getOrderMock.mockReturnValue(of(baseOrder));
+      refreshCustomerTokenMock.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ status: 503, statusText: 'Service Unavailable' })),
+      );
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      authTokenSignal.set(null);
+      tokenSubject.next(null);
+
+      jest.advanceTimersByTime(90_000);
+
+      expect(refreshCustomerTokenMock).toHaveBeenCalledTimes(1);
+      service.stop();
+    });
+
+    it('does not schedule recovery polling when an in-flight refresh fails after the connection drops', async () => {
+      jest.useFakeTimers();
+      const online = jest.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true);
+      const pending = new Subject<OrderDetails>();
+      getOrderMock.mockReturnValue(pending);
+
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+      service.trackOrder('order1');
+      expect(getOrderMock).toHaveBeenCalledTimes(1);
+
+      online.mockReturnValue(false);
+      pending.error({ status: 0 });
+
+      jest.advanceTimersByTime(90_000);
+
+      expect(getOrderMock).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+      service.stop();
+    });
+
+    it('removes the connectivity and visibility listeners on stop', async () => {
+      getOrderMock.mockReturnValue(of(baseOrder));
+      const service = TestBed.inject(CustomerOrderTrackingService);
+      await service.start();
+
+      const removeWindowListener = jest.spyOn(window, 'removeEventListener');
+      const removeDocumentListener = jest.spyOn(document, 'removeEventListener');
+      service.stop();
+
+      expect(removeWindowListener).toHaveBeenCalledWith('online', expect.any(Function));
+      expect(removeDocumentListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function));
     });
   });
 });

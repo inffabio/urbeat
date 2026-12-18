@@ -1,10 +1,10 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { HttpClient, HttpBackend } from '@angular/common/http';
-import { Observable, Subject, from, map, of, switchMap, tap } from 'rxjs';
+import { Observable, Subject, from, map, of, switchMap, tap, throwError } from 'rxjs';
 import { ApiService } from './api.service';
 import { resolveApiBaseUrl } from '../utils/api-base-url';
 import { canUseNativeHttp, nativeRequest } from '../utils/native-http';
-import { resolveTokenRole, TokenRole } from '../utils/jwt.helper';
+import { getTokenSubject, isTokenExpired, resolveTokenRole, TokenRole } from '../utils/jwt.helper';
 import {
   RegisterCustomerRequest,
   RegisterResponse,
@@ -33,6 +33,45 @@ import {
 
 const TOKEN_KEY = 'urbeat_token';
 const SELLER_TOKEN_KEY = 'urbeat_seller_token';
+
+/** Refresh a token this close to its expiry even when it has not expired yet. */
+export const TOKEN_EXPIRY_SKEW_MS = 30_000;
+
+/**
+ * Raised when the shared refresh cookie answers with a credential that is not the same seller
+ * identity as the tab session (another role or another subject). The caller must treat the tab
+ * session as expired instead of adopting the foreign token.
+ */
+export class SellerRefreshIdentityError extends Error {
+  constructor() {
+    super('Refresh credential does not match the active seller session.');
+    this.name = 'SellerRefreshIdentityError';
+  }
+}
+
+/**
+ * Raised when a silent renewal asked by a customer surface returns a credential that is not a
+ * customer token (or the tab holds no customer session to renew). The caller must expire the
+ * customer session instead of adopting the foreign token.
+ */
+export class CustomerRefreshIdentityError extends Error {
+  constructor() {
+    super('Refresh credential does not match the active customer session.');
+    this.name = 'CustomerRefreshIdentityError';
+  }
+}
+
+/**
+ * Raised when a silent renewal asked by an administrative surface returns a credential that is
+ * not an admin token (or the tab holds no admin session to renew). The caller must expire the
+ * admin session instead of adopting the foreign token answered by the shared refresh cookie.
+ */
+export class AdminRefreshIdentityError extends Error {
+  constructor() {
+    super('Refresh credential does not match the active admin session.');
+    this.name = 'AdminRefreshIdentityError';
+  }
+}
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -144,6 +183,18 @@ export class AuthService {
     this.tokenSubject.next(accessToken);
   }
 
+  /** True when this tab holds a seller token whose `exp` is already inside the expiry skew. */
+  isSellerTokenExpired(skewMs: number = TOKEN_EXPIRY_SKEW_MS): boolean {
+    const token = this.token();
+    return !!token && resolveTokenRole(token) === 'Seller' && isTokenExpired(token, skewMs);
+  }
+
+  /** True when this tab holds a seller token that is absent from the expiry window. */
+  hasUsableSellerToken(skewMs: number = TOKEN_EXPIRY_SKEW_MS): boolean {
+    const token = this.token();
+    return !!token && resolveTokenRole(token) === 'Seller' && !isTokenExpired(token, skewMs);
+  }
+
   getToken(): string | null {
     return this.token();
   }
@@ -154,6 +205,116 @@ export class AuthService {
 
   refreshToken(): Observable<AuthTokenResponse> {
     return this.requestRefreshToken().pipe(tap((res) => this.saveToken(res)));
+  }
+
+  /**
+   * Renews the tab's seller access token through the shared httpOnly refresh cookie.
+   *
+   * The cookie is browser-wide, so the response is only adopted when it belongs to the very same
+   * seller identity that owns this tab (`Seller` role and identical `sub`). The renewed token is
+   * written to the tab session only; a customer/admin token in localStorage from another tab is
+   * left untouched. A foreign credential raises {@link SellerRefreshIdentityError} so the caller
+   * can expire the tab session without adopting it.
+   */
+  refreshSellerToken(): Observable<AuthTokenResponse> {
+    const current = this.token();
+    if (!current || resolveTokenRole(current) !== 'Seller') {
+      return throwError(() => new SellerRefreshIdentityError());
+    }
+    const expectedSub = getTokenSubject(current);
+    // Without a subject there is no identity to compare the renewed credential against; fail
+    // closed instead of adopting a token that cannot be proven to belong to this tab session.
+    if (!expectedSub) {
+      return throwError(() => new SellerRefreshIdentityError());
+    }
+
+    return this.requestRefreshToken().pipe(
+      map((response) => {
+        if (
+          resolveTokenRole(response.accessToken) !== 'Seller' ||
+          getTokenSubject(response.accessToken) !== expectedSub
+        ) {
+          throw new SellerRefreshIdentityError();
+        }
+        this.adoptSellerToken(response.accessToken);
+        return response;
+      }),
+    );
+  }
+
+  /**
+   * Renews the customer access token through the shared httpOnly refresh cookie.
+   *
+   * The cookie is browser-wide, so the renewed credential is adopted only when it belongs to the
+   * same customer identity (`Customer` role and identical `sub`). A credential for another role or
+   * another customer raises {@link CustomerRefreshIdentityError} without touching storage so the
+   * caller can expire the customer session instead of adopting another identity.
+   */
+  refreshCustomerToken(): Observable<AuthTokenResponse> {
+    const current = this.token();
+    if (!current || resolveTokenRole(current) !== 'Customer') {
+      return throwError(() => new CustomerRefreshIdentityError());
+    }
+    const expectedSub = getTokenSubject(current);
+    // Without a subject there is no identity to compare the renewed credential against; fail
+    // closed instead of adopting a token that cannot be proven to belong to this session.
+    if (!expectedSub) {
+      return throwError(() => new CustomerRefreshIdentityError());
+    }
+
+    return this.requestRefreshToken().pipe(
+      map((response) => {
+        if (
+          resolveTokenRole(response.accessToken) !== 'Customer' ||
+          getTokenSubject(response.accessToken) !== expectedSub
+        ) {
+          throw new CustomerRefreshIdentityError();
+        }
+        this.saveToken(response);
+        return response;
+      }),
+    );
+  }
+
+  /**
+   * Renews the admin access token through the shared httpOnly refresh cookie.
+   *
+   * The cookie is browser-wide, so the renewed credential is adopted only when it belongs to the
+   * same administrator identity (`Admin` role and identical `sub`). A credential for another role
+   * or another administrator raises {@link AdminRefreshIdentityError} without touching storage so
+   * the caller can expire the admin session instead of adopting another identity.
+   */
+  refreshAdminToken(): Observable<AuthTokenResponse> {
+    const current = this.token();
+    if (!current || resolveTokenRole(current) !== 'Admin') {
+      return throwError(() => new AdminRefreshIdentityError());
+    }
+    const expectedSub = getTokenSubject(current);
+    // Without a subject there is no identity to compare the renewed credential against; fail
+    // closed instead of adopting a token that cannot be proven to belong to this session.
+    if (!expectedSub) {
+      return throwError(() => new AdminRefreshIdentityError());
+    }
+
+    return this.requestRefreshToken().pipe(
+      map((response) => {
+        if (
+          resolveTokenRole(response.accessToken) !== 'Admin' ||
+          getTokenSubject(response.accessToken) !== expectedSub
+        ) {
+          throw new AdminRefreshIdentityError();
+        }
+        this.saveToken(response);
+        return response;
+      }),
+    );
+  }
+
+  // Renewal keeps the tab session and must not remove a shared customer/admin token stored by
+  // another tab, unlike a fresh seller login which deliberately clears it.
+  private adoptSellerToken(accessToken: string): void {
+    sessionStorage.setItem(SELLER_TOKEN_KEY, accessToken);
+    this.applyToken(accessToken);
   }
 
   /**
