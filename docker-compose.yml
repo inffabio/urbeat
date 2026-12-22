@@ -26,9 +26,10 @@ services:
 
   # ─── Redis Cache ─────────────────────────────────────────
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     container_name: urbeat_redis_dev
     restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "6379:6379"
     healthcheck:

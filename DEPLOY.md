@@ -17,7 +17,7 @@
 | Serviço | Container | Imagem | Porta host | Função |
 |---|---|---|---|---|
 | `postgres` | `urbeat-postgres` | postgres:16-alpine | `127.0.0.1:5432` | `UrbeatDb` + `UrbeatLogs` + schema Hangfire |
-| `redis` | `urbeat-redis` | redis:7-alpine | — (só na rede interna) | cache + backplane SignalR |
+| `redis` | `urbeat-redis` | redis:7.4.12-alpine | — (só na rede interna) | cache + backplane SignalR (`--appendonly yes`, `--save ""`: AOF sem snapshots RDB) |
 | `backend` | `urbeat-backend` | urbeat/backend:latest | `127.0.0.1:5001`→`5000` | API réplica 1, `Hangfire:Role=Web` |
 | `backend-replica-2` | `urbeat-backend-2` | urbeat/backend:latest | `127.0.0.1:5002`→`5000` | API réplica 2, `Hangfire:Role=Web` |
 | `worker-business` | `urbeat-worker-business` | urbeat/backend:latest | — | Outbox/jobs `business` |
@@ -72,7 +72,7 @@ O nginx do host fica fora dessa árvore, em `/etc/nginx/sites-available/`: `urbe
 | Volume | Conteúdo |
 |---|---|
 | `postgres-data` | Postgres `UrbeatDb` + `UrbeatLogs` + schema Hangfire |
-| `redis-data` | Redis AOF |
+| `redis-data` | Redis AOF (snapshots RDB desabilitados) |
 | `grafana-data` | Dashboards e config Grafana |
 | `prometheus-data` | TSDB do Prometheus |
 

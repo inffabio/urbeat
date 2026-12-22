@@ -259,6 +259,20 @@ Describe "deploy hardening invariants" {
         ($communicationsBlock -match '(?m)^\s+ports:') | Should Be $false
     }
 
+    It "OCI application compose pins the Redis image and disables RDB snapshots" {
+        $content = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\04-deploy-application.ps1") -Raw
+        $match = [regex]::Match($content, '(?s)\$dockerCompose = @''\r?\n(.*?)\r?\n''@')
+        $match.Success | Should Be $true
+
+        $compose = $match.Groups[1].Value
+        $redisBlock = [regex]::Match($compose, '(?ms)^  redis:\r?\n(.*?)(?=^  \S|\z)').Groups[1].Value
+
+        $redisBlock | Should Match 'image:\s*redis:7\.4\.12-alpine'
+        ($redisBlock -match 'image:\s*redis:7-alpine') | Should Be $false
+        $redisBlock | Should Match '"--appendonly",\s*"yes"'
+        $redisBlock | Should Match '"--save",\s*""'
+    }
+
     It "OCI application compose forwards the role promotion signing key to every backend service" {
         $content = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\04-deploy-application.ps1") -Raw
         $match = [regex]::Match($content, '(?s)\$dockerCompose = @''\r?\n(.*?)\r?\n''@')

@@ -170,12 +170,13 @@ services:
         max-file: "3"
 
   # ─── Redis Cache ──────────────────────────────────────────
+  # Imagem fixada: snapshots RDB desligados (`--save ""`); a persistência é o AOF.
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.12-alpine
     platform: linux/arm64
     container_name: urbeat-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--appendonly", "yes", "--save", "", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     volumes:
       - redis-data:/data
     networks:

@@ -252,7 +252,9 @@ if (Test-Path -LiteralPath $applicationScript -PathType Leaf) {
         @{ Pattern = 'Hangfire__Role:\s*"Communications"'; Message = "04-deploy-application.ps1 must run the communications worker as Hangfire role Communications." },
         @{ Pattern = 'Outbox__WorkerEnabled:\s*"true"'; Message = "04-deploy-application.ps1 must enable the outbox in the business and communications workers." },
         @{ Pattern = 'Outbox__WorkerEnabled:\s*"false"'; Message = "04-deploy-application.ps1 must disable the outbox in the API." },
-        @{ Pattern = 'entrypoint:\s*\["dotnet",\s*"/app/worker/Urbeat\.Worker\.dll"\]'; Message = "04-deploy-application.ps1 workers must use the published Worker entrypoint." }
+        @{ Pattern = 'entrypoint:\s*\["dotnet",\s*"/app/worker/Urbeat\.Worker\.dll"\]'; Message = "04-deploy-application.ps1 workers must use the published Worker entrypoint." },
+        @{ Pattern = 'image:\s*redis:7\.4\.12-alpine'; Message = "04-deploy-application.ps1 must pin the Redis image to redis:7.4.12-alpine." },
+        @{ Pattern = '"--appendonly",\s*"yes",\s*"--save",\s*""'; Message = "04-deploy-application.ps1 must enable AOF and disable RDB snapshots on Redis." }
     )) {
         if ($applicationContent -notmatch $invariant.Pattern) {
             $errors.Add($invariant.Message)
